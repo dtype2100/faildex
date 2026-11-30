@@ -9,9 +9,15 @@ going wrong). This module wires both in, and takes them out again:
   `~/.claude/skills/faildex/SKILL.md`, and the hook after a failed shell call
   (PostToolUseFailure) in `~/.claude/settings.json`.
 - Antigravity: a plugin at `~/.gemini/config/plugins/faildex-rules/` whose
-  `rules/AGENTS.md` is a link to the file and whose `skills/faildex/SKILL.md` is
-  the skill (Antigravity loads plugin rules and skills in every workspace).
+  `rules/AGENTS.md` is a link to the file, whose `skills/faildex/SKILL.md` is
+  the skill (Antigravity loads plugin rules and skills in every workspace), and whose
+  `mcp_config.json` starts `faildex mcp`: Antigravity runs a plugin's MCP servers
+  itself, outside the terminal sandbox that blocks `faildex check`.
 - Codex and Cursor: the skill and a user hook that loads the rules at session start.
+
+Hooks and the MCP server start faildex by the path of the faildex that ran `faildex
+link` (`agent_hooks.hook_program`), so agents started without the user's shell PATH,
+like the desktop apps on macOS, still find it.
 
 No agent gets a hook that runs before a shell command; faildex ones from earlier
 versions are taken out.
@@ -31,6 +37,7 @@ HEADER = "# Rules learned from recurring failures (faildex)\n\n"
 # marked copy instead, refreshed by running `faildex link` again.
 COPY = "<!-- faildex link: copy of {} -->\n"
 PLUGIN = "faildex-rules"
+MCP_CONFIG = "mcp_config.json"
 _HERE = Path(__file__).resolve().parent
 
 
@@ -109,6 +116,7 @@ def _link_paths() -> tuple[set[str], set[str]]:
         ".codex/skills/faildex/SKILL.md",
         ".cursor/skills/faildex/SKILL.md",
         ".gemini/config/plugins/faildex-rules/plugin.json",
+        ".gemini/config/plugins/faildex-rules/mcp_config.json",
         ".gemini/config/plugins/faildex-rules/rules/AGENTS.md",
         ".gemini/config/plugins/faildex-rules/skills/faildex/SKILL.md",
     }
@@ -198,6 +206,25 @@ def _write_manifest(plugin: Path, rules: Path) -> None:
     )
 
 
+def _install_mcp(plugin: Path, program: str, dry_run: bool, home: Path) -> Step:
+    """The plugin's MCP server: `faildex mcp`, started by `program` (see `hook_program`)."""
+    dest = plugin / MCP_CONFIG
+    if _symlink_path(dest, home):
+        return Step("Antigravity", "skipped", dest, "a symlink is there; left alone", "mcp")
+    server = {"command": program, "args": ["mcp"]}
+    text = json.dumps({"mcpServers": {"faildex": server}}, indent=2) + "\n"
+    if dest.exists() and dest.read_text(encoding="utf-8") == text:
+        return Step("Antigravity", "already", dest, what="mcp")
+    if dry_run:
+        return Step(
+            "Antigravity", "would update" if dest.exists() else "would install", dest, what="mcp"
+        )
+    status = "updated" if dest.exists() else "installed"
+    plugin.mkdir(parents=True, exist_ok=True)
+    dest.write_text(text, encoding="utf-8")
+    return Step("Antigravity", status, dest, what="mcp")
+
+
 def _is_copy(target: Path, rules: Path) -> bool:
     try:
         return target.read_text(encoding="utf-8").startswith(COPY.format(rules))
@@ -206,7 +233,11 @@ def _is_copy(target: Path, rules: Path) -> bool:
 
 
 def _claude_hook(
-    home: Path, remove: bool, dry_run: bool, owned: dict[str, list[str]] | None = None
+    home: Path,
+    remove: bool,
+    dry_run: bool,
+    owned: dict[str, list[str]] | None = None,
+    program: str = "faildex",
 ) -> Step:
     """faildex's PostToolUseFailure hook in ~/.claude/settings.json (`configure_claude`);
     a settings file that faildex link created goes again once nothing else is in it."""
@@ -218,11 +249,15 @@ def _claude_hook(
             "Claude Code", "skipped", settings, "settings.json is a symlink; left alone", "hooks"
         )
     created = owned is not None and ".claude/settings.json" in owned["files"]
-    status, note = configure_claude(settings, remove, dry_run, created)
+    status, note = configure_claude(settings, remove, dry_run, created, program)
     return Step("Claude Code", status, settings, note, "hooks")
 
 
-def link(rules: Path, home: Path | None = None, dry_run: bool = False) -> list[Step]:
+def link(
+    rules: Path, home: Path | None = None, dry_run: bool = False, program: str = "faildex"
+) -> list[Step]:
+    """Wire faildex into every agent found under `home`; hooks and the Antigravity MCP
+    server start `program` (`faildex` by name, or the path `hook_program` gives)."""
     home = home or Path.home()
     rules = rules.expanduser().resolve()
     owned = _ownership(home)
@@ -255,7 +290,7 @@ def link(rules: Path, home: Path | None = None, dry_run: bool = False) -> list[S
     steps.append(
         _install_skill("Claude Code", home / ".claude" / "skills" / "faildex", dry_run, home)
     )
-    steps.append(_claude_hook(home, False, dry_run))
+    steps.append(_claude_hook(home, False, dry_run, program=program))
 
     # Antigravity: a plugin whose rules file is a link to ours.
     plugin = _plugin(home)
@@ -268,7 +303,7 @@ def link(rules: Path, home: Path | None = None, dry_run: bool = False) -> list[S
                 "Antigravity",
                 "skipped",
                 plugin,
-                "Antigravity is not installed (~/.gemini not found)",
+                "Antigravity is not installed (no antigravity, antigravity-cli or config folder in ~/.gemini)",
             )
         )
     elif _symlink_path(plugin, home) or (plugin / "plugin.json").is_symlink():
@@ -327,13 +362,14 @@ def link(rules: Path, home: Path | None = None, dry_run: bool = False) -> list[S
         if not dry_run and not (plugin / "plugin.json").exists():
             _write_manifest(plugin, rules)
         steps.append(_install_skill("Antigravity", plugin / "skills" / "faildex", dry_run, home))
+        steps.append(_install_mcp(plugin, program, dry_run, home))
 
     from faildex.agent_hooks import configure
 
     for agent, folder in (("Codex", ".codex"), ("Cursor", ".cursor")):
         if (home / folder).is_dir() and not _symlink_path(home / folder, home):
             path = home / folder / "hooks.json"
-            status, note = configure(agent.lower(), path, rules, False, dry_run)
+            status, note = configure(agent.lower(), path, rules, False, dry_run, program)
             steps.append(Step(agent, status, path, note, "hooks"))
     if (home / ".codex").is_dir():
         steps.append(_install_skill("Codex", home / ".codex" / "skills" / "faildex", dry_run, home))
@@ -421,10 +457,13 @@ def unlink(rules: Path, home: Path | None = None, dry_run: bool = False) -> list
         steps.append(
             _remove_skill("Antigravity", plugin / "skills" / "faildex", False, home, owned)
         )
+        mcp = plugin / MCP_CONFIG
+        if mcp.exists() and not mcp.is_symlink():
+            _remove_file(mcp, home, owned)
         manifest = plugin / "plugin.json"
         if not _symlink_path(manifest, home):
             _remove_file(manifest, home, owned)
-        steps.append(Step("Antigravity", "removed", plugin, "rules and skill"))
+        steps.append(Step("Antigravity", "removed", plugin, "rules, skill and MCP server"))
     if not dry_run and owned is not None:
         for name in sorted(owned["dirs"], key=lambda name: len(Path(name).parts), reverse=True):
             folder = home / name

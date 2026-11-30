@@ -79,11 +79,11 @@ faildex rules --approve 1 3 --to ~/faildex-rules.md
 faildex link
 ```
 
-바뀌는 것: 이 컴퓨터에 있는 에이전트마다 설치합니다. Claude Code에는 `~/.claude/CLAUDE.md`에 규칙 파일을 가져오는 `@` 한 줄, `~/.claude/skills/faildex/`의 스킬, `~/.claude/settings.json`의 6단계 훅, Antigravity에는 규칙과 스킬을 담은 `faildex-rules` 플러그인, Codex와 Cursor에는 스킬과 `hooks.json`에 세션 시작 때 규칙을 불러오는 훅을 넣습니다(이전 버전이 넣은 셸 명령 전 faildex 훅은 지웁니다). `~/faildex-rules.md`가 없으면 만들기 때문에 승인 전에 실행해도 되고, 추가한 것을 `~/.faildex-link.json`에 적어 둡니다. Codex에서는 새 세션을 열기 전에 `/hooks`에서 새 훅을 검토하고 신뢰합니다.
+바뀌는 것: 이 컴퓨터에 있는 에이전트마다 설치합니다. Claude Code에는 `~/.claude/CLAUDE.md`에 규칙 파일을 가져오는 `@` 한 줄, `~/.claude/skills/faildex/`의 스킬, `~/.claude/settings.json`의 6단계 훅, Antigravity에는 규칙, 스킬, faildex MCP 서버를 담은 `faildex-rules` 플러그인, Codex와 Cursor에는 스킬과 `hooks.json`에 세션 시작 때 규칙을 불러오는 훅을 넣습니다(이전 버전이 넣은 셸 명령 전 faildex 훅은 지웁니다). `~/faildex-rules.md`가 없으면 만들기 때문에 승인 전에 실행해도 되고, 추가한 것을 `~/.faildex-link.json`에 적어 둡니다. 훅과 MCP 서버는 `faildex link`를 실행한 faildex의 전체 경로로 faildex를 부르므로(Windows에서는 이름으로), macOS 데스크톱 앱처럼 셸의 PATH 없이 시작한 앱도 faildex를 찾습니다. faildex를 옮겼으면 `faildex link`를 다시 실행하세요. Codex에서는 새 세션을 열기 전에 `/hooks`에서 새 훅을 검토하고 신뢰합니다.
 
 **6. Claude Code 실패 직후 알림**
 
-`faildex link`(5단계)가 `~/.claude/settings.json`에 아래 훅을 넣었습니다(`faildex hook --agent claude`로). `PreToolUse`에 있던 `faildex hook`은 지웠고, 이곳에 아직 없었으면 그 명령을 그대로 옮겼습니다. 한 프로젝트에서만 쓰려면 대신 그 프로젝트의 `.claude/settings.json`에 넣습니다(이미 `hooks`가 있으면 그 `PostToolUseFailure` 목록에 더합니다).
+`faildex link`(5단계)가 `~/.claude/settings.json`에 아래 훅을 넣었습니다(`faildex hook --agent claude`로, faildex는 전체 경로로). `PreToolUse`에 있던 `faildex hook`은 지웠고, 이곳에 아직 없었으면 그 명령을 그대로 옮겼습니다. 한 프로젝트에서만 쓰려면 대신 그 프로젝트의 `.claude/settings.json`에 넣습니다(이미 `hooks`가 있으면 그 `PostToolUseFailure` 목록에 더합니다).
 
 ```json
 {"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [
@@ -407,6 +407,10 @@ Antigravity(`faildex-rules` 플러그인 안; `--rules` 경로를 바꾸어 다�
 faildex가 만든 심볼릭 링크를 새 경로로 다시 걸고 사용자 파일은 그대로 둠),
 Codex(`~/.codex/skills/faildex/`), Cursor(`~/.cursor/skills/faildex/`)에 설치하고,
 `faildex link --remove`가 faildex가 만든 항목만 지웁니다.
+
+`faildex-rules` 플러그인은 Antigravity에 이 MCP 서버도 줍니다(플러그인의 `mcp_config.json`,
+faildex는 전체 경로로). Antigravity는 플러그인의 MCP 서버를 터미널 샌드박스 밖에서 직접
+띄웁니다. 그 샌드박스는 셸에서 `faildex` 실행을 막을 수 있습니다.
 
 Codex와 Cursor의 사용자 `hooks.json`에는 세션 시작 시 근거 줄을 뺀 규칙을
 불러오는 훅 하나를 등록합니다. 셸 명령 전에 도는 훅은 넣지 않고, 이전 버전이 넣은

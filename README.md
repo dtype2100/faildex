@@ -79,11 +79,11 @@ What changes: `faildex rules` writes nothing and numbers the failures that recur
 faildex link
 ```
 
-What changes: for each agent on this machine, Claude Code gets an `@` import line for the rules file in `~/.claude/CLAUDE.md`, the skill in `~/.claude/skills/faildex/` and the hook of step 6 in `~/.claude/settings.json`; Antigravity gets a `faildex-rules` plugin with the rules and the skill; Codex and Cursor get the skill and a session-start hook in their `hooks.json` that loads the rules (a faildex hook before shell commands from an earlier version is taken out). It creates `~/faildex-rules.md` if it is missing, so it can run before you approve anything, and records what it added in `~/.faildex-link.json`. In Codex, review and trust the new hooks with `/hooks` before opening a new session.
+What changes: for each agent on this machine, Claude Code gets an `@` import line for the rules file in `~/.claude/CLAUDE.md`, the skill in `~/.claude/skills/faildex/` and the hook of step 6 in `~/.claude/settings.json`; Antigravity gets a `faildex-rules` plugin with the rules, the skill and faildex's MCP server; Codex and Cursor get the skill and a session-start hook in their `hooks.json` that loads the rules (a faildex hook before shell commands from an earlier version is taken out). It creates `~/faildex-rules.md` if it is missing, so it can run before you approve anything, and records what it added in `~/.faildex-link.json`. Hooks and the MCP server start faildex by its full path, the faildex that ran `faildex link` (on Windows, by name), so apps that start without your shell's PATH, like the desktop apps on macOS, still find it; run `faildex link` again after moving faildex. In Codex, review and trust the new hooks with `/hooks` before opening a new session.
 
 **6. Failure notices in Claude Code**
 
-`faildex link` (step 5) has added this hook to `~/.claude/settings.json` (as `faildex hook --agent claude`), and took any `faildex hook` out of `PreToolUse`, keeping its command here if there was none yet. To use it in one project only instead, add it to that project's `.claude/settings.json` (into its `PostToolUseFailure` list if it has `hooks`):
+`faildex link` (step 5) has added this hook to `~/.claude/settings.json` (as `faildex hook --agent claude`, with faildex's full path), and took any `faildex hook` out of `PreToolUse`, keeping its command here if there was none yet. To use it in one project only instead, add it to that project's `.claude/settings.json` (into its `PostToolUseFailure` list if it has `hooks`):
 
 ```json
 {"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [
@@ -418,6 +418,10 @@ retargeting faildex-owned rules symlinks when `--rules` changes and leaving user
 files alone), Codex (`~/.codex/skills/faildex/`) and Cursor
 (`~/.cursor/skills/faildex/`); `faildex link --remove` takes only faildex-owned
 entries out again.
+
+The `faildex-rules` plugin also gives Antigravity this MCP server (its `mcp_config.json`,
+with faildex's full path): Antigravity starts a plugin's MCP servers itself, outside its
+terminal sandbox, which can refuse to run `faildex` from a shell.
 
 Codex and Cursor also receive one hook in their user `hooks.json`: session start
 loads approved rules without evidence lines. No hook runs before a shell command, and

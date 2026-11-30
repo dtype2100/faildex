@@ -47,7 +47,16 @@ new sessions use the hook; in a running session, review it with `/hooks`.
 
 Verify in fresh interactive Codex and Cursor sessions: ask for the loaded faildex
 rule about quoting globs. Cursor should read the faildex skill after a failed
-command and before retrying. Hooks need the installed `faildex` on the agent's PATH.
+command and before retrying.
+
+The hooks start faildex by the full path of the faildex that ran `faildex link` (on
+Windows, by name, from the PATH), so agents started without your shell's PATH, like
+the desktop apps on macOS, still find it. If that path holds a character a shell
+would split, `faildex link` keeps the name and says so. After moving or reinstalling
+faildex elsewhere, run `faildex link` again: it points the hooks it wrote at the new
+path, where they are (`updated`). A `faildex hook` command you wrote yourself, with other
+options, stays as it is; `faildex link --remove` takes out faildex hooks you wrote too
+(for Codex and Cursor, the ones that begin `faildex hook --agent`).
 
 Cursor CLI hook execution can depend on the other entries in the configuration.
 On `2026.11.19-f005e9d`, our existing configuration produced no probe events,

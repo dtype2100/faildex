@@ -179,11 +179,23 @@ def _rules(args: argparse.Namespace) -> int:
 
 
 def _link(args: argparse.Namespace) -> int:
+    import shutil
+    import sys
+
+    from faildex.agent_hooks import find_faildex, hook_program
     from faildex.link import link, render, unlink
 
-    steps = (unlink if args.remove else link)(args.rules, dry_run=args.dry_run)
-    print(render(steps))
-    if not args.remove and not args.dry_run:
+    if args.remove:
+        steps = unlink(args.rules, dry_run=args.dry_run)
+        print(render(steps))
+        return 0
+    # Hooks start this faildex by its path: agents started without the shell's PATH find it.
+    found = shutil.which("faildex")
+    program, reason = hook_program(sys.argv[0], found)
+    print(render(link(args.rules, dry_run=args.dry_run, program=program)))
+    if reason == "unsafe":
+        print(t("link.hook_by_name", path=find_faildex(sys.argv[0], found)))
+    if not args.dry_run:
         where = str(args.rules.expanduser().resolve()).replace(str(Path.home()), "~", 1)
         print(t("link.rules_file", path=where))
     return 0

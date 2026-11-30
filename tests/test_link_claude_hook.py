@@ -305,7 +305,10 @@ def test_the_cli_shows_the_step_and_what_to_do_next(home, capsys):
     out = capsys.readouterr().out
     line = next(x for x in out.splitlines() if "settings.json" in x)
     assert "Claude Code" in line and "installed" in line and "/hooks" in line
-    assert json.loads(_settings(home).read_text()) == INSTALLED
+    # The faildex that runs `faildex link`, by path (tests/test_link_program.py has the rules).
+    (group,) = json.loads(_settings(home).read_text())["hooks"]["PostToolUseFailure"]
+    (hook,) = group["hooks"]
+    assert group["matcher"] == "Bash" and hook["command"].endswith("faildex hook --agent claude")
     assert main(["--lang", "ko", "link", "--remove"]) == 0
     out = capsys.readouterr().out
     line = next(x for x in out.splitlines() if "settings.json" in x)
