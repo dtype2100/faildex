@@ -80,7 +80,7 @@ def serve(store: Path) -> None:
     server = MCPServer(
         "faildex",
         instructions="Failures coding agents repeated in earlier sessions, and how they were "
-        "fixed. Call preflight before running a shell command that may fail.",
+        "fixed. After a shell command fails, call preflight with it before retrying it.",
     )
 
     @server.tool(name="preflight", description="Known recurring failures of a shell command.")

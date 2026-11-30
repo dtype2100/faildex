@@ -357,6 +357,8 @@ PRE_RUN_GUIDANCE = (
     "실행 전 경고",
     "명령 전 경고",
     "명령마다 미리",
+    "before running a shell command",
+    "실행 전에는",
 )
 EARLIER_HOOK = (
     "earlier hook",
@@ -389,7 +391,15 @@ def test_nothing_offers_a_warning_before_a_command(capsys):
         name: _without((ROOT / name).read_text(encoding="utf-8"), heads)
         for name, heads in RECORD_SECTIONS.items()
     }
-    for name in ("docs/agent-hooks.md", "install.sh", "install.ps1", "bench/README.md"):
+    for name in (
+        "docs/agent-hooks.md",
+        "install.sh",
+        "install.ps1",
+        "bench/README.md",
+        "site/index.html",
+        "site/i18n.js",
+        "src/faildex/mcp_server.py",  # the instructions an MCP client shows the agent
+    ):
         texts[name] = (ROOT / name).read_text(encoding="utf-8")
     texts["i18n"] = "\n".join(
         f"{key}: {value}" for catalog in CATALOG.values() for key, value in catalog.items()

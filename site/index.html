@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
 <style>
   /* Layout: a quiet app shell. Result first, then the failures (list on the left, the
-     selected failure on the right), then the pre-run check, the evaluation and a query
+     selected failure on the right), then the notice after a failure, the evaluation and a query
      console. Neutral greys; red only for failures, green only for recoveries. */
   :root {
     --bg: #fafafa; --surface: #ffffff; --raised: #f5f5f5; --ink: #171717; --body: #525252; --muted: #767676;
@@ -199,7 +199,7 @@
   .evidence .ptr { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .evidence .who { color: var(--muted); font-size: 12px; font-family: var(--mono); }
 
-  /* pre-run check */
+  /* the notice after a failure */
   .check { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 16px; }
   @media (max-width: 900px) { .check { grid-template-columns: minmax(0, 1fr); } }
   .check .card { padding: 22px; }
@@ -282,7 +282,7 @@
       <div class="mini-when" data-i18n="hero.when">WHEN SHOWN · Right after a shell command fails the way it failed in other sessions</div>
       <div class="mini-cmd">● Bash(git status)</div>
       <div class="mini-hook" id="mini-hook">…</div>
-      <div class="mini-cap" data-i18n="hero.mini">The agent receives this notice and past fixes in context; nothing is blocked, and nothing is said before a command runs.</div>
+      <div class="mini-cap" data-i18n="hero.mini">The agent receives this notice and past fixes in context; nothing is blocked.</div>
     </div>
     <div class="hero-foot">
       <a class="start" href="#failures" data-i18n="hero.start">Below: top recurring failures — click any row to see how sessions recovered ↓</a>
