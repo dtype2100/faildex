@@ -429,11 +429,12 @@ a faildex one an earlier version installed there is taken out. Existing hooks ar
 removal deletes only faildex hook entries. In Codex, review and trust the new
 commands with `/hooks` before opening a new session. See [hook setup](docs/agent-hooks.md).
 
-Cursor CLI supports hooks, but in our check of `2026.11.19-f005e9d`, no hooks ran
-with the existing configuration containing other integrations. A minimal probe
-configuration did run hooks; the conflicting entry remains unidentified. Keep
-other integrations intact and use the installed skill and [CLI rules](https://cursor.com/docs/cli/using#rules)
-while investigating. See [results and verification steps](docs/agent-hook-verification.md).
+Cursor CLI ignores a whole `hooks.json` while any hook command in it holds a URL
+(`http://` or `https://`, even inside quotes): no hook in that file runs, faildex's
+included (checked with `2026.11.22-e9042b2`). `faildex link` says so when it finds
+one. In our check, another integration passed its server address as a URL flag;
+that tool reads the same address from its own config, and without the flag the file
+loaded and the session-start rules arrived. See [results and verification steps](docs/agent-hook-verification.md).
 
 ## Where the data lives
 

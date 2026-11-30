@@ -66,11 +66,13 @@ path, where they are (`updated`). A `faildex hook` command you wrote yourself, w
 options, stays as it is; `faildex link --remove` takes out faildex hooks you wrote too
 (for Codex and Cursor, the ones that begin `faildex hook --agent`).
 
-Cursor CLI hook execution can depend on the other entries in the configuration.
-On `2026.11.19-f005e9d`, our existing configuration produced no probe events,
-whereas a minimal probe configuration invoked session, shell, failure and file-read
-hooks. This is an unresolved interaction, not evidence that CLI hooks are unsupported.
-See [the three checks, restored configuration and remaining work](agent-hook-verification.md).
+Cursor CLI ignores a whole `hooks.json` while any hook command in it holds a URL
+(`http://` or `https://`, quoted or not; checked with `2026.11.22-e9042b2`): no hook in
+that file runs, faildex's included, and Cursor says nothing. `faildex link` notes it on
+the Cursor line when it finds such a command; the entry is another tool's, so link
+leaves it alone. In our check another integration passed its server address as a
+`--server-url http://...` flag; that tool reads the same address from its own config,
+so dropping the flag kept it working, and the file loaded. See [the checks](agent-hook-verification.md).
 
 Official protocol references, checked 2026-11-19:
 

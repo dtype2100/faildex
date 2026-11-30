@@ -29,6 +29,7 @@ Files that are not faildex's own are never replaced.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,36 @@ CLAUDE_OFF = "hooks off (faildex link --hooks turns them on): no notice after a 
 SESSION_OFF = (
     "hooks off (faildex link --hooks turns them on): rules are not loaded at session start"
 )
+CURSOR_URL = (
+    "Cursor ignores this file while any hook command in it holds a URL (http:// or https://); "
+    "faildex's hook here will not run"
+)
+_URL = re.compile(r"https?://")
+
+
+def _cursor_ignores(path: Path) -> bool:
+    """Cursor ignores a whole hooks.json while any hook command in it holds a URL, quoted or
+    not (Cursor CLI 2026.11.22: no hook in the file runs). The entry is another tool's."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+
+    def commands(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("command"), str):
+                yield node["command"]
+            for value in node.values():
+                if isinstance(value, (dict, list)):
+                    yield from commands(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from commands(value)
+
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    return any(_URL.search(command) for command in commands(hooks))
+
+
 _HERE = Path(__file__).resolve().parent
 
 
@@ -407,6 +438,8 @@ def link(
                 steps.append(_off(Step(agent, status, path, note, "hooks"), SESSION_OFF))
             else:
                 status, note = configure(agent.lower(), path, rules, False, dry_run, program)
+                if agent == "Cursor" and status != "skipped" and _cursor_ignores(path):
+                    note = CURSOR_URL
                 steps.append(Step(agent, status, path, note, "hooks"))
     if (home / ".codex").is_dir():
         steps.append(_install_skill("Codex", home / ".codex" / "skills" / "faildex", dry_run, home))

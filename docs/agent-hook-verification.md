@@ -111,6 +111,34 @@ The local results and key-only records are saved under
 only check 1 produced `1-events.jsonl`. Private configuration backups are
 not committed. No additional hook experiments were run for this documentation.
 
+## Sixth round, 2026-11-30: the cause
+
+Cursor CLI `2026.11.22-e9042b2`, print mode with `--trust` in a fresh temporary
+project, one prompt ("Reply with OK."). The user-level configuration was not changed
+during these runs. Each run put a project `.cursor/hooks.json` with a recorder first
+and last under `sessionStart`, and one candidate command between them.
+
+| Run | Candidate command between the recorders | Recorder events |
+| --- | --- | --- |
+| control | none | the first recorder ran |
+| 3 | integration B's `sessionStart` command, unchanged | none |
+| 4 | the same without its `--server-url http://...` flag | both, and the command ran |
+| 5 | the same without its data-directory flag (URL kept) | none |
+| 6 | the URL host changed to `localhost` | none |
+| 7 | the URL without `http://` | both |
+| 9 | `/bin/echo https://example.invalid/x` | none |
+| 10 | `/bin/echo 'see http://example.invalid'` | none |
+
+So a hook command that holds `http://` or `https://`, even inside quotes, makes Cursor
+ignore the whole file: no hook in it runs, the recorder before the candidate included.
+That explains the earlier rounds: integration B's commands carried the flag, and the
+user-level file never ran a hook. Integration B reads the same address from its own
+config when the flag is omitted (run 4's command exited 0 and returned its context in
+about a second). With the flag taken out of its eight entries in the user-level file
+(after a byte backup), two fresh print sessions with no project hooks each quoted the
+first faildex rule from the session-start context; before, 0 of 3 sessions had it.
+`faildex link` now notes such a command on the Cursor line.
+
 ## Codex interactive session
 
 A dated record (2026-11-20) of a hook that faildex no longer has: the `pre-shell`

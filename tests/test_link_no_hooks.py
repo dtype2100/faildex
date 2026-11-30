@@ -152,3 +152,24 @@ def test_the_command_line(capsys):
 def test_hooks_and_no_hooks_together_are_refused():
     with pytest.raises(SystemExit):
         main(["link", "--hooks", "--no-hooks"])
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8080", "https://example.invalid"])
+def test_link_says_when_cursor_will_ignore_its_hooks_file(tmp_path, url):
+    """Cursor ignores a whole hooks.json while any command in it holds a URL, so faildex's
+    session-start hook there never runs; link says so (another tool's entry, left alone)."""
+    home = _home(tmp_path)
+    path = home / ".cursor" / "hooks.json"
+    other = {"command": f"other-tool hook --server-url {url}"}
+    path.write_text(json.dumps({"version": 1, "hooks": {"sessionStart": [other]}}))
+    steps = link(tmp_path / "rules.md", home)
+    status, note = _hook_steps(steps)["Cursor"]
+    assert status == "installed"
+    assert "URL" in note and "Cursor ignores" in note
+    assert json.loads(path.read_text())["hooks"]["sessionStart"][0] == other
+
+
+def test_no_url_note_without_a_url(tmp_path):
+    home = _home(tmp_path)
+    steps = link(tmp_path / "rules.md", home)
+    assert "URL" not in _hook_steps(steps)["Cursor"][1]
