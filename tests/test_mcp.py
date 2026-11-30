@@ -129,3 +129,13 @@ def test_evidence_resolves_legacy_nomatch_signature_keys(tmp_path):
     assert ev["failure"] == "no matches found: <glob>"
     assert ev["sessions"] == 2
     assert ev["calls"] == 2
+
+
+def test_the_skill_names_every_mcp_tool():
+    """An agent whose shell sandbox may refuse to run faildex (Antigravity) works through the
+    MCP server, so the skill names the tool for each thing it would otherwise run the CLI for."""
+    from pathlib import Path
+
+    skill = (Path(__file__).resolve().parents[1] / "skills/faildex/SKILL.md").read_text()
+    for tool in ("preflight", "evidence", "recurring"):
+        assert f"`{tool}`" in skill, tool
