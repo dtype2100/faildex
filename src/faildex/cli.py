@@ -183,7 +183,7 @@ def _link(args: argparse.Namespace) -> int:
     import sys
 
     from faildex.agent_hooks import find_faildex, hook_program
-    from faildex.link import link, render, unlink
+    from faildex.link import HOOK_AGENTS, link, render, unlink
 
     if args.remove:
         steps = unlink(args.rules, dry_run=args.dry_run)
@@ -192,7 +192,13 @@ def _link(args: argparse.Namespace) -> int:
     # Hooks start this faildex by its path: agents started without the shell's PATH find it.
     found = shutil.which("faildex")
     program, reason = hook_program(sys.argv[0], found)
-    print(render(link(args.rules, dry_run=args.dry_run, program=program)))
+    hooks_off = None  # as the last faildex link left them
+    if args.no_hooks is not None:
+        hooks_off = set(args.no_hooks) or set(HOOK_AGENTS)
+    elif args.hooks:
+        hooks_off = set()
+    steps = link(args.rules, dry_run=args.dry_run, program=program, hooks_off=hooks_off)
+    print(render(steps))
     if reason == "unsafe":
         print(t("link.hook_by_name", path=find_faildex(sys.argv[0], found)))
     if not args.dry_run:
@@ -738,6 +744,15 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     )
     linker.add_argument("--remove", action="store_true", help=t("opt.link.remove"))
     linker.add_argument("--dry-run", action="store_true", help=t("opt.link.dry_run"))
+    hooks = linker.add_mutually_exclusive_group()
+    hooks.add_argument(
+        "--no-hooks",
+        nargs="*",
+        choices=("claude", "codex", "cursor"),
+        metavar="AGENT",
+        help=t("opt.link.no_hooks"),
+    )
+    hooks.add_argument("--hooks", action="store_true", help=t("opt.link.hooks"))
     linker.set_defaults(run=_link)
 
     check = add("check")

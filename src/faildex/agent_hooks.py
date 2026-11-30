@@ -343,6 +343,8 @@ def configure_claude(
                     hooks[event] = kept
                 else:
                     hooks.pop(event, None)
+            if (post_ours or pre_ours) and not hooks:
+                data.pop("hooks")  # it held only faildex's hook
         elif pre_ours:  # faildex no longer runs before a Claude Code call
             if pre_kept:
                 hooks["PreToolUse"] = pre_kept

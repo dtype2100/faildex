@@ -62,7 +62,13 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         "faildex rules --top 3 --evidence",
         "faildex rules --approve 1 3 --to ~/faildex-rules.md",
     ),
-    "link": ("faildex link --dry-run", "faildex link", "faildex link --remove"),
+    "link": (
+        "faildex link --dry-run",
+        "faildex link",
+        "faildex link --remove",
+        "faildex link --no-hooks cursor",
+        "faildex link --hooks",
+    ),
     "check": ('faildex check "git status"', "faildex check 'ls *.py && git push'"),
     "hook": (
         "faildex hook",

@@ -79,7 +79,7 @@ What changes: `faildex rules` writes nothing and numbers the failures that recur
 faildex link
 ```
 
-What changes: for each agent on this machine, Claude Code gets an `@` import line for the rules file in `~/.claude/CLAUDE.md`, the skill in `~/.claude/skills/faildex/` and the hook of step 6 in `~/.claude/settings.json`; Antigravity gets a `faildex-rules` plugin with the rules, the skill and faildex's MCP server; Codex and Cursor get the skill and a session-start hook in their `hooks.json` that loads the rules (a faildex hook before shell commands from an earlier version is taken out). It creates `~/faildex-rules.md` if it is missing, so it can run before you approve anything, and records what it added in `~/.faildex-link.json`. Hooks and the MCP server start faildex by its full path, the faildex that ran `faildex link` (on Windows, by name), so apps that start without your shell's PATH, like the desktop apps on macOS, still find it; run `faildex link` again after moving faildex. In Codex, review and trust the new hooks with `/hooks` before opening a new session.
+What changes: for each agent on this machine, Claude Code gets an `@` import line for the rules file in `~/.claude/CLAUDE.md`, the skill in `~/.claude/skills/faildex/` and the hook of step 6 in `~/.claude/settings.json`; Antigravity gets a `faildex-rules` plugin with the rules, the skill and faildex's MCP server; Codex and Cursor get the skill and a session-start hook in their `hooks.json` that loads the rules (a faildex hook before shell commands from an earlier version is taken out). It creates `~/faildex-rules.md` if it is missing, so it can run before you approve anything, and records what it added in `~/.faildex-link.json`. Hooks and the MCP server start faildex by its full path, the faildex that ran `faildex link` (on Windows, by name), so apps that start without your shell's PATH, like the desktop apps on macOS, still find it; run `faildex link` again after moving faildex. To link the rules and the skill without faildex's hooks, run `faildex link --no-hooks` (or name agents: `--no-hooks cursor`); later runs keep them off until `faildex link --hooks`. For Codex and Cursor, no hook also means no rules at session start. In Codex, review and trust the new hooks with `/hooks` before opening a new session.
 
 **6. Failure notices in Claude Code**
 
@@ -339,7 +339,7 @@ of [First install](#first-install-once-in-this-order), which says what each one 
 faildex ingest    # reads every default folder it finds; or pass --claude, --codex-sessions, --cursor, --antigravity DIR
 faildex rules
 cd ~ && faildex rules --approve 1 3   # write the ones you want to ~/faildex-rules.md
-faildex link      # install the skill and rules, the Claude Code hook after a failure and Codex/Cursor session-start hooks; --remove undoes it
+faildex link      # install the skill and rules, the Claude Code hook after a failure and Codex/Cursor session-start hooks; --no-hooks leaves the hooks out, --remove undoes it
 ```
 
 Example `faildex rules --top 2` output (on the public store):

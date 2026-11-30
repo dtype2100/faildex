@@ -79,7 +79,7 @@ faildex rules --approve 1 3 --to ~/faildex-rules.md
 faildex link
 ```
 
-바뀌는 것: 이 컴퓨터에 있는 에이전트마다 설치합니다. Claude Code에는 `~/.claude/CLAUDE.md`에 규칙 파일을 가져오는 `@` 한 줄, `~/.claude/skills/faildex/`의 스킬, `~/.claude/settings.json`의 6단계 훅, Antigravity에는 규칙, 스킬, faildex MCP 서버를 담은 `faildex-rules` 플러그인, Codex와 Cursor에는 스킬과 `hooks.json`에 세션 시작 때 규칙을 불러오는 훅을 넣습니다(이전 버전이 넣은 셸 명령 전 faildex 훅은 지웁니다). `~/faildex-rules.md`가 없으면 만들기 때문에 승인 전에 실행해도 되고, 추가한 것을 `~/.faildex-link.json`에 적어 둡니다. 훅과 MCP 서버는 `faildex link`를 실행한 faildex의 전체 경로로 faildex를 부르므로(Windows에서는 이름으로), macOS 데스크톱 앱처럼 셸의 PATH 없이 시작한 앱도 faildex를 찾습니다. faildex를 옮겼으면 `faildex link`를 다시 실행하세요. Codex에서는 새 세션을 열기 전에 `/hooks`에서 새 훅을 검토하고 신뢰합니다.
+바뀌는 것: 이 컴퓨터에 있는 에이전트마다 설치합니다. Claude Code에는 `~/.claude/CLAUDE.md`에 규칙 파일을 가져오는 `@` 한 줄, `~/.claude/skills/faildex/`의 스킬, `~/.claude/settings.json`의 6단계 훅, Antigravity에는 규칙, 스킬, faildex MCP 서버를 담은 `faildex-rules` 플러그인, Codex와 Cursor에는 스킬과 `hooks.json`에 세션 시작 때 규칙을 불러오는 훅을 넣습니다(이전 버전이 넣은 셸 명령 전 faildex 훅은 지웁니다). `~/faildex-rules.md`가 없으면 만들기 때문에 승인 전에 실행해도 되고, 추가한 것을 `~/.faildex-link.json`에 적어 둡니다. 훅과 MCP 서버는 `faildex link`를 실행한 faildex의 전체 경로로 faildex를 부르므로(Windows에서는 이름으로), macOS 데스크톱 앱처럼 셸의 PATH 없이 시작한 앱도 faildex를 찾습니다. faildex를 옮겼으면 `faildex link`를 다시 실행하세요. faildex 훅 없이 규칙과 스킬만 연결하려면 `faildex link --no-hooks`를 실행합니다(에이전트를 지정할 수도 있습니다: `--no-hooks cursor`). 다음 실행도 `faildex link --hooks` 전까지 훅을 넣지 않습니다. Codex와 Cursor는 훅이 없으면 세션 시작 때 규칙도 받지 않습니다. Codex에서는 새 세션을 열기 전에 `/hooks`에서 새 훅을 검토하고 신뢰합니다.
 
 **6. Claude Code 실패 직후 알림**
 
@@ -334,7 +334,7 @@ make serve     # http://localhost:8765
 faildex ingest    # 기본 폴더를 찾아 모두 읽음. 다른 위치는 --claude, --codex-sessions, --cursor, --antigravity DIR
 faildex rules
 cd ~ && faildex rules --approve 1 3   # 원하는 규칙만 ~/faildex-rules.md에 기록
-faildex link      # 스킬·규칙, Claude Code 실패 직후 훅, Codex/Cursor 세션 시작 훅 설치. --remove로 되돌림
+faildex link      # 스킬·규칙, Claude Code 실패 직후 훅, Codex/Cursor 세션 시작 훅 설치. --no-hooks는 훅을 빼고, --remove로 되돌림
 ```
 
 `faildex rules --top 2` 출력 예시(공개 스토어 기준):

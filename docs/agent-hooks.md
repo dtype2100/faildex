@@ -11,6 +11,14 @@ an existing file. Invalid JSON and symlinked hook configurations are skipped wit
 message. Repeating the command does not add duplicate entries. `faildex link
 --remove` removes faildex entries while preserving other hooks and the backups.
 
+`faildex link --no-hooks` links the rules and the skill without these hooks; name
+agents to limit it (`--no-hooks cursor`, of `claude`, `codex` and `cursor`). It takes
+faildex's hooks out of those agents' files, keeping other tools' hooks, and records the
+choice in `~/.faildex-link.json`, so a later `faildex link` keeps them off until
+`faildex link --hooks`; `faildex link --remove` forgets it. Without its hook, Claude
+Code gets no notice after a failed shell call (the rules and the skill still load), and
+Codex and Cursor get no rules at session start (only the skill).
+
 | Agent | File | Hook |
 | --- | --- | --- |
 | Claude Code | `~/.claude/settings.json` | `PostToolUseFailure` with `Bash` → `additionalContext` and `systemMessage` |

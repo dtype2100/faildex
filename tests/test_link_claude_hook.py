@@ -187,7 +187,7 @@ def test_a_settings_file_link_created_stays_when_someone_added_to_it(home, tmp_p
     data = json.loads(_settings(home).read_text())
     _settings(home).write_text(json.dumps({**data, "model": "opus"}))
     _unlink(home, tmp_path)
-    assert json.loads(_settings(home).read_text()) == {"model": "opus", "hooks": {}}
+    assert json.loads(_settings(home).read_text()) == {"model": "opus"}
 
 
 @pytest.mark.parametrize(
@@ -267,7 +267,7 @@ def test_configure_claude_alone(tmp_path):
     assert configure_claude(path, False, False)[0] == "installed"
     assert configure_claude(path, False, False) == ("already", "")
     assert configure_claude(path, True, False) == ("removed", "")
-    assert json.loads(path.read_text()) == {"hooks": {}}  # not created by link: kept
+    assert json.loads(path.read_text()) == {}  # not created by link: kept, without a hooks key
 
 
 @pytest.mark.parametrize(

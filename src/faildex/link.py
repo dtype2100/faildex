@@ -29,6 +29,7 @@ Files that are not faildex's own are never replaced.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +39,12 @@ HEADER = "# Rules learned from recurring failures (faildex)\n\n"
 COPY = "<!-- faildex link: copy of {} -->\n"
 PLUGIN = "faildex-rules"
 MCP_CONFIG = "mcp_config.json"
+# The agents faildex link gives a hook, as `faildex link --no-hooks` names them.
+HOOK_AGENTS = ("claude", "codex", "cursor")
+CLAUDE_OFF = "hooks off (faildex link --hooks turns them on): no notice after a failed shell call"
+SESSION_OFF = (
+    "hooks off (faildex link --hooks turns them on): rules are not loaded at session start"
+)
 _HERE = Path(__file__).resolve().parent
 
 
@@ -138,6 +145,9 @@ def _ownership(home: Path) -> dict[str, list[str]] | None:
         for key, allowed in (("files", files), ("dirs", dirs))
     ):
         raise ValueError("invalid faildex link ownership file")
+    off = data.get("hooks_off", [])
+    if not isinstance(off, list) or any(name not in HOOK_AGENTS for name in off):
+        raise ValueError("invalid faildex link ownership file")
     return data
 
 
@@ -225,6 +235,15 @@ def _install_mcp(plugin: Path, program: str, dry_run: bool, home: Path) -> Step:
     return Step("Antigravity", status, dest, what="mcp")
 
 
+def _off(step: Step, note: str) -> Step:
+    """A hooks step for an agent whose hooks are off: what was taken out, else "off"."""
+    if step.status in ("removed", "would remove"):
+        return Step(step.agent, step.status, step.where, note, step.what)
+    if step.status == "skipped":
+        return step
+    return Step(step.agent, "off", step.where, note, step.what)
+
+
 def _is_copy(target: Path, rules: Path) -> bool:
     try:
         return target.read_text(encoding="utf-8").startswith(COPY.format(rules))
@@ -254,13 +273,24 @@ def _claude_hook(
 
 
 def link(
-    rules: Path, home: Path | None = None, dry_run: bool = False, program: str = "faildex"
+    rules: Path,
+    home: Path | None = None,
+    dry_run: bool = False,
+    program: str = "faildex",
+    hooks_off: Iterable[str] | None = None,
 ) -> list[Step]:
     """Wire faildex into every agent found under `home`; hooks and the Antigravity MCP
-    server start `program` (`faildex` by name, or the path `hook_program` gives)."""
+    server start `program` (`faildex` by name, or the path `hook_program` gives).
+
+    `hooks_off` names the agents (of HOOK_AGENTS) that get no faildex hook: theirs are
+    taken out, other tools' hooks kept, and the choice is kept in `~/.faildex-link.json`,
+    so a later link with `hooks_off=None` follows it; an empty set turns them all on."""
     home = home or Path.home()
     rules = rules.expanduser().resolve()
     owned = _ownership(home)
+    off = set((owned or {}).get("hooks_off", []) if hooks_off is None else hooks_off)
+    if not off <= set(HOOK_AGENTS):
+        raise ValueError(f"no faildex hooks for {', '.join(sorted(off - set(HOOK_AGENTS)))}")
     files, dirs = _link_paths()
     before = {name for name in files | dirs if (home / name).exists() or (home / name).is_symlink()}
     steps: list[Step] = []
@@ -290,7 +320,10 @@ def link(
     steps.append(
         _install_skill("Claude Code", home / ".claude" / "skills" / "faildex", dry_run, home)
     )
-    steps.append(_claude_hook(home, False, dry_run, program=program))
+    if "claude" in off:
+        steps.append(_off(_claude_hook(home, True, dry_run, owned), CLAUDE_OFF))
+    else:
+        steps.append(_claude_hook(home, False, dry_run, program=program))
 
     # Antigravity: a plugin whose rules file is a link to ours.
     plugin = _plugin(home)
@@ -369,8 +402,12 @@ def link(
     for agent, folder in (("Codex", ".codex"), ("Cursor", ".cursor")):
         if (home / folder).is_dir() and not _symlink_path(home / folder, home):
             path = home / folder / "hooks.json"
-            status, note = configure(agent.lower(), path, rules, False, dry_run, program)
-            steps.append(Step(agent, status, path, note, "hooks"))
+            if agent.lower() in off:
+                status, note = configure(agent.lower(), path, rules, True, dry_run)
+                steps.append(_off(Step(agent, status, path, note, "hooks"), SESSION_OFF))
+            else:
+                status, note = configure(agent.lower(), path, rules, False, dry_run, program)
+                steps.append(Step(agent, status, path, note, "hooks"))
     if (home / ".codex").is_dir():
         steps.append(_install_skill("Codex", home / ".codex" / "skills" / "faildex", dry_run, home))
     if (home / ".cursor").is_dir():
@@ -389,6 +426,8 @@ def link(
             )
             for key, paths in (("files", files), ("dirs", dirs))
         }
+        if off:
+            created["hooks_off"] = sorted(off)
         (home / ".faildex-link.json").write_text(
             json.dumps(created, indent=2) + "\n", encoding="utf-8"
         )
