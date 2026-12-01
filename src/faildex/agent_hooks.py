@@ -226,19 +226,21 @@ def _manage(
 
 def backups(path: Path) -> list[Path]:
     """The backups `faildex link` made of a hooks file (`<name>.faildex-backup-<ns>`),
-    oldest first; no other file."""
-    pattern = re.compile(re.escape(path.name) + r"\.faildex-backup-(\d+)")
+    oldest first: regular files only, never a symlink, whatever it points at."""
+    pattern = re.compile(re.escape(path.name) + r"\.faildex-backup-([0-9]+)")
     try:
         names = [(m, p) for p in path.parent.iterdir() if (m := pattern.fullmatch(p.name))]
     except OSError:
         return []
-    return [p for m, p in sorted(names, key=lambda pair: int(pair[0].group(1))) if p.is_file()]
+    names = [(m, p) for m, p in names if not p.is_symlink() and p.is_file()]
+    return [p for m, p in sorted(names, key=lambda pair: int(pair[0].group(1)))]
 
 
 def prune_backups(path: Path, keep: int = BACKUPS_KEPT) -> int:
     """Remove all but the newest `keep` backups `faildex link` made of `path`; how many went."""
+    found = backups(path)
     gone = 0
-    for old in backups(path)[: max(len(backups(path)) - keep, 0)]:
+    for old in found[: max(len(found) - keep, 0)]:
         try:
             old.unlink()
             gone += 1

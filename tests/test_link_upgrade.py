@@ -336,3 +336,38 @@ def test_a_link_hook_with_an_unknown_option_stays_with_a_warning(env, capsys):
     assert any(codex_cmd in r and "--min-sessions" in r for r in rows)
     out = _link(capsys, rules, "--adopt")  # --adopt does not take it over either
     assert _faildex_commands(_settings(home), "PostToolUseFailure") == [claude_cmd]
+
+
+# Review r1: a symlink named like a backup is never pruned, nor counted.
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need Developer Mode on Windows")
+def test_a_symlink_named_like_a_backup_is_neither_pruned_nor_counted(env, capsys):
+    home, rules, *_ = env
+    settings = _settings(home)
+    _write(
+        settings,
+        {
+            "hooks": {
+                "PostToolUseFailure": [{"hooks": [_claude_entry(f"{OLD} hook --agent claude")]}]
+            }
+        },
+    )
+    folder = settings.parent
+    target = folder / "mine.json"
+    target.write_text("{}\n")
+    link_name = folder / "settings.json.faildex-backup-1"  # the oldest name
+    link_name.symlink_to(target)
+    for n in range(1000, 1004):
+        (folder / f"settings.json.faildex-backup-{n}").write_text("{}\n")
+
+    _link(capsys, rules)
+
+    assert link_name.is_symlink() and target.read_text() == "{}\n"
+    regular = [
+        p
+        for p in folder.glob("settings.json.faildex-backup-*")
+        if not p.is_symlink() and p.name.rsplit("-", 1)[1].isdigit()
+    ]
+    assert len(regular) == 3
+    assert "settings.json.faildex-backup-1003" in {p.name for p in regular}
