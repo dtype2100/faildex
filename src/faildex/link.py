@@ -340,6 +340,8 @@ def found_note(found, program: str) -> str:
         note = t("link.note.unmanaged", command=found.command) + where
         if found.reason == "conflict":
             note += t("link.note.conflict_tail")
+        elif found.reason == "pre_differs":
+            note = t("link.note.pre_differs", command=found.command) + where
         elif found.reason == "hand":
             note += t("link.note.adopt")
     return f"{found.event}: {note}"

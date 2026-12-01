@@ -145,22 +145,29 @@ def test_a_lone_pre_tool_use_faildex_hook_leaves_no_empty_event(home, tmp_path):
     assert json.loads(_settings(home).read_text()) == INSTALLED
 
 
-def test_faildex_under_both_events_loses_only_the_pre_tool_use_link_hook(home, tmp_path):
+def test_a_pre_tool_use_link_hook_stays_beside_a_hand_written_one_after_failure(home, tmp_path):
+    """Review r2: it goes only as an exact copy of a link hook after a failure."""
     post = [{"matcher": "Bash", "hooks": [{"command": "faildex hook --log /l"}]}]
-    both = {
-        "hooks": {
-            "PreToolUse": [
-                {"matcher": "Bash", "hooks": [OTHER, {"command": "faildex hook --agent claude"}]}
-            ],
-            "PostToolUseFailure": post,
-        }
-    }
-    _write(home, both)
+    pre = [{"matcher": "Bash", "hooks": [OTHER, {"command": "faildex hook --agent claude"}]}]
+    path = _write(home, {"hooks": {"PreToolUse": pre, "PostToolUseFailure": post}})
+    before = path.read_bytes()
+    steps = link(tmp_path / "rules.md", home)
+    assert _step(steps).status == "already" and path.read_bytes() == before
+    notes = [s.note for s in steps if s.status == "not managed"]
+    assert any(n.startswith("PreToolUse: ") and "faildex hook --agent claude" in n for n in notes)
+
+
+def test_a_pre_tool_use_link_hook_goes_as_a_copy_of_the_link_hook_after_failure(home, tmp_path):
+    post = [{"matcher": "Bash", "hooks": [{"command": "/old/faildex hook --agent claude"}]}]
+    pre = [{"matcher": "Bash", "hooks": [OTHER, {"command": "faildex hook --agent claude"}]}]
+    _write(home, {"hooks": {"PreToolUse": pre, "PostToolUseFailure": post}})
     assert _link(home, tmp_path).status == "updated"
     assert json.loads(_settings(home).read_text()) == {
         "hooks": {
             "PreToolUse": [{"matcher": "Bash", "hooks": [OTHER]}],
-            "PostToolUseFailure": post,
+            "PostToolUseFailure": [
+                {"matcher": "Bash", "hooks": [{"command": "faildex hook --agent claude"}]}
+            ],
         }
     }
     assert len(_backups(home)) == 1

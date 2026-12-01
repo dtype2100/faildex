@@ -704,3 +704,42 @@ def test_adopt_keeps_a_hand_written_hook_that_differs_only_in_its_timeout(env, c
     new = _managed(agent, program, " --log /x/l").replace("AAAA", encoded)
     assert _faildex_commands(path, event) == [new, mine]
     assert len(_rows(out, agent)) == 1
+
+
+# Review r2: a link hook under Claude Code's PreToolUse goes, when one is already after
+# a failure, only as an exact copy of it; otherwise it stays, with a warning.
+
+
+def test_a_pre_tool_use_link_hook_with_other_options_stays_beside_the_one_after_failure(
+    env, capsys
+):
+    home, rules, program, _ = env
+    pre = [{"matcher": "Bash", "hooks": [_claude_entry("faildex hook --agent claude --log /x/l")]}]
+    post = [{"matcher": "Bash", "hooks": [_claude_entry(f"{OLD} hook --agent claude")]}]
+    _write(_settings(home), {"hooks": {"PreToolUse": pre, "PostToolUseFailure": post}})
+
+    out = _link(capsys, rules)
+
+    data = json.loads(_settings(home).read_text())
+    assert data["hooks"]["PreToolUse"] == pre
+    assert _faildex_commands(_settings(home), "PostToolUseFailure") == [
+        f"{program} hook --agent claude"
+    ]
+    rows = _rows(out, "claude")
+    assert len(rows) == 1 and "PreToolUse" in rows[0] and "--log /x/l" in rows[0]
+
+
+def test_a_pre_tool_use_link_hook_that_is_an_exact_copy_goes(env, capsys):
+    home, rules, program, _ = env
+    pre = [{"matcher": "Bash", "hooks": [_claude_entry("faildex hook --agent claude --log /x/l")]}]
+    post = [{"matcher": "Bash", "hooks": [_claude_entry(f"{OLD} hook --agent claude --log /x/l")]}]
+    _write(_settings(home), {"hooks": {"PreToolUse": pre, "PostToolUseFailure": post}})
+
+    out = _link(capsys, rules)
+
+    data = json.loads(_settings(home).read_text())
+    assert "PreToolUse" not in data["hooks"]
+    assert _faildex_commands(_settings(home), "PostToolUseFailure") == [
+        f"{program} hook --agent claude --log /x/l"
+    ]
+    assert _rows(out, "claude") == []

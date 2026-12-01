@@ -98,6 +98,8 @@ class Found:
     - "left": written by hand, or before a shell command, where link only moves or takes
       out its own hooks
     - "several": a link hook kept beside another with other options (both run)
+    - "pre_differs": a link hook under Claude Code's PreToolUse that is not an exact copy
+      of the faildex hook after a failure, so it is neither moved nor taken out
     - "old_event": a link hook before a shell command, which link takes out
 
     `program` is the faildex it starts."""
@@ -365,13 +367,21 @@ def inventory(
     _manage(entries_of(current), agent, current, program, False, [], encoded, None, seen)
     out = [(current, command, item) for command, item in seen]
     left: list[Found] = []
+    if agent == "claude":  # what stays before a call is judged against what is after one
+        _before(entries_of(before), entries_of(current), program, None, left)
+        differs = {item.command: item for item in left}
+        left = []
+    else:
+        differs = {}
     take = _taker(agent, "tool" if agent == "claude" else "pre-shell", before, left)
 
     def scan(hook: dict, group):
         command = hook.get("command")
         if _hook_words(command) is not None:
             if take(hook):
-                item = Found(before, command, _hook_words(command)[0], "old_event")
+                item = differs.get(command) or Found(
+                    before, command, _hook_words(command)[0], "old_event"
+                )
             else:
                 item = left[-1]
             out.append((before, command, item))
@@ -549,6 +559,59 @@ def _split(groups: list, take) -> tuple[list, list]:
     return kept, taken
 
 
+def _before(
+    pre: list, post: list, program: str, refresh_every: int | None, found: list
+) -> tuple[list, list, bool]:
+    """Claude Code's PreToolUse, where faildex no longer runs: (what stays there, the link
+    hooks to move after a failure, whether any link hook goes from there).
+
+    A link hook there (`_taker`) moves to PostToolUseFailure, as it is, when no faildex
+    hook is there yet. When one is, it goes only as an exact copy of a link hook there
+    (`_same`, once rewritten); any other stays, reported ("pre_differs"). Hooks link did
+    not write stay, reported too."""
+    left: list[Found] = []
+    take = _taker("claude", "tool", "PreToolUse", left)
+
+    def canonical(kept: list[str]) -> str:
+        return _command(program, "claude", kept, None, refresh_every)
+
+    after: set = set()
+    has_faildex = False
+
+    def scan(hook: dict, group):
+        nonlocal has_faildex
+        plan = _plan(hook.get("command"), "claude", "tool")
+        if plan is not None:
+            has_faildex = True
+            if plan[0] and not plan[2]:
+                after.add(_same(hook, group, canonical(plan[1])))
+        return hook
+
+    _walk(post, scan)
+    moving: dict[int, dict] = {}
+    gone = False
+
+    def visit(hook: dict, group):
+        nonlocal gone
+        if not take(hook):
+            return hook
+        if not has_faildex:
+            moved = moving.setdefault(id(group), {**(group or {}), "hooks": []})
+            moved["hooks"].append(hook)
+            gone = True
+            return None
+        command = hook["command"]
+        if _same(hook, group, canonical(_plan(command, "claude", "tool")[1])) in after:
+            gone = True
+            return None  # an exact copy of the one after a failure
+        left.append(Found("PreToolUse", command, _hook_words(command)[0], "pre_differs"))
+        return hook
+
+    kept = _walk(pre, visit)
+    found.extend(left)
+    return kept, list(moving.values()), gone
+
+
 def configure_claude(
     path: Path,
     remove: bool,
@@ -566,9 +629,9 @@ def configure_claude(
     ("updated"), and a second copy goes. With `adopt`, a hand-written faildex hook is taken
     over the same way; with `refresh_every`, the managed hook gets `--refresh-every N`.
 
-    A faildex hook link wrote under PreToolUse (`_taker`) never stays: it moves to
-    PostToolUseFailure with its command unchanged, or, when a faildex hook is there already,
-    is just taken out; the other hooks of its group stay behind, hand-written faildex ones
+    A faildex hook link wrote under PreToolUse moves to PostToolUseFailure with its command
+    unchanged, or, when a faildex hook is there already, goes only as an exact copy of it
+    (`_before`); the other hooks of its group stay behind, hand-written faildex ones
     included. Taking hooks out takes only the ones link wrote too. A faildex hook link
     leaves as it is goes into `found`; one after a failure means no hook is added beside it. Other keys, hooks and their order are
     kept; the file is written only when it changes, after a backup, through a temporary
@@ -593,9 +656,9 @@ def configure_claude(
         hooks = data.setdefault("hooks", {})
         post, pre = _groups(hooks, CLAUDE_EVENT), _groups(hooks, "PreToolUse")
         left: list[Found] = []
-        pre_kept, pre_ours = _split(pre, _taker("claude", "tool", "PreToolUse", left))
         status = "installed"
         if remove:
+            pre_kept, pre_ours = _split(pre, _taker("claude", "tool", "PreToolUse", left))
             post_kept, post_ours = _split(post, _taker("claude", "tool", CLAUDE_EVENT, left))
             for event, kept, ours in (
                 (CLAUDE_EVENT, post_kept, post_ours),
@@ -610,14 +673,13 @@ def configure_claude(
             if (post_ours or pre_ours) and not hooks:
                 data.pop("hooks")  # it held only faildex's hook
         else:
-            post_has = bool(_split(post, lambda c: _faildex_hook_command(c.get("command")))[1])
-            if pre_ours:  # faildex no longer runs before a Claude Code call
+            pre_kept, moving, pre_gone = _before(pre, post, program, refresh_every, left)
+            if pre_gone:  # faildex no longer runs before a Claude Code call
                 if pre_kept:
                     hooks["PreToolUse"] = pre_kept
                 else:
                     hooks.pop("PreToolUse", None)
-                if not post_has:
-                    post = post + pre_ours
+                post = post + moving
             here: list[Found] = []
             post, managed = _manage(
                 post, "claude", CLAUDE_EVENT, program, adopt, here, refresh_every=refresh_every
@@ -627,7 +689,7 @@ def configure_claude(
                 entry = {"type": "command", "command": command, "timeout": 5}
                 post = post + [{"matcher": "Bash", "hooks": [entry]}]
             else:
-                status = "moved" if pre_ours and not post_has else "updated"
+                status = "moved" if moving else "updated"
             if post:
                 hooks[CLAUDE_EVENT] = post
             left = here + left

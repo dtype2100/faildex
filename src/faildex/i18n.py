@@ -362,6 +362,7 @@ EN = {
     "link.note.several": "another faildex link hook with other options or run conditions (matcher, timeout), kept: {command}",
     "link.note.several_tail": "; both run; remove the one you do not want by hand",
     "link.note.hooks_unreadable": "could not read it as hooks",
+    "link.note.pre_differs": "a faildex link hook that differs from the one under PostToolUseFailure, left as it is: {command}; faildex no longer speaks before a shell call, so remove it by hand when you no longer want it",
     "link.note.rules_copy": "rules copy",
     # ingest
     "ingest.found": "found {path}",
@@ -770,6 +771,7 @@ KO = {
     "link.note.several": "옵션이나 실행 조건(matcher, timeout)이 다른 faildex link 훅이 하나 더 있어 함께 둡니다: {command}",
     "link.note.several_tail": "; 둘 다 실행되니 원하지 않는 쪽은 직접 지우세요",
     "link.note.hooks_unreadable": "훅 파일로 읽을 수 없습니다",
+    "link.note.pre_differs": "PostToolUseFailure의 훅과 다른 faildex link 훅이라 그대로 둡니다: {command}; faildex는 이제 셸 호출 전에는 아무 말도 하지 않으니, 필요 없으면 직접 지우세요",
     "link.note.rules_copy": "규칙 사본",
     "ingest.found": "찾음: {path}",
     "ingest.done": "현재 기록에서 호출 {count}개를 {where}에 모았습니다",
