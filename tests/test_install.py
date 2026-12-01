@@ -1,5 +1,8 @@
+import os
 import zipfile
 from pathlib import Path
+
+import pytest
 
 from faildex.cli import main
 from faildex.store import STORE_PARTS, default_store, open_store, public_store
@@ -218,3 +221,71 @@ def test_no_writable_cache_anywhere_is_one_line(tmp_path, monkeypatch, capsys):
     finally:
         (tmp_path / "cache").chmod(0o755)
         spare.chmod(0o755)
+
+
+def _typed(argv: list[str], lines: list[str], env: dict) -> str:
+    """What an interactive shell in a terminal prints when these lines are typed into it,
+    as a reader pastes them (a pseudo-terminal: `zsh -i -c` would still read comments)."""
+    import pty
+    import select
+    import time
+
+    pid, fd = pty.fork()
+    if pid == 0:  # the child: the shell
+        os.execvpe(argv[0], argv, {**env, "PS1": "$ ", "PROMPT": "$ ", "TERM": "dumb"})
+    out = b""
+
+    def read(seconds):
+        nonlocal out
+        end = time.time() + seconds
+        while time.time() < end:
+            ready, _, _ = select.select([fd], [], [], 0.1)
+            if ready:
+                try:
+                    out += os.read(fd, 65536)
+                except OSError:
+                    return
+
+    read(1.0)
+    for line in lines:
+        os.write(fd, (line + "\n").encode())
+        read(1.5)
+    os.write(fd, b"exit\n")
+    read(0.5)
+    os.waitpid(pid, 0)
+    return out.decode(errors="replace")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["sh"], ["bash", "--norc", "--noprofile", "-i"], ["zsh", "-f", "-i"]],
+    ids=["sh", "bash-interactive", "zsh-interactive"],
+)
+def test_each_printed_command_line_runs_as_typed_in_each_shell(tmp_path, argv):
+    """Review T2: interactive zsh (macOS's shell) does not read '# ...' as a comment, so
+    a command line printed with an explanation after it failed there ('unknown file
+    attribute'). Each printed command line runs as typed into each shell; the
+    explanations are lines of their own."""
+    import shutil
+
+    if os.name == "nt" or not shutil.which(argv[0]):
+        pytest.skip(f"no {argv[0]} here")
+    found = _fresh_install(tmp_path)
+    if found is None:
+        return
+    _, env, out = found
+    import subprocess
+
+    for_now = _printed(out, "export PATH=")
+    assert "#" not in for_now, for_now
+    said = _typed(argv, [for_now, 'echo "exit=$?"', "faildex --version"], env)
+    assert "exit=0" in said and "faildex 0.1.0" in said, (argv, for_now, said)
+    for_good = _printed(out, "tool update-shell")
+    assert "#" not in for_good, for_good
+    said = _typed(argv, [for_good, 'echo "exit=$?"'], env)
+    assert "exit=0" in said, (argv, for_good, said)
+    new_terminal = subprocess.run(  # as the line before it says: then open a new terminal
+        ["sh", "-c", '. "$HOME/.profile"; faildex --version'], env=env,
+        capture_output=True, text=True, check=False,
+    )
+    assert new_terminal.stdout.strip() == "faildex 0.1.0"

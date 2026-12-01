@@ -43,9 +43,13 @@ case ":$USER_PATH:" in
     say "Installed. Try it:"
     ;;
   *)
-    say "faildex: installed in $BIN_DIR, which is not on your PATH yet. Run one of these:"
-    say "  export PATH=\"$BIN_DIR:\$PATH\"   # this terminal only"
-    say "  $UV_CMD tool update-shell   # every new terminal (it edits your shell files)"
+    # Each command on a line of its own, nothing after it: an interactive zsh (macOS's
+    # shell) does not read '# ...' as a comment, so a pasted line must hold only the command.
+    say "faildex: installed in $BIN_DIR, which is not on your PATH yet."
+    say "For this terminal only, run:"
+    say "  export PATH=\"$BIN_DIR:\$PATH\""
+    say "For every new terminal, run this (it edits your shell files), then open a new terminal:"
+    say "  $UV_CMD tool update-shell"
     say ""
     say "Then try:"
     ;;

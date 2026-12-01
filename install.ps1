@@ -39,9 +39,12 @@ Write-Host ""
 if ($folders -contains $bin) {
     Write-Host "faildex is installed. Open a new terminal and try:"
 } else {
-    Write-Host "faildex: installed in $bin, which is not on your PATH yet. Run one of these:"
-    Write-Host "  `$env:Path = `"$bin;`$env:Path`"   # this window only"
-    Write-Host "  $uvCmd tool update-shell   # every new window (it changes your user PATH)"
+    # Each command on a line of its own, nothing after it, so a pasted line is the command.
+    Write-Host "faildex: installed in $bin, which is not on your PATH yet."
+    Write-Host "For this window only, run:"
+    Write-Host "  `$env:Path = `"$bin;`$env:Path`""
+    Write-Host "For every new window, run this (it changes your user PATH), then open a new window:"
+    Write-Host "  $uvCmd tool update-shell"
     Write-Host ""
     Write-Host "Then try:"
 }
