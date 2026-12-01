@@ -879,3 +879,35 @@ def test_old_backups_are_pruned_even_when_nothing_changes(env, capsys, how):
 
     names = sorted(p.name for p in folder.glob("settings.json.faildex-backup-*"))
     assert names == [f"settings.json.faildex-backup-{n}" for n in (1003, 1004, 1005)]
+
+
+# Review r3: --check judges each hook before a call on its own, as link does.
+
+
+def test_check_judges_each_pre_tool_hook_as_link_does(env, capsys):
+    home, rules, program, _ = env
+    ours = _claude_entry(f"{program} hook --agent claude")
+    _write(
+        _settings(home),
+        {
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [dict(ours)]},
+                    {"matcher": "Edit", "hooks": [dict(ours)]},
+                ],
+                "PostToolUseFailure": [{"matcher": "Bash", "hooks": [dict(ours)]}],
+            }
+        },
+    )
+
+    out = _link(capsys, rules, "--check")
+
+    rows = [line for line in out.splitlines() if "settings.json" in line]
+    stays = [r for r in rows if "differs from the one under PostToolUseFailure" in r]
+    goes = [r for r in rows if "PreToolUse: " in r and "takes this out" in r]
+    assert len(stays) == 1 and len(goes) == 1, rows
+
+    _link(capsys, rules)
+
+    pre = json.loads(_settings(home).read_text())["hooks"]["PreToolUse"]
+    assert pre == [{"matcher": "Edit", "hooks": [ours]}]

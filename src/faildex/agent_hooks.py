@@ -402,20 +402,20 @@ def inventory(
         if item is not None and item.command != command:  # "several": shown as rewritten
             item = Found(current, command, _hook_words(command)[0], item.reason, item.not_kept)
         out.append((current, command, item))  # each hook as it is on disk
+    # What stays before a call is judged against what is after one, hook by hook: `_before`
+    # gives a verdict for each link hook it walks, in the order this walk meets them.
+    verdicts: list = []
+    if agent == "claude":
+        _before(entries_of(before), entries_of(current), program, None, [], verdicts)
+    judged = iter(verdicts)
     left: list[Found] = []
-    if agent == "claude":  # what stays before a call is judged against what is after one
-        _before(entries_of(before), entries_of(current), program, None, left)
-        differs = {item.command: item for item in left}
-        left = []
-    else:
-        differs = {}
     take = _taker(agent, "tool" if agent == "claude" else "pre-shell", before, left)
 
     def scan(hook: dict, group):
         command = hook.get("command")
         if _hook_words(command) is not None:
             if take(hook):
-                item = differs.get(command) or Found(
+                item = next(judged, None) or Found(
                     before, command, _hook_words(command)[0], "old_event"
                 )
             else:
@@ -585,10 +585,16 @@ def _split(groups: list, take) -> tuple[list, list]:
 
 
 def _before(
-    pre: list, post: list, program: str, refresh_every: int | None, found: list
+    pre: list,
+    post: list,
+    program: str,
+    refresh_every: int | None,
+    found: list,
+    verdicts: list | None = None,
 ) -> tuple[list, list, bool]:
     """Claude Code's PreToolUse, where faildex no longer runs: (what stays there, the link
-    hooks to move after a failure, whether any link hook goes from there).
+    hooks to move after a failure, whether any link hook goes from there). `verdicts`
+    gets, for each link hook there in order, None when it moves or goes, else its Found.
 
     A link hook there (`_taker`) moves to PostToolUseFailure, as it is, when no faildex
     hook is there yet. When one is, it goes only as an exact copy of a link hook there
@@ -620,16 +626,21 @@ def _before(
         nonlocal gone
         if not take(hook):
             return hook
+        verdict = None
         if not has_faildex:
             moved = moving.setdefault(id(group), {**(group or {}), "hooks": []})
             moved["hooks"].append(hook)
             gone = True
-            return None
-        command = hook["command"]
-        if _same(hook, group, canonical(_plan(command, "claude", "tool")[1])) in after:
+            hook = None
+        elif _same(hook, group, canonical(_plan(hook["command"], "claude", "tool")[1])) in after:
             gone = True
-            return None  # an exact copy of the one after a failure
-        left.append(Found("PreToolUse", command, _hook_words(command)[0], "pre_differs"))
+            hook = None  # an exact copy of the one after a failure
+        else:
+            command = hook["command"]
+            verdict = Found("PreToolUse", command, _hook_words(command)[0], "pre_differs")
+            left.append(verdict)
+        if verdicts is not None:
+            verdicts.append(verdict)
         return hook
 
     kept = _walk(pre, visit)
