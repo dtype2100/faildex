@@ -449,10 +449,10 @@ def link(
         steps.append(Step("Claude Code", "skipped", claude, "a symlink is there; left alone"))
     elif line in text.splitlines():
         steps.append(Step("Claude Code", "already", claude, line))
+    elif _read_only(claude):  # before dry_run, so that a dry run says what a run would do
+        steps.append(Step("Claude Code", "skipped", claude, CLAUDE_MD_READ_ONLY))
     elif dry_run:
         steps.append(Step("Claude Code", "would link", claude, line))
-    elif _read_only(claude):
-        steps.append(Step("Claude Code", "skipped", claude, CLAUDE_MD_READ_ONLY))
     else:
         try:
             claude.parent.mkdir(parents=True, exist_ok=True)
@@ -631,10 +631,10 @@ def unlink(
     kept = [x for x in lines if x.rstrip("\r\n") != line]
     if len(kept) == len(lines):
         steps.append(Step("Claude Code", "absent", claude))
+    elif _read_only(claude):  # before dry_run, so that a dry run says what a run would do
+        steps.append(Step("Claude Code", "skipped", claude, CLAUDE_MD_READ_ONLY))
     elif dry_run:
         steps.append(Step("Claude Code", "would remove", claude, line))
-    elif _read_only(claude):
-        steps.append(Step("Claude Code", "skipped", claude, CLAUDE_MD_READ_ONLY))
     else:
         leftover = "".join(kept)
         try:

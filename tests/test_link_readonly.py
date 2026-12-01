@@ -120,3 +120,18 @@ def test_remove_leaves_read_only_hooks_files_alone(home, tmp_path, capsys):
     assert "hooks.json is read-only; left alone" in _line(out, "Cursor", "hooks")
     assert [path.read_text() for path in files] == before
     assert "removed" in _line(out, "Codex", "hooks")
+
+
+def test_dry_run_tells_a_read_only_claude_md_as_the_real_run_does(home, tmp_path, capsys):
+    claude = home / ".claude" / "CLAUDE.md"
+    claude.write_text("# my own rules\n")
+    claude.chmod(0o444)
+    out = _link(tmp_path, capsys, "--dry-run")
+    assert "skipped" in _line(out, "Claude Code", "rules")
+    assert "CLAUDE.md is read-only; left alone" in _line(out, "Claude Code", "rules")
+
+    claude.chmod(0o644)
+    _link(tmp_path, capsys)
+    claude.chmod(0o444)
+    out = _link(tmp_path, capsys, "--remove", "--dry-run")
+    assert "CLAUDE.md is read-only; left alone" in _line(out, "Claude Code", "rules")
