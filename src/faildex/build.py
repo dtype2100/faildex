@@ -115,9 +115,15 @@ def build_store(data_dir: Path, out: Path) -> dict:
 
     The new store is built next to `out` and swapped in only when the build
     succeeded, so a failed rebuild (missing data, a bad file) leaves the old
-    store untouched.
+    store untouched. Raises `store.NotAStore`, before reading anything, when `out` is a
+    file or a folder with other files and no store in it.
     """
+    from faildex.store import refuse_non_store
+
     started = time.monotonic()
+    # Only an empty folder or a store is ever replaced: a project's own `store/` (the
+    # default --out is relative to the current folder) must never be set aside and deleted.
+    refuse_non_store(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     work = out.parent / f".{out.name}.building"
     if work.exists():

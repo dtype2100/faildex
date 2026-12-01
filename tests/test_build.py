@@ -154,3 +154,42 @@ def test_a_failed_rebuild_keeps_the_old_store(tmp_path):
     finally:
         db.close()
     assert not (tmp_path / ".store.building").exists()
+
+
+# --- QA1 A01: build-store never deletes a folder that is not a store ------------------
+
+
+def test_cli_build_store_refuses_a_folder_that_is_not_a_store(data_dir, tmp_path, capsys):
+    """A project's own `store/` (the default --out) keeps its files; nothing is built in."""
+    out = tmp_path / "shop" / "store"
+    (out / "src").mkdir(parents=True)
+    (out / "NOTES.md").write_text("my notes\n", encoding="utf-8")
+    (out / "src" / "index.js").write_text("export const store = {}\n", encoding="utf-8")
+
+    code = main(["build-store", "--data", str(data_dir), "--out", str(out)])
+
+    assert code != 0
+    said = capsys.readouterr().out
+    assert "no store in it" in said and "--out" in said
+    assert (out / "NOTES.md").read_text(encoding="utf-8") == "my notes\n"
+    assert (out / "src" / "index.js").is_file()
+    assert sorted(p.name for p in out.iterdir()) == ["NOTES.md", "src"]
+    assert not any(p.name.startswith(".store") for p in out.parent.iterdir())
+
+
+def test_cli_build_store_refuses_a_file(data_dir, tmp_path, capsys):
+    out = tmp_path / "store"
+    out.write_text("not a folder\n", encoding="utf-8")
+
+    assert main(["build-store", "--data", str(data_dir), "--out", str(out)]) != 0
+    assert out.read_text(encoding="utf-8") == "not a folder\n"
+
+
+def test_build_store_replaces_an_existing_store_and_fills_an_empty_folder(data_dir, tmp_path):
+    out = tmp_path / "store"
+    out.mkdir()
+    build.build_store(data_dir, out)  # an empty folder is fine
+    build.build_store(data_dir, out)  # and so is a store
+    db = open_store(out)
+    assert _count(db, "MATCH (n:Source) RETURN count(n) AS n") == 2
+    db.close()

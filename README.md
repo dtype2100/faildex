@@ -326,6 +326,10 @@ make data          # downloads the two datasets at pinned revisions
 make build-store   # writes store/ and prints node counts, size and memory
 ```
 
+`faildex build-store` writes `./store` unless you give `--out`. It replaces only a store
+or an empty folder there: a file, or a folder with other files and no store in it, stops
+it before anything is read, built or deleted.
+
 Run the browser demo locally (needs Node for one `npm pack`):
 
 ```bash
