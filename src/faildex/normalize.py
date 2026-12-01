@@ -1204,8 +1204,10 @@ def _is_failure_line(line: str) -> bool:
     return not located or bool(_DIAGNOSTIC.match(located.group(1)))
 
 
-def error_signature(text: str) -> str | None:
-    """Return a masked one-line signature for failure output, or None if empty."""
+def picked_line(text: str) -> str | None:
+    """The line of failure output that `error_signature` is made of, stripped but not
+    masked, or None when no line identifies the failure. Whatever else reads that line
+    (the automatic rule picks) reads this one, so it cannot judge a different line."""
     lines = [line.strip() for line in text[:SCAN_CHARS].splitlines()]
     lines = [
         line
@@ -1223,6 +1225,12 @@ def error_signature(text: str) -> str | None:
     if picked is None:
         # Without an error word the line is ordinary output, which must not enter the graph.
         picked = next((line for line in lines if _is_failure_line(line)), None)
+    return picked
+
+
+def error_signature(text: str) -> str | None:
+    """Return a masked one-line signature for failure output, or None if empty."""
+    picked = picked_line(text)
     if picked is None:
         return None
     if _NOMATCH.match(picked):
