@@ -120,8 +120,9 @@ def build_store(data_dir: Path, out: Path) -> dict:
     """
     import secrets
 
-    from faildex.locks import held
-    from faildex.store import _write_lock, refuse_non_store
+    from faildex.insight import tilde_path
+    from faildex.locks import held_saying
+    from faildex.store import _write_lock, refuse_non_store, say_waiting
 
     started = time.monotonic()
     # Only an empty folder or a store is ever replaced: a project's own `store/` (the
@@ -130,7 +131,7 @@ def build_store(data_dir: Path, out: Path) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     # The store's write lock, as every writer takes it (`store.write_store`): another
     # build-store or an ingest finishes first, and nobody's work folder is anybody else's.
-    with held(_write_lock(out)):
+    with held_saying(_write_lock(out), lambda: say_waiting(tilde_path(out))):
         refuse_non_store(out)  # it may have changed while this waited
         token = secrets.token_hex(8)
         work = out.parent / f".{out.name}.building-{token}"

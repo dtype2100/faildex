@@ -75,7 +75,19 @@ SWAP_WAIT = 0.5
 SWAP_MARK = ".faildex-swap.json"
 
 
-def write_store(out: Path, write, after=None) -> bool:
+def say_waiting(where) -> None:
+    """One line on stderr: this writer waits for another one's write lock."""
+    import sys
+
+    from faildex.i18n import t
+
+    try:
+        print(t("note.waiting_writer", where=where), file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def write_store(out: Path, write, after=None, waiting=None) -> bool:
     """Run `write(db)` on a copy of the store at `out`, then put the copy in its place.
 
     Readers keep seeing the untouched store while the copy is written, the way
@@ -84,7 +96,7 @@ def write_store(out: Path, write, after=None) -> bool:
     folder that a reader holds open): the old store is then kept and the copy dropped.
 
     Everything happens under the store's write lock, `after(out)` included, so writers
-    take turns and whatever `after` publishes about the store (the hook's index) belongs
+    take turns (`waiting()` is called once when this one has to wait for another) and whatever `after` publishes about the store (the hook's index) belongs
     to the store this writer put in place. A store reached through a symlink is written
     where the link points.
 
@@ -97,11 +109,11 @@ def write_store(out: Path, write, after=None) -> bool:
 
     import relate
 
-    from faildex.locks import held
+    from faildex.locks import held_saying
 
     out = Path(out).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
-    with held(_write_lock(out)):
+    with held_saying(_write_lock(out), waiting or (lambda: None)):
         refuse_non_store(out)
         _recover(out)
         token = secrets.token_hex(8)

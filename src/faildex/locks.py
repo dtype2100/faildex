@@ -63,3 +63,17 @@ def _unlock(fd: int) -> None:
     import fcntl
 
     fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+@contextmanager
+def held_saying(path: Path, waiting) -> Iterator[bool]:
+    """`held(path)`, calling `waiting()` once first when another process holds the lock,
+    so a writer that has to wait can say so instead of sitting silent."""
+    with held(path, wait=False) as got:
+        if got:
+            yield True
+            return
+    waiting()
+    with held(path) as got:
+        yield got
+

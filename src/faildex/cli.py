@@ -616,7 +616,13 @@ def _ingest_logs(args: argparse.Namespace) -> int:
     from faildex.adapters import antigravity, claude_code, codex, codex_local, cursor
     from faildex.build import counts
     from faildex.schema import ingest
-    from faildex.store import NotAStore, RecoveryFailed, refuse_non_store, write_store
+    from faildex.store import (
+        NotAStore,
+        RecoveryFailed,
+        refuse_non_store,
+        say_waiting,
+        write_store,
+    )
 
     where = _display_store_path(args.store)
     try:
@@ -687,7 +693,9 @@ def _ingest_logs(args: argparse.Namespace) -> int:
     import relate
 
     try:
-        swapped = write_store(args.store, write, after=publish)
+        swapped = write_store(
+            args.store, write, after=publish, waiting=lambda: say_waiting(where)
+        )
     except NotAStore:
         print(t("err.prefix", message=t("err.not_a_store", where=where)))
         return 1

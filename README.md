@@ -116,7 +116,7 @@ What changes: nothing is written. It prints up to three recurring failures of th
 faildex ingest
 ```
 
-What changes: it reads every log again. Calls already in the store are replaced by what the log says now, new ones are added, and nothing is deleted, even when a log file is gone.
+What changes: it reads every log again. Calls already in the store are replaced by what the log says now, new ones are added, and nothing is deleted, even when a log file is gone. While another ingest (or `build-store`) is writing the same store, it waits for it and says so on stderr.
 
 **2. Approve new rules**
 

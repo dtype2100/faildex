@@ -489,6 +489,7 @@ EN = {
     "lang.env_ignored": "note: FAILDEX_LANG={value} is not en or ko, so it is ignored",
     "lang.origin.console": "Korean was asked for, but this console cannot show it",
     "note.console": "note: this console's encoding ({encoding}) cannot show Korean, so faildex prints English. For Korean, use a UTF-8 console (PYTHONIOENCODING=utf-8, or chcp 65001 on Windows).",
+    "note.waiting_writer": "waiting for another faildex ingest or build-store to finish writing {where}…",
     "lang.name.en": "English",
     "lang.name.ko": "Korean",
     # faildex help
@@ -924,6 +925,7 @@ KO = {
     "lang.env_ignored": "참고: FAILDEX_LANG={value}는 en도 ko도 아니어서 무시합니다",
     "lang.origin.console": "한국어를 골랐지만 이 콘솔이 한글을 표시하지 못함",
     "note.console": "참고: 이 콘솔의 인코딩({encoding})으로는 한글을 표시할 수 없어 영어로 출력합니다. 한국어로 보려면 UTF-8 콘솔을 쓰세요 (PYTHONIOENCODING=utf-8, Windows에서는 chcp 65001).",
+    "note.waiting_writer": "다른 faildex ingest 또는 build-store가 {where}에 쓰고 있어 끝나기를 기다립니다…",
     "lang.name.en": "영어",
     "lang.name.ko": "한국어",
     "help.title": "faildex 사용 순서",

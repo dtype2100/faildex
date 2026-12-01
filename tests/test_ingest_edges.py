@@ -48,3 +48,33 @@ def test_a_read_only_folder_around_the_store_is_one_line(tmp_path, capsys):
     finally:
         store.parent.chmod(0o755)
     assert code == 1 and out.startswith("error: could not write") and "Traceback" not in out
+
+
+def test_an_ingest_that_waits_for_another_says_so(tmp_path, capsys):
+    """A07: the second writer says on stderr that it waits, then does its work."""
+    import threading
+    import time
+
+    from faildex.locks import held
+    from faildex.store import _write_lock
+
+    store = tmp_path / "private" / "store"
+    store.parent.mkdir(parents=True)
+    result = {}
+    worker = threading.Thread(
+        target=lambda: result.update(code=main(["ingest", *CLAUDE, "--store", str(store)]))
+    )
+    with held(_write_lock(store)):  # another ingest is writing
+        worker.start()
+        time.sleep(2)
+        assert "code" not in result
+        waiting = capsys.readouterr().err
+    worker.join(60)
+    assert "waiting for another faildex ingest or build-store" in waiting
+    assert result["code"] == 0 and "ingested 6 calls" in capsys.readouterr().out
+
+
+def test_an_ingest_that_does_not_wait_says_nothing_about_it(tmp_path, capsys):
+    store = tmp_path / "private" / "store"
+    assert main(["ingest", *CLAUDE, "--store", str(store)]) == 0
+    assert "waiting" not in capsys.readouterr().err
