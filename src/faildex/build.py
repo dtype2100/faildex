@@ -118,28 +118,32 @@ def build_store(data_dir: Path, out: Path) -> dict:
     store untouched. Raises `store.NotAStore`, before reading anything, when `out` is a
     file or a folder with other files and no store in it.
     """
-    from faildex.store import refuse_non_store
+    import secrets
+
+    from faildex.locks import held
+    from faildex.store import _write_lock, refuse_non_store
 
     started = time.monotonic()
     # Only an empty folder or a store is ever replaced: a project's own `store/` (the
     # default --out is relative to the current folder) must never be set aside and deleted.
     refuse_non_store(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    work = out.parent / f".{out.name}.building"
-    if work.exists():
-        shutil.rmtree(work)
-    try:
-        _build_into(data_dir, work)
-    except BaseException:
-        shutil.rmtree(work, ignore_errors=True)
-        raise
-    old = out.parent / f".{out.name}.old"
-    if old.exists():
-        shutil.rmtree(old)
-    if out.exists():
-        out.rename(old)
-    work.rename(out)
-    shutil.rmtree(old, ignore_errors=True)
+    # The store's write lock, as every writer takes it (`store.write_store`): another
+    # build-store or an ingest finishes first, and nobody's work folder is anybody else's.
+    with held(_write_lock(out)):
+        refuse_non_store(out)  # it may have changed while this waited
+        token = secrets.token_hex(8)
+        work = out.parent / f".{out.name}.building-{token}"
+        try:
+            _build_into(data_dir, work)
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+        old = out.parent / f".{out.name}.old-{token}"
+        if out.exists():
+            out.rename(old)
+        work.rename(out)
+        shutil.rmtree(old, ignore_errors=True)
     from faildex.store import open_store
 
     db = open_store(out)

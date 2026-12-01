@@ -193,3 +193,45 @@ def test_build_store_replaces_an_existing_store_and_fills_an_empty_folder(data_d
     db = open_store(out)
     assert _count(db, "MATCH (n:Source) RETURN count(n) AS n") == 2
     db.close()
+
+
+# --- QA1 A05: build-store takes the store's write lock, as every other writer does --------
+
+
+def test_build_store_waits_for_the_write_lock(data_dir, tmp_path):
+    import threading
+    import time
+
+    from faildex.locks import held
+    from faildex.store import _write_lock
+
+    out = tmp_path / "store"
+    done = threading.Event()
+    worker = threading.Thread(target=lambda: (build.build_store(data_dir, out), done.set()))
+    with held(_write_lock(out)):  # an ingest, or another build-store, is writing
+        worker.start()
+        time.sleep(2)
+        assert not done.is_set() and not (out / "manifest.json").exists()
+    worker.join(60)
+    assert done.is_set()
+    db = open_store(out)
+    assert _count(db, "MATCH (n:Source) RETURN count(n) AS n") == 2
+    db.close()
+
+
+def test_two_build_stores_at_once_leave_a_store_that_opens(data_dir, tmp_path):
+    import subprocess
+    import sys
+
+    out = tmp_path / "store"
+    argv = [sys.executable, "-m", "faildex.cli", "build-store", "--data", str(data_dir)]
+    runs = [subprocess.Popen([*argv, "--out", str(out)], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True) for _ in range(3)]
+    outputs = [run.communicate(timeout=120)[0] for run in runs]
+    assert [run.returncode for run in runs] == [0, 0, 0], outputs
+    db = open_store(out)
+    assert _count(db, "MATCH (n:Source) RETURN count(n) AS n") == 2
+    db.close()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".store")) == [
+        ".store.write-lock"
+    ]
