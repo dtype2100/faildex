@@ -344,10 +344,14 @@ make build-store   # writes store/ and prints node counts, size and memory
 
 `faildex build-store` writes `./store` unless you give `--out`. It replaces only an empty
 folder or a store of faildex's there: one it wrote (`build-store` and `ingest` leave a
-`.faildex-store` file in every store), or one that holds nothing but Relate's own files, as
-the committed `store/` and stores from before that mark do. Anything else, a Relate
-`manifest.json` beside files of yours included, stops it before anything is read, built or
-deleted; `ingest` refuses the same folders.
+`.faildex-store` file in every store, a plain file with faildex's exact contents), or one
+that holds nothing but Relate's own files, as the committed `store/` and stores from before
+that mark do (the manifest, the part files it lists, Relate's lock files, `wal/` and
+`.cypherlite/schema/`, and Finder's `.DS_Store`). Anything else, a Relate `manifest.json`
+beside files of yours included, stops it before anything is read, built or deleted;
+`ingest` refuses the same folders. After the new store is in place, only those files are
+deleted from the old one: a file of yours there stays, in the old folder, whose path it
+prints (`kept ...`).
 
 Run the browser demo locally (needs Node for one `npm pack`):
 

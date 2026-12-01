@@ -335,10 +335,13 @@ make build-store   # store/를 쓰고 노드 수, 크기, 메모리를 출력
 ```
 
 `faildex build-store`는 `--out`을 주지 않으면 `./store`에 씁니다. 그 자리의 빈 폴더나 faildex의
-스토어만 바꿔 넣습니다. faildex가 쓴 스토어(`build-store`와 `ingest`는 스토어마다 `.faildex-store`
-파일을 남깁니다)이거나, 커밋된 `store/`와 그 표지 이전의 스토어처럼 Relate 자체 파일만 든 폴더입니다.
-그 밖의 폴더는(내 파일 옆에 Relate `manifest.json`이 있는 폴더도) 무엇도 읽거나 만들거나 지우기
-전에 멈춥니다. `ingest`도 같은 폴더를 거절합니다.
+스토어만 바꿔 넣습니다. faildex가 쓴 스토어(`build-store`와 `ingest`는 스토어마다 faildex가 정한
+내용 그대로인 일반 파일 `.faildex-store`를 남깁니다)이거나, 커밋된 `store/`와 그 표지 이전의
+스토어처럼 Relate 자체 파일(manifest, manifest가 가리키는 파트 파일, Relate 잠금 파일, `wal/`,
+`.cypherlite/schema/`, Finder의 `.DS_Store`)만 든 폴더입니다. 그 밖의 폴더는(내 파일 옆에 Relate
+`manifest.json`이 있는 폴더도) 무엇도 읽거나 만들거나 지우기 전에 멈춥니다. `ingest`도 같은 폴더를
+거절합니다. 새 스토어를 바꿔 넣은 뒤에는 옛 폴더에서 그 파일들만 지웁니다. 그 안에 내 파일이 있으면
+옛 폴더째 남기고 경로를 알립니다(`kept ...`).
 
 브라우저 데모를 로컬에서 실행하기(`npm pack` 한 번에 Node 필요):
 

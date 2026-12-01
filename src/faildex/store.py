@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -132,9 +134,17 @@ def write_store(out: Path, write, after=None, waiting=None) -> bool:
                 # folder recovery knows as ours, never an unmarked half store.
                 work.mkdir()
                 _mark(work, out, token)
-                shutil.copytree(  # lock files included: they mark each folder's role
-                    out, work, dirs_exist_ok=True, ignore=shutil.ignore_patterns(SWAP_MARK)
-                )
+                # Lock files included: they mark each folder's role. Only faildex's and
+                # Relate's own entries are copied: a user's file stays in the old folder
+                # (`clear_set_aside` keeps it there), never a copy in the new store.
+                known = set(store_entries(out)[0])
+
+                def foreign(folder, names):
+                    rel = os.path.relpath(folder, out)
+                    rel = "" if rel == "." else rel.replace(os.sep, "/") + "/"
+                    return [n for n in names if n == SWAP_MARK or f"{rel}{n}" not in known]
+
+                shutil.copytree(out, work, dirs_exist_ok=True, ignore=foreign)
             db = relate.connect(str(work))  # a new store: Relate makes the folder first
             try:
                 _mark(work, out, token)
@@ -191,11 +201,14 @@ class NotAStore(Exception):
 
 # Inside every store faildex writes (`build-store`, `ingest`): this folder is faildex's.
 STORE_MARK = ".faildex-store"
-# What Relate keeps in a store folder, and what a store made before STORE_MARK holds.
-RELATE_ENTRIES = frozenset(
-    {"manifest.json", "nodes", "relationships", "wal", ".cypherlite", ".cypherlite.lock",
-     ".cypherlite.writer"}
-)
+MARK_MAKER = "faildex"
+# Finder leaves this in any folder it shows; it is never a user's work.
+FINDER_FILE = ".DS_Store"
+# Relate's own files, as a store holds them in every state (opened by Relate to list them:
+# a new store, one being written, one closed, one opened read-only, an empty one).
+RELATE_TOP_FILES = frozenset({".cypherlite.lock", ".cypherlite.writer"})
+RELATE_WAL_FILES = frozenset({".cypherlite.lock", ".cypherlite.writer"})
+_WAL_LOG = re.compile(r"^\d{8}\.log$")
 
 
 def mark_store(path: Path) -> None:
@@ -204,36 +217,200 @@ def mark_store(path: Path) -> None:
 
     from faildex import __version__
 
-    text = json.dumps({"made_by": "faildex", "version": __version__}) + "\n"
+    text = json.dumps({"made_by": MARK_MAKER, "version": __version__}) + "\n"
     (Path(path) / STORE_MARK).write_text(text, encoding="utf-8")
 
 
-def _only_relate_files(path: Path) -> bool:
-    """Whether the folder holds nothing but Relate's own files (as a store made before
-    faildex left its mark does, the committed public `store/` among them): no file of
-    anyone else's at the top, and only Relate's kinds of files in its part folders."""
-    names = {entry.name for entry in os.scandir(path)} - {SWAP_MARK, STORE_MARK}
-    if not names <= RELATE_ENTRIES or not (path / "manifest.json").is_file():
+def _regular(path: Path) -> bool:
+    """A plain file, not a symlink (to anything) nor a folder."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
         return False
-    kinds = {"nodes": (".parquet",), "relationships": (".parquet",), "wal": (".log", ".lock", ".writer")}
-    for part, endings in kinds.items():
-        folder = path / part
-        if folder.exists():
-            if not folder.is_dir():
-                return False
-            for entry in os.scandir(folder):
-                if not (entry.is_file() and entry.name.endswith(endings)):
-                    return False
-    return all(not (path / name).is_symlink() for name in names)
+
+
+def _real_dir(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def has_mark(path: Path) -> bool:
+    """Whether `path` holds faildex's mark exactly as `mark_store` writes it: a plain file
+    (never a symlink) with a JSON object of `made_by: faildex` and a version, nothing else."""
+    import json
+
+    mark = Path(path) / STORE_MARK
+    if not _regular(mark):
+        return False
+    try:
+        if os.lstat(mark).st_size > 256:
+            return False
+        data = json.loads(mark.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(data, dict)
+        and set(data) == {"made_by", "version"}
+        and data["made_by"] == MARK_MAKER
+        and isinstance(data["version"], str)
+        and bool(data["version"])
+    )
+
+
+def _manifest_parts(path: Path) -> set[str] | None:
+    """The part files the store's manifest lists, as paths inside it; None when there is no
+    manifest Relate could have written."""
+    import json
+
+    if not _regular(path / "manifest.json"):
+        return None
+    try:
+        manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    parts = set()
+    for key, folder in (("node_parts", "nodes"), ("rel_parts", "relationships")):
+        listed = manifest.get(key)
+        if not isinstance(listed, list):
+            return None
+        for part in listed:
+            where = part.get("path") if isinstance(part, dict) else None
+            if not isinstance(where, str) or where.count("/") != 1:
+                return None
+            if where.split("/")[0] != folder:
+                return None
+            parts.add(where)
+    return parts
+
+
+def store_entries(path: Path) -> tuple[list[str], list[str]]:
+    """(known, unknown) entries of a store folder, as paths inside it, deepest first.
+
+    Known: what faildex and Relate write there, each in the exact shape they write it
+    (plain files, real folders, no symlinks): `manifest.json`, the part files it lists in
+    `nodes/` and `relationships/`, Relate's lock files at the top and in `wal/`, `wal/`'s
+    numbered logs, `.cypherlite/schema/schema.cypher`, faildex's mark and swap mark, and
+    Finder's `.DS_Store` anywhere. Anything else, or anything of the right name in the
+    wrong shape, is unknown: a user's, never deleted."""
+    path = Path(path)
+    parts = _manifest_parts(path) or set()
+    known: list[str] = []
+    unknown: list[str] = []
+
+    def file_ok(rel: str) -> bool:
+        return _regular(path / rel)
+
+    def walk(rel: str, allowed) -> bool:
+        """Sort a folder's entries; True when everything in it is known."""
+        clean = True
+        try:
+            names = sorted(entry.name for entry in os.scandir(path / rel))
+        except OSError:
+            unknown.append(rel)
+            return False
+        for name in names:
+            child = f"{rel}/{name}" if rel else name
+            if name == FINDER_FILE and file_ok(child):
+                known.append(child)
+                continue
+            kind = allowed(child, name)
+            if kind == "file" and file_ok(child):
+                known.append(child)
+            elif callable(kind) and _real_dir(path / child):
+                if walk(child, kind):
+                    known.append(child)
+                else:
+                    clean = False
+            else:
+                unknown.append(child)
+                clean = False
+        return clean
+
+    def in_parts(child, name):
+        return "file" if child in parts else None
+
+    def in_wal(child, name):
+        return "file" if name in RELATE_WAL_FILES or _WAL_LOG.match(name) else None
+
+    def in_schema(child, name):
+        return "file" if name == "schema.cypher" else None
+
+    def in_cypherlite(child, name):
+        return in_schema if name == "schema" else None
+
+    def at_top(child, name):
+        if name == "manifest.json" or name in RELATE_TOP_FILES or name == SWAP_MARK:
+            return "file"
+        if name == STORE_MARK:
+            return "file" if has_mark(path) else None
+        return {"nodes": in_parts, "relationships": in_parts, "wal": in_wal,
+                ".cypherlite": in_cypherlite}.get(name)
+
+    walk("", at_top)
+    known.sort(key=lambda rel: (-rel.count("/"), rel))
+    return known, unknown
 
 
 def is_faildex_store(path: Path) -> bool:
     """A store faildex may replace or write over: a Relate store (`looks_like_store`)
-    that carries faildex's mark, or that holds nothing but Relate's files."""
+    whose manifest faildex can read, that carries faildex's exact mark (`has_mark`) or holds
+    nothing but faildex's and Relate's own files (`store_entries`)."""
     path = Path(path)
-    if not looks_like_store(path):
+    if not looks_like_store(path) or _manifest_parts(path) is None:
         return False
-    return (path / STORE_MARK).is_file() or _only_relate_files(path)
+    return has_mark(path) or not store_entries(path)[1]
+
+
+def clear_set_aside(old: Path) -> list[str]:
+    """After a swap: delete from the old store folder only what faildex and Relate wrote
+    there (`store_entries`), and the folder once it is empty. Returns what stayed, a user's
+    files, for the caller to name; the folder then stays where it is."""
+    old = Path(old)
+    if not old.exists():
+        return []
+    known, unknown = store_entries(old)
+    for rel in known:
+        target = old / rel
+        try:
+            if _real_dir(target):
+                target.rmdir()
+            else:
+                _unlink_owned(target)
+        except OSError:
+            unknown.append(rel)
+    if not unknown:
+        try:
+            old.rmdir()
+        except OSError:
+            unknown = sorted(entry.name for entry in os.scandir(old)) if old.exists() else []
+    return sorted(set(unknown))
+
+
+def _unlink_owned(target: Path) -> None:
+    try:
+        target.unlink()
+    except PermissionError:
+        # A copy of a read-only store: its folder (and on Windows the file) refuse it.
+        os.chmod(target.parent, os.stat(target.parent).st_mode | stat.S_IWUSR | stat.S_IXUSR)
+        os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)
+        target.unlink()
+
+
+def say_kept(old: Path, names: list[str]) -> None:
+    """One line on stderr: the old store folder stayed, with files faildex did not write."""
+    import sys
+
+    from faildex.i18n import t
+
+    shown = ", ".join(names[:5]) + (f", +{len(names) - 5}" if len(names) > 5 else "")
+    try:
+        print(t("note.kept_old", path=old, names=shown), file=sys.stderr, flush=True)
+    except (OSError, ValueError, UnicodeEncodeError):
+        pass
 
 
 def refuse_non_store(path: Path) -> None:
@@ -277,7 +454,7 @@ def looks_like_store(path: Path) -> bool:
         return False
     return (
         isinstance(manifest, dict)
-        and isinstance(manifest.get("format_version"), int)
+        and type(manifest.get("format_version")) is int
         and isinstance(manifest.get("node_parts"), list)
         and isinstance(manifest.get("rel_parts"), list)
         and (not manifest["node_parts"] or (Path(path) / "nodes").is_dir())
@@ -436,7 +613,9 @@ def _swap(work: Path, out: Path, old: Path, token: str) -> bool:
     _unmark(out)  # it is the store now
     # The new store is in place: only now, and only our own set-aside store, is deleted.
     if old.exists() and _valid_store(out) and _is_ours(old, out, token):
-        shutil.rmtree(old, ignore_errors=True)
+        kept = clear_set_aside(old)  # only faildex's and Relate's files go
+        if kept:
+            say_kept(old, kept)
     return True
 
 

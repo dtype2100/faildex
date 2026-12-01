@@ -121,7 +121,14 @@ def build_store(data_dir: Path, out: Path) -> dict:
 
     from faildex.insight import tilde_path
     from faildex.locks import held_saying
-    from faildex.store import _write_lock, refuse_non_store, remove_tree, say_waiting
+    from faildex.store import (
+        _write_lock,
+        clear_set_aside,
+        refuse_non_store,
+        remove_tree,
+        say_kept,
+        say_waiting,
+    )
 
     started = time.monotonic()
     # The real folder: `--out .` has no name to put a work folder beside, and a symlinked
@@ -150,7 +157,9 @@ def build_store(data_dir: Path, out: Path) -> dict:
                 raise
         finally:
             remove_tree(work)
-        remove_tree(old)
+        kept = clear_set_aside(old)  # only faildex's and Relate's files go
+        if kept:
+            say_kept(old, kept)
         # Measured before the lock is let go: the next writer may be swapping right after.
         size = _size(out)
     return {
