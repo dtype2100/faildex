@@ -54,3 +54,32 @@ def test_writing_no_rule_is_not_a_success(public_copy, tmp_path, capsys):
     code, out = _run(capsys, "rules", "--store", str(public_copy), "--approve", "1", "--to", str(to))
     assert code == 1 and "added 0 rule(s)" in out and "already" in out
     assert to.read_text(encoding="utf-8") == before
+
+
+# --- QA1 A10: --approved on a file that is not there, a folder or not text ------------------
+
+
+def test_approved_on_a_missing_file_says_so(public_copy, tmp_path, capsys):
+    to = tmp_path / "faildex-rulez.md"
+    code, out = _run(capsys, "rules", "--store", str(public_copy), "--approved", "--to", str(to))
+    assert code == 1 and out.startswith("error: no rules file at")
+
+
+def test_approved_on_a_folder_says_so(public_copy, tmp_path, capsys):
+    code, out = _run(capsys, "rules", "--store", str(public_copy), "--approved", "--to", str(tmp_path))
+    assert code == 1 and "is a folder" in out
+
+
+@pytest.mark.parametrize("data", ["﻿rules".encode("utf-16"), b"\x00\x01\x02binary"])
+def test_approved_on_a_file_that_is_not_utf8_text_says_so(public_copy, tmp_path, capsys, data):
+    to = tmp_path / "rules.md"
+    to.write_bytes(data)
+    code, out = _run(capsys, "rules", "--store", str(public_copy), "--approved", "--to", str(to))
+    assert code == 1 and "not UTF-8 text" in out
+
+
+def test_approved_on_an_empty_file_is_zero_rules(public_copy, tmp_path, capsys):
+    to = tmp_path / "rules.md"
+    to.write_text("", encoding="utf-8")
+    code, out = _run(capsys, "rules", "--store", str(public_copy), "--approved", "--to", str(to))
+    assert code == 0 and out.startswith("0 rules in")

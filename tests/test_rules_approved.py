@@ -25,9 +25,10 @@ def _run(capsys, store, to) -> tuple[int, str]:
     return code, capsys.readouterr().out
 
 
-def test_a_missing_file_has_no_rules(store, tmp_path, capsys):
+def test_a_missing_file_is_named_not_counted(store, tmp_path, capsys):
+    """QA1 A10: a missing file (a typo in --to, say) was listed as '0 rules', exit 0."""
     code, out = _run(capsys, store, tmp_path / "none.md")
-    assert code == 0 and "0 rules" in out
+    assert code == 1 and out.startswith("error: no rules file at")
     assert not (tmp_path / "none.md").exists()
 
 

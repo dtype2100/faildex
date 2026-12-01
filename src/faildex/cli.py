@@ -320,9 +320,24 @@ def _approved_rules(args: argparse.Namespace) -> int:
     from faildex.insight import safe_console_text
 
     target = Path(args.to).resolve()
-    text = target.read_bytes().decode("utf-8", errors="replace") if target.is_file() else ""
-    found, unreadable = held_lines(text)
     where = _display_store_path(args.to)
+    if target.is_dir():
+        print(t("err.prefix", message=t("err.approved_folder", path=where)))
+        return 1
+    if not target.is_file():
+        print(t("err.prefix", message=t("err.approved_missing", path=where)))
+        return 1
+    try:
+        text = target.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        text = "\x00"
+    except OSError as err:
+        print(t("err.prefix", message=t("err.rules_unreadable", path=where, reason=err.strerror)))
+        return 1
+    if "\x00" in text:
+        print(t("err.prefix", message=t("err.approved_not_text", path=where)))
+        return 1
+    found, unreadable = held_lines(text)
     lines = [t("approved.head", count=len(found), path=where)]
     if found:
         # The units as `--auto` makes them, of one generation of the store (`hints.usable`).
