@@ -413,8 +413,9 @@ def test_a_hand_written_hook_beside_a_link_hook_keeps_its_options(env, capsys, a
     home, rules, program, encoded = env
     event_option = "" if agent == "claude" else " --event session-start"
     mine = f"{OLD} hook{event_option} --store /x/store --log /x/hook.jsonl --refresh-every 10"
-    path, event = _place(home, agent, [_managed(agent, OLD), mine])
-    expected = _managed(agent, program).replace("AAAA", encoded)
+    # a link hook with an option of its own: --adopt does not replace it (review r2)
+    path, event = _place(home, agent, [_managed(agent, OLD, " --log /x/other"), mine])
+    expected = _managed(agent, program, " --log /x/other").replace("AAAA", encoded)
 
     outs = []
     for options in ((), ("--adopt",)):
@@ -743,3 +744,24 @@ def test_a_pre_tool_use_link_hook_that_is_an_exact_copy_goes(env, capsys):
         f"{program} hook --agent claude --log /x/l"
     ]
     assert _rows(out, "claude") == []
+
+
+# Review r2: --adopt replaces the plain link hook (no option of its own, the shape link
+# writes) that a plain `faildex link` put beside a hand-written one.
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "cursor"])
+def test_link_then_adopt_replaces_the_plain_link_hook(env, capsys, agent):
+    home, rules, program, encoded = env
+    event_option = "" if agent == "claude" else " --event session-start"
+    mine = f"{OLD} hook{event_option} --store /x/s --log /x/l"
+    path, event = _place(home, agent, [mine])
+
+    out = _link(capsys, rules)
+    (row,) = _rows(out, agent)
+    assert "faildex link --adopt takes it over" in row
+    out = _link(capsys, rules, "--adopt")
+
+    expected = _managed(agent, program, " --store /x/s --log /x/l").replace("AAAA", encoded)
+    assert _faildex_commands(path, event) == [expected]
+    assert _rows(out, agent) == []

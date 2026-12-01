@@ -231,6 +231,19 @@ def _same(hook: dict, group: dict | None, command: str) -> tuple[str, str, str]:
     return command, json.dumps(rest, sort_keys=True), json.dumps(where, sort_keys=True)
 
 
+def _plain(agent: str, hook: dict, group: dict | None, kept: list[str]) -> bool:
+    """A link hook with no option of its own, in the shape `faildex link` writes it: the
+    hook `--adopt` may replace."""
+    rest = {key: value for key, value in hook.items() if key != "command"}
+    where = {key: value for key, value in (group or {}).items() if key != "hooks"}
+    if kept:
+        return False
+    if agent == "cursor":
+        return group is None and rest == {}
+    shape = {"type": "command", "timeout": 5}
+    return rest == shape and where == ({"matcher": "Bash"} if agent == "claude" else {})
+
+
 def _manage(
     entries: list,
     agent: str,
@@ -249,8 +262,10 @@ def _manage(
     these all stay, and each one after the first is reported ("several").
 
     With `adopt`, a hand-written faildex hook is taken over too, when that loses nothing:
-    when it becomes an exact copy of a link hook here, or, with no link hook here, when the
-    hand-written ones all become the same command. Any other is left ("conflict").
+    when it becomes an exact copy of a link hook here, or, when every link hook here is
+    plain (`_plain`: what a plain `faildex link` adds) or there is none, when the
+    hand-written ones all become the same command; plain link hooks then make way for it.
+    Any other is left ("conflict").
 
     A hook left as it is goes into `found`; `seen` gets (command as it was, its Found or
     None) for every faildex hook. Return the entries and whether a managed hook is in them."""
@@ -260,22 +275,28 @@ def _manage(
         return _command(program, agent, kept, encoded, refresh_every)
 
     linked, hand = set(), set()
+    own = False  # a link hook here with an option or a run condition of its own
 
     def scan(hook: dict, group):
+        nonlocal own
         plan = _plan(hook.get("command"), agent, kind)
         if plan is not None and not plan[2]:
             if plan[0]:
                 linked.add(_same(hook, group, canonical(plan[1])))
+                own = own or not _plain(agent, hook, group, plan[1])
             else:
                 hand.add(canonical(plan[1]))
         return hook
 
     _walk(entries, scan)
+    # --adopt replaces plain link hooks (what a plain `faildex link` adds beside a
+    # hand-written hook) when every link hook here is plain: the user asked for it.
+    replace = adopt and not own and len(hand) == 1
 
     def adoptable(hook: dict, group, kept: list[str]) -> bool:
-        if linked:
-            return _same(hook, group, canonical(kept)) in linked
-        return len(hand) == 1
+        if _same(hook, group, canonical(kept)) in linked:
+            return True
+        return not own and len(hand) == 1
 
     written: list[tuple] = []
 
@@ -297,6 +318,8 @@ def _manage(
             if seen is not None:
                 seen.append((command, item))
             return hook
+        if replace and managed:
+            return None  # a plain link hook: the adopted one takes its place
         new = canonical(kept)
         key = _same(hook, group, new)
         if key in written:

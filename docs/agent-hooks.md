@@ -20,8 +20,12 @@ of it. Any other faildex hook is left where it is, in every case (`link`, `--no-
 `--remove`), and listed as `not managed` with the reason: written by hand, an option
 link does not carry over, or a second link hook with other options (both run; keep one
 by hand). `faildex link --adopt` takes hand-written hooks over too, keeping those three
-options, when that loses nothing: when the hook becomes a copy of a link hook there, or
-there is no link hook and the hand-written ones all become the same hook. `faildex link
+options, when that loses nothing: when the hook becomes an exact copy of a link hook
+there (same command, other fields and matcher), or the hand-written ones all become the
+same command and every link hook there is plain. A plain link hook (no option of its
+own, in the shape link writes, as a plain `faildex link` adds for Codex and Cursor beside
+a hand-written hook) then makes way for the adopted one; a link hook with options of its
+own is never replaced, and both stay, reported. `faildex link
 --check` lists what faildex has put where, for each agent, and changes nothing.
 
 `faildex link --no-hooks` links the rules and the skill without these hooks; name
