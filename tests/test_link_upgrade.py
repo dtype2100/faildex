@@ -520,3 +520,94 @@ def test_remove_and_no_hooks_keep_hooks_link_did_not_write(env, capsys, agent, h
     rows = _rows(out, agent)
     for command in (hand, odd, pre_hand, pre_odd):
         assert sum(command in r for r in rows) == 1, command
+
+
+# Review r1: tests that were missing.
+
+
+def test_link_refresh_every_sets_and_replaces_the_value_and_a_plain_link_keeps_it(env, capsys):
+    home, rules, program, _ = env
+    _link(capsys, rules, "--refresh-every", "10")
+    assert _faildex_commands(_settings(home), "PostToolUseFailure") == [
+        f"{program} hook --agent claude --refresh-every 10"
+    ]
+    for old in ("--refresh-every 5", "--refresh-every=3"):
+        _place(home, "claude", [f"{OLD} hook --agent claude --log /x/l {old}"])
+        _link(capsys, rules, "--refresh-every", "7")
+        assert _faildex_commands(_settings(home), "PostToolUseFailure") == [
+            f"{program} hook --agent claude --log /x/l --refresh-every 7"
+        ], old
+    _link(capsys, rules)
+    assert _faildex_commands(_settings(home), "PostToolUseFailure") == [
+        f"{program} hook --agent claude --log /x/l --refresh-every 7"
+    ]
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "ten"])
+def test_link_refresh_every_refuses_a_value_that_is_not_a_whole_number_of_1_or_more(
+    env, capsys, value
+):
+    home, rules, *_ = env
+    before = _digest(home)
+    with pytest.raises(SystemExit) as stop:
+        main(["link", "--rules", str(rules), f"--refresh-every={value}"])
+    assert stop.value.code == 2 and _digest(home) == before
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--check", "--dry-run"],
+        ["--check", "--adopt"],
+        ["--check", "--remove"],
+        ["--check", "--refresh-every", "5"],
+        ["--check", "--no-hooks"],
+        ["--check", "--hooks"],
+        ["--remove", "--adopt"],
+        ["--remove", "--refresh-every", "5"],
+        ["--remove", "--no-hooks", "cursor"],
+        ["--remove", "--hooks"],
+        ["--hooks", "--no-hooks"],
+    ],
+)
+def test_link_options_that_do_not_go_together_are_refused(env, capsys, options):
+    home, rules, *_ = env
+    before = _digest(home)
+    with pytest.raises(SystemExit) as stop:
+        main(["link", "--rules", str(rules), *options])
+    assert stop.value.code == 2 and _digest(home) == before
+    assert "error:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("agent", ["codex", "cursor"])
+def test_adopt_takes_over_a_hand_written_session_start_hook(env, capsys, agent):
+    home, rules, program, encoded = env
+    mine = f"{OLD} hook --event session-start --log /x/l --store /x/s"
+    path, event = _place(home, agent, [mine])
+    before = _digest(home)
+    out = _link(capsys, rules, "--adopt", "--dry-run")
+    assert _digest(home) == before and "would update" in out
+
+    out = _link(capsys, rules, "--adopt")
+
+    expected = (
+        f"{program} hook --agent {agent} --event session-start --rules-encoded {encoded}"
+        " --log /x/l --store /x/s"
+    )
+    assert _faildex_commands(path, event) == [expected]
+    assert _rows(out, agent) == []
+    after = _digest(home)
+    _link(capsys, rules)
+    assert _digest(home) == after
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows hooks call faildex by name")
+def test_check_says_when_a_hook_runs_another_faildex(env, capsys, tmp_path):
+    home, rules, *_ = env
+    other = tmp_path / "other" / "bin" / "faildex"
+    other.parent.mkdir(parents=True)
+    other.write_text("#!/bin/sh\n")
+    _place(home, "claude", [f"{other} hook --agent claude"])
+    out = _link(capsys, rules, "--check")
+    (row,) = [line for line in out.splitlines() if "settings.json" in line and "managed" in line]
+    assert f"it runs {other}, not this faildex" in row
