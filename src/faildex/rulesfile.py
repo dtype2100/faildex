@@ -53,8 +53,10 @@ def _digest(data: bytes | None) -> str | None:
     return None if data is None else hashlib.sha256(data).hexdigest()
 
 
-def _stage(target: Path, data: bytes) -> str:
-    """The new contents in a temporary file beside the target, on disk, with its mode."""
+def stage(target: Path, data: bytes) -> str:
+    """The new contents in a temporary file beside the target, on disk, with the target's
+    permissions (a file that does not exist yet gets `0o666 & ~umask`, as any program
+    would make it): moved over the target, it changes the contents and nothing else."""
     fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
     try:
         with os.fdopen(fd, "wb") as out:
@@ -110,7 +112,7 @@ def append(path: str | Path, entries_for: Callable[[str], list[str]]) -> list[st
         else:
             head = text
         added = "".join(entries).replace("\r\n", "\n").replace("\n", newline)
-        tmp = _stage(target, (head + added).encode("utf-8"))
+        tmp = stage(target, (head + added).encode("utf-8"))
         try:
             if _digest(_read(target)) != _digest(before):
                 raise Changed(target)

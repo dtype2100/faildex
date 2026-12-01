@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shutil
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -330,6 +329,22 @@ def _manage(
     return _walk(entries, visit), bool(written)
 
 
+def _write(path: Path, body: bytes) -> None:
+    """Put `body` in a hooks file through a temporary file beside it, keeping the file's
+    permissions (a new file gets `0o666 & ~umask`; `rulesfile.stage`): a settings file
+    others may read stays readable to them."""
+    from faildex.index import _replace
+    from faildex.rulesfile import _unlink, stage
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = stage(path, body)
+    try:
+        _replace(tmp, path)
+    except BaseException:
+        _unlink(tmp)
+        raise
+
+
 def backups(path: Path) -> list[Path]:
     """The backups `faildex link` made of a hooks file (`<name>.faildex-backup-<ns>`),
     oldest first: regular files only, never a symlink, whatever it points at."""
@@ -486,18 +501,7 @@ def configure(
             return ("would remove" if remove else WOULD[status]), ""
         if path.exists():
             shutil.copy2(path, path.with_name(f"{path.name}.faildex-backup-{time.time_ns()}"))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=path.parent, delete=False
-            ) as out:
-                temp = Path(out.name)
-                out.write(json.dumps(data, indent=2) + "\n")
-            temp.replace(path)
-        finally:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
+        _write(path, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
         note = (
             "review and trust new hooks in Codex /hooks" if agent == "codex" and not remove else ""
         )
@@ -729,16 +733,7 @@ def configure_claude(
         body = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         if path.exists():
             shutil.copy2(path, path.with_name(f"{path.name}.faildex-backup-{time.time_ns()}"))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as out:
-                temp = Path(out.name)
-                out.write(body)
-            temp.replace(path)
-        finally:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
+        _write(path, body)
         if remove:
             return "removed", ""
         return (

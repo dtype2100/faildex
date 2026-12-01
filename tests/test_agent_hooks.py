@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -109,13 +110,14 @@ def test_failed_hook_config_write_keeps_existing_hooks(tmp_path, monkeypatch):
     original = '{"hooks":{"SessionStart":[{"command":"herdr hook"}]}}'
     p.write_text(original, encoding="utf-8")
 
-    def fail_replace(self, target):
+    def fail_replace(source, target):
         raise OSError("disk full")
 
-    monkeypatch.setattr(Path, "replace", fail_replace)
+    monkeypatch.setattr(os, "replace", fail_replace)
     status, _ = configure("codex", p, tmp_path / "rules.md", False, False)
     assert status == "skipped"
     assert p.read_text(encoding="utf-8") == original
+    assert not [name for name in os.listdir(tmp_path) if name.endswith(".tmp")]
 
 
 @pytest.mark.parametrize("agent,event", [("codex", "SessionStart"), ("cursor", "sessionStart")])

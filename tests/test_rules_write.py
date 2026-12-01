@@ -69,14 +69,14 @@ def test_the_file_mode_is_kept(tmp_path):
 def test_a_file_changed_after_it_was_read_is_not_written(tmp_path, monkeypatch):
     path = tmp_path / "rules.md"
     path.write_text("original\n")
-    real = rulesfile._stage
+    real = rulesfile.stage
 
     def stage_then_edit(target, data):
         tmp = real(target, data)
         target.write_text("edited by someone else\n")  # between the read and the swap
         return tmp
 
-    monkeypatch.setattr(rulesfile, "_stage", stage_then_edit)
+    monkeypatch.setattr(rulesfile, "stage", stage_then_edit)
     with pytest.raises(rulesfile.Changed):
         rulesfile.append(path, _entries("a"))
     assert path.read_text() == "edited by someone else\n"
@@ -233,14 +233,14 @@ def test_usage_errors(tmp_path, capsys, argv):
 def test_auto_approve_reports_a_file_changed_while_writing(tmp_path, capsys, monkeypatch):
     store, to = _store(tmp_path), tmp_path / "rules.md"
     to.write_text("# mine\n")
-    real = rulesfile._stage
+    real = rulesfile.stage
 
     def stage_then_edit(target, data):
         tmp = real(target, data)
         target.write_text("# edited\n")
         return tmp
 
-    monkeypatch.setattr(rulesfile, "_stage", stage_then_edit)
+    monkeypatch.setattr(rulesfile, "stage", stage_then_edit)
     code, out = _run(capsys, "rules", "--auto", "--approve", "--store", str(store), "--to", str(to))
     assert code == 1 and "changed" in out
     assert to.read_text() == "# edited\n"
@@ -372,14 +372,14 @@ def test_manual_approve_reports_a_file_changed_while_writing(tmp_path, capsys, m
     to.write_text("# mine\n")
     _, listing = _run(capsys, "rules", "--store", str(store))
     ref = _number(listing, "act failed: unknown ref")
-    real = rulesfile._stage
+    real = rulesfile.stage
 
     def stage_then_edit(target, data):
         tmp = real(target, data)
         target.write_text("# edited\n")
         return tmp
 
-    monkeypatch.setattr(rulesfile, "_stage", stage_then_edit)
+    monkeypatch.setattr(rulesfile, "stage", stage_then_edit)
     code, out = _run(capsys, "rules", "--approve", ref, "--store", str(store), "--to", str(to))
     assert code == 1 and "changed" in out and to.read_text() == "# edited\n"
     assert _temps(tmp_path) == []
