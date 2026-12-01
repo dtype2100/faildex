@@ -78,3 +78,16 @@ def test_an_ingest_that_does_not_wait_says_nothing_about_it(tmp_path, capsys):
     store = tmp_path / "private" / "store"
     assert main(["ingest", *CLAUDE, "--store", str(store)]) == 0
     assert "waiting" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", ["--claude", "--codex-sessions", "--cursor", "--antigravity"])
+def test_a_file_given_for_a_folder_option_is_refused(tmp_path, capsys, flag):
+    """A08: a transcript file for a folder option was read as a folder with no logs:
+    'ingested 0 calls', exit 0."""
+    log = FIXTURES / "claude_code" / "sess-alpha.jsonl"
+    store = tmp_path / "store"
+    code = main(["ingest", flag, str(log), "--store", str(store)])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out.startswith("error: ") and "is a file" in out and str(log.parent) in out
+    assert not store.exists()

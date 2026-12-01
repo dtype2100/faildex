@@ -654,6 +654,19 @@ def _ingest_logs(args: argparse.Namespace) -> int:
     if missing:
         print(t("err.prefix", message=t("err.not_found", paths=", ".join(missing))))
         return 1
+    # The folder options read every log under a folder; a file would be read as a folder
+    # with nothing in it ("ingested 0 calls"). --codex alone takes a file.
+    for flag, attr in (
+        ("--claude", "claude"),
+        ("--codex-sessions", "codex_sessions"),
+        ("--cursor", "cursor"),
+        ("--antigravity", "antigravity"),
+    ):
+        for path in getattr(args, attr):
+            if not path.is_dir():
+                problem = t("err.not_a_folder", path=path, flag=flag, folder=path.parent)
+                print(t("err.prefix", message=problem))
+                return 1
     found_hints: dict = {}
     records = [r for root in args.claude for r in claude_code.read_dir(root, found_hints)]
     records += [r for root in args.codex_sessions for r in codex_local.read_dir(root, found_hints)]
