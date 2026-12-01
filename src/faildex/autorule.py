@@ -106,3 +106,191 @@ def keep(hints: dict | None, record, hint: dict | None) -> None:
             "ts": record.ts,
         }
 
+
+# --- picking rules from the hints of a store (plan S4-S7) -------------------------
+
+MIN_CONVERSATIONS = 3
+RECENT_DAYS = 30
+MAX_PICKS = 15
+MAX_RULE_BYTES = 600
+# Why a unit was left out, in the order they are tried: each unit counts under the first.
+REASONS = ("ruled", "conflict", "unmeasurable", "stale", "few_sessions", "too_long", "cap")
+
+
+def moment(ts: str | None):
+    """A log time as an aware datetime (UTC when it names no zone), or None."""
+    from datetime import datetime, timezone
+
+    if not isinstance(ts, str):
+        return None
+    try:
+        found = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+
+
+class Unit:
+    """One rule faildex can write: a template with its tool, place and names, and every
+    failed call whose hint is exactly that."""
+
+    def __init__(self, template: str, tool: str, location: str, tokens: tuple[str, ...]):
+        import hashlib
+        import json
+        from collections import Counter
+
+        self.template, self.tool, self.location, self.tokens = template, tool, location, tokens
+        key = json.dumps([template, tool, location, list(tokens)], separators=(",", ":"))
+        self.id = hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+        self.sigs: Counter = Counter()
+        self.conversations: set[str] = set()
+        self.keys: list[str] = []
+        self.times: list = []
+        self.evidence: list[str] = []
+
+    @property
+    def calls(self) -> int:
+        return len(self.keys)
+
+    @property
+    def sig(self) -> str:
+        """The failure key the rule is written for: the unit's most common one."""
+        return min(self.sigs.items(), key=lambda pair: (-pair[1], pair[0]))[0]
+
+    @property
+    def last(self):
+        """When the unit last failed, or None when none of its calls has a time."""
+        known = [when for when in self.times if when is not None]
+        return max(known) if known else None
+
+    def fix(self, lang: str = "en") -> str:
+        from faildex.i18n import t
+
+        names = ", ".join(self.tokens)
+        root = self.location in ("", "(root)")
+        if self.template == "glob":
+            return t("fix.auto.glob", lang, fix=t("fix.glob", lang))
+        if self.template == "equals":
+            return t("fix.auto.equals", lang, fix=t("fix.equals", lang))
+        if self.template == "field":
+            if root:
+                return t("fix.auto.field", lang, tool=self.tool, names=names)
+            return t("fix.auto.field_at", lang, tool=self.tool, parent=self.location, names=names)
+        if self.template == "variant":
+            return t("fix.auto.variant", lang, tool=self.tool, path=self.location, names=names)
+        if self.template == "missing":
+            field = self.tokens[0]
+            if root:
+                return t("fix.auto.missing", lang, tool=self.tool, field=field)
+            return t("fix.auto.missing_in", lang, tool=self.tool, field=field, parent=self.location)
+        return t("fix.auto.ref", lang)
+
+    def rule(self, lang: str = "en") -> str:
+        """The rule sentence, without the leading `- `. English unless asked (`Failure.rule`)."""
+        from faildex.i18n import t
+
+        seen = t("rule.seen", lang, sessions=len(self.conversations), calls=self.calls)
+        return t("rule.auto", lang, tool=self.tool, sig=self.sig, seen=seen, fix=self.fix(lang))
+
+    def line(self) -> str:
+        """The rule as a rules file holds it: `- <rule>`, then its evidence."""
+        return f"- {self.rule()}\n  Evidence: {', '.join(self.evidence)}\n"
+
+
+class Picks:
+    """What `select` found: the rules to write, and why the rest were left out."""
+
+    def __init__(self, picked, excluded, conflicts, not_template):
+        import hashlib
+
+        self.picked: list[Unit] = picked
+        self.excluded = excluded
+        self.conflicts: list[str] = conflicts
+        self.not_template: int = not_template
+        text = "".join(f"- {unit.rule()}\n" for unit in picked)
+        self.list_id = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+
+
+def has_rule(sigs, text: str) -> bool:
+    """Whether a rules file already holds a rule for any of these failure keys: by the
+    keys of its rules (older wordings and raw shell keys included), or by the words
+    "fails with `<key>`" anywhere, whatever their case."""
+    from faildex.insight import _rule_keys
+
+    keys = {key.lower() for key in _rule_keys(text)}
+    lowered = text.lower()
+    return any(sig.lower() in keys or f"fails with `{sig.lower()}`" in lowered for sig in sigs)
+
+
+def select(rows: dict, hints: dict, rules: str, latest) -> Picks:
+    """The units to write as rules, best first, and why the others were left out.
+
+    `rows` maps each failed call of the store to its failure key, session and pointer;
+    `hints` are the store's template hints; `rules` the text of the rules file; `latest`
+    the time of the store's newest call (None when no call has one).
+    """
+    from collections import Counter
+    from datetime import timedelta
+
+    from faildex.normalize import shell_sig
+
+    units: dict[tuple, Unit] = {}
+    for key in sorted(hints):
+        row = rows.get(key)
+        if row is None:
+            continue  # the store no longer has this call
+        hint = hints[key]
+        tokens = tuple(sorted(hint["tokens"]))
+        unit_key = (hint["template"], hint["tool"], hint["location"], tokens)
+        unit = units.get(unit_key) or units.setdefault(unit_key, Unit(*unit_key))
+        unit.sigs[shell_sig(row["sig"]) or row["sig"]] += 1
+        unit.keys.append(key)
+        unit.times.append(moment(hint["ts"]))
+        fresh = hint["conversation"] not in unit.conversations
+        unit.conversations.add(hint["conversation"])
+        if fresh and row.get("path") and len(unit.evidence) < 3:
+            unit.evidence.append(f"{row['path']}:{row['line']}")
+
+    # A key that more than one unit claims has no single Fix: neither is written.
+    claims: dict[str, set] = {}
+    for unit in units.values():
+        for sig in unit.sigs:
+            claims.setdefault(sig, set()).add(unit.id)
+    conflicts = sorted(sig for sig, ids in claims.items() if len(ids) > 1)
+
+    def reason(unit: Unit) -> str | None:
+        if has_rule(unit.sigs, rules):
+            return "ruled"
+        if any(sig in conflicts for sig in unit.sigs):
+            return "conflict"
+        if unit.last is None or latest is None:
+            return "unmeasurable"
+        if latest - unit.last > timedelta(days=RECENT_DAYS):
+            return "stale"
+        if len(unit.conversations) < MIN_CONVERSATIONS:
+            return "few_sessions"
+        if len(unit.line().split("\n", 1)[0].encode("utf-8")) > MAX_RULE_BYTES:
+            return "too_long"
+        return None
+
+    def order(unit: Unit):
+        last = unit.last.timestamp() if unit.last else float("-inf")
+        return (-len(unit.conversations), -last, unit.id)
+
+    excluded = Counter({name: 0 for name in REASONS})
+    picked = []
+    for unit in sorted(units.values(), key=order):
+        why = reason(unit)
+        if why is None and len(picked) >= MAX_PICKS:
+            why = "cap"
+        if why is None:
+            picked.append(unit)
+        else:
+            excluded[why] += 1
+
+    # Keys that recur across sessions and that no unit covers: not a known wording.
+    sessions: dict[str, set] = {}
+    for row in rows.values():
+        sessions.setdefault(shell_sig(row["sig"]) or row["sig"], set()).add(row["session"])
+    not_template = sum(1 for sig, seen in sessions.items() if len(seen) >= 2 and sig not in claims)
+    return Picks(picked, dict(excluded), conflicts, not_template)
