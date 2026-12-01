@@ -163,6 +163,8 @@ faildex link --remove
 영어로 바꿉니다(`~/.faildex/config.json`에 저장, 한 번만 바꾸려면 `--lang`, 셸 단위로는
 `FAILDEX_LANG`이 먼저입니다). 훅과 MCP 응답, `--approve`가 쓰는 규칙 문장, JSON, 실패 키는
 영어 그대로 둡니다. 에이전트가 읽고, 규칙 파일의 중복 판단도 그 문장으로 하기 때문입니다.
+`~/.faildex/config.json`을 쓸 수 없으면(오타로 JSON이 깨졌을 때 등) `faildex lang`이 그렇다고 알리고 기본값을
+씁니다. `faildex lang ko`는 그런 파일을 그대로 두고 고치거나 지우라고 안내합니다.
 `faildex help <명령>`은 명령 하나를 예와 함께 설명합니다.
 
 ## 무엇을 해결하나

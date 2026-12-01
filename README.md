@@ -163,6 +163,8 @@ Output is in English by default. `faildex lang ko` switches it to Korean and `fa
 back (saved in `~/.faildex/config.json`; `--lang` or `FAILDEX_LANG` wins for one run or one
 shell). Hook and MCP replies, the rule text `--approve` writes, JSON and failure keys stay in
 English, because agents read them and rules files are deduplicated on that text.
+When `~/.faildex/config.json` cannot be used (a typo left it invalid JSON, say), `faildex lang` says so and
+the default applies; `faildex lang ko` leaves such a file as it is and asks you to fix or delete it.
 `faildex help <command>` explains one command with examples.
 
 ## Use case

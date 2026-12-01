@@ -935,7 +935,17 @@ def _help(args: argparse.Namespace) -> int:
 def _lang(args: argparse.Namespace) -> int:
     import os
 
-    from faildex.i18n import ENV, LANGUAGES, config_path, current, origin, resolve, save, use
+    from faildex.i18n import (
+        ENV,
+        LANGUAGES,
+        config_path,
+        config_problem,
+        current,
+        origin,
+        resolve,
+        save,
+        use,
+    )
 
     env = os.environ.get(ENV)
     env_value = env.strip().lower() if env else None
@@ -947,13 +957,19 @@ def _lang(args: argparse.Namespace) -> int:
             else t(f"lang.origin.{where}")
         )
         print(t("lang.now", language=current(), origin=detail))
+        problem = config_problem()
+        if problem and where == "default":
+            shown = _display_store_path(config_path())
+            print(t("lang.config_broken", path=shown, reason=problem))
         if env and env_value not in LANGUAGES:
             print(t("lang.env_ignored", value=env))
         return 0
     try:
         path = save(args.choice)
     except (OSError, ValueError) as err:
-        print(t("err.prefix", message=t("err.config", message=err)))
+        reason = getattr(err, "strerror", None) or err
+        shown = _display_store_path(config_path())
+        print(t("err.prefix", message=t("err.config", path=shown, message=reason, choice=args.choice)))
         return 1
     # The saved language applies now unless --lang or FAILDEX_LANG still decides it.
     use(*resolve(args.lang_option))

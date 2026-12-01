@@ -49,6 +49,25 @@ def saved() -> str | None:
     return _valid(data.get("lang")) if isinstance(data, dict) else None
 
 
+def config_problem() -> str | None:
+    """Why the config file is there but gives no language (it cannot be read, is not a
+    JSON object, or holds a `lang` that is not en or ko); None when it is fine or absent."""
+    path = config_path()
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as err:
+        return err.strerror or str(err)
+    except ValueError as err:
+        return f"not valid JSON: {err}"
+    if not isinstance(data, dict):
+        return "not a JSON object"
+    if "lang" in data and _valid(data.get("lang")) is None:
+        return f"lang is {data.get('lang')!r}, not en or ko"
+    return None
+
+
 def resolve(option: str | None = None) -> tuple[str, str]:
     """(language, where it came from): option, env, config or default."""
     if _valid(option):
@@ -227,7 +246,7 @@ EN = {
     "err.no_hook_log": "no hook log at {path}; it is the file given to `faildex hook --log`",
     "err.export_own_logs": "{store} holds {count} session(s) from your own logs, with local file paths, so nothing was written. Run this outside that folder to export the public store, or pass `--store` to export a store on purpose.",
     "err.unknown_topic": "no command named {topic}. Commands: {commands}",
-    "err.config": "could not save the language: {message}",
+    "err.config": "could not save the language: {path} ({message}); fix or delete that file, then run faildex lang {choice} again",
     # rules
     "rules.added": "added {count} rule(s) to {path}",
     "rules.added_none": "added 0 rule(s) to {path}: each failure you picked already has a rule there",
@@ -493,6 +512,7 @@ EN = {
     "lang.saved": "saved: {language} in {path}",
     "lang.env_wins": "note: FAILDEX_LANG={value} is set, so it still decides the language in this shell",
     "lang.env_ignored": "note: FAILDEX_LANG={value} is not en or ko, so it is ignored",
+    "lang.config_broken": "note: {path} could not be used ({reason}), so the default applies; fix or delete it, then save a language with faildex lang ko or faildex lang en",
     "lang.origin.console": "Korean was asked for, but this console cannot show it",
     "note.console": "note: this console's encoding ({encoding}) cannot show Korean, so faildex prints English. For Korean, use a UTF-8 console (PYTHONIOENCODING=utf-8, or chcp 65001 on Windows).",
     "note.waiting_writer": "waiting for another faildex ingest or build-store to finish writing {where}…",
@@ -679,7 +699,7 @@ KO = {
     "err.no_hook_log": "{path}에 훅 기록이 없습니다. `faildex hook --log`에 준 파일이어야 합니다",
     "err.export_own_logs": "{store}에는 내 기록에서 온 세션 {count}개와 로컬 파일 경로가 있어 아무것도 쓰지 않았습니다. 공개 스토어를 내보내려면 그 폴더 밖에서 실행하고, 이 스토어를 일부러 내보내려면 `--store`를 주세요.",
     "err.unknown_topic": "'{topic}' 명령은 없습니다. 명령: {commands}",
-    "err.config": "언어를 저장하지 못했습니다: {message}",
+    "err.config": "언어를 저장하지 못했습니다: {path} ({message}). 그 파일을 고치거나 지운 뒤 faildex lang {choice}를 다시 실행하세요(fix or delete)",
     "rules.added": "규칙 {count}개를 {path}에 추가했습니다",
     "rules.added_none": "규칙 0개를 {path}에 추가했습니다: 고른 실패마다 그 파일에 이미 규칙이 있습니다",
     "err.approve_twice": "{number}을(를) 두 번 주었습니다. 제안 번호는 한 번씩만 주세요",
@@ -935,6 +955,7 @@ KO = {
     "lang.saved": "저장했습니다: {language}, {path}",
     "lang.env_wins": "참고: FAILDEX_LANG={value}가 설정되어 있어 이 셸에서는 그 값이 언어를 정합니다",
     "lang.env_ignored": "참고: FAILDEX_LANG={value}는 en도 ko도 아니어서 무시합니다",
+    "lang.config_broken": "참고: {path}을(를) 쓸 수 없어({reason}) 기본값을 씁니다. 고치거나 지운 뒤 faildex lang ko 또는 faildex lang en으로 저장하세요",
     "lang.origin.console": "한국어를 골랐지만 이 콘솔이 한글을 표시하지 못함",
     "note.console": "참고: 이 콘솔의 인코딩({encoding})으로는 한글을 표시할 수 없어 영어로 출력합니다. 한국어로 보려면 UTF-8 콘솔을 쓰세요 (PYTHONIOENCODING=utf-8, Windows에서는 chcp 65001).",
     "note.waiting_writer": "다른 faildex ingest 또는 build-store가 {where}에 쓰고 있어 끝나기를 기다립니다…",
