@@ -401,6 +401,8 @@ e<n>; take a new snapshot.`). 교정은 오류 문장에서 나옵니다: 그 �
 
 `faildex rules --approved --to ~/faildex-rules.md`는 파일에 있는 규칙을 보여 줍니다. 실패 키마다
 도구, 스토어에서 그 실패를 겪은 대화 수, 마지막 실패일이 붙습니다(스토어에 없으면 0과 `-`).
+자동 규칙은 그 줄을 쓸 때처럼 단위의 모든 실패 키로 세고, 다른 규칙은 그 키 하나로 셉니다. 쓸 수
+있는 힌트가 없으면 모든 규칙을 그 키 하나로 세고, 전체 `faildex ingest`를 하라는 줄을 한 줄 보입니다.
 
 `--store`가 없으면 명령은 `FAILDEX_STORE` 환경 변수가 가리키는 스토어를, 없으면 `./store`(저장소 안),
 `~/.faildex/store`, 공개 데모 스토어 순으로 씁니다. `report`는 `./store`보다 `~/.faildex/store`를 먼저 찾고,

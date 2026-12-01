@@ -412,7 +412,9 @@ between that check and the swap.
 
 `faildex rules --approved --to ~/faildex-rules.md` lists the rules a file holds: each
 failure key with its tool, the conversations in the store that hit it, and its last
-failure (0 and `-` when the store never saw it).
+failure (0 and `-` when the store never saw it). An automatic rule counts as its line
+did, over every failure key of its unit; any other rule counts its own key. Without
+usable hints every rule counts its own key, and one line says to run a full `faildex ingest`.
 
 Without `--store`, commands read the store named by the `FAILDEX_STORE`
 environment variable when it is set, then `./store` (inside a checkout), then
