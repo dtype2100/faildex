@@ -727,17 +727,22 @@ def approve(items: list[Failure], numbers: list[int], path, found_units=None) ->
     chosen = [items[n - 1] for n in picked]
 
     def entries_for(text: str) -> list[str]:
-        out, keys = [], []
+        out, keys, written = [], [], set()
         for item in chosen:
+            # The unit first: its rule covers every key it has, so it is judged on all
+            # of them, and once per call however many of its keys were chosen.
+            unit = unit_for(found_units, item.key) if found_units else None
+            if unit is not None:
+                if unit.id in written or has_rule(unit.sigs, text):
+                    continue
+                written.add(unit.id)
+                keys.extend(unit.sigs)
+                out.append(unit.line())
+                continue
             if item.key in keys or has_rule([item.key], text):
                 continue
             keys.append(item.key)
-            unit = unit_for(found_units, item.key) if found_units else None
-            out.append(
-                unit.line()
-                if unit
-                else f"- {item.rule()}\n  Evidence: {', '.join(item.evidence)}\n"
-            )
+            out.append(f"- {item.rule()}\n  Evidence: {', '.join(item.evidence)}\n")
         return out
 
     return [entry.split("\n", 1)[0][2:] for entry in append(path, entries_for)]

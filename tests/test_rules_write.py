@@ -302,3 +302,43 @@ def test_manual_approve_never_mixes_hints_of_another_store(tmp_path, capsys, mon
     code, out = _run(capsys, "rules", "--approve", ref, "--store", str(store), "--to", str(to))
     assert code == 1 and "full `faildex ingest" in out
     assert not to.exists()
+
+
+def _two_key_store(tmp_path):
+    """One unit, two failure keys: the same missing field, reported at the root and at
+    the field itself (`(root)` either way, so one rule)."""
+    logs = tmp_path / "logs"
+    errors = {
+        "ab": "invalid arguments for navigate: (root): missing field `url`",
+        "cd": "invalid arguments for navigate: url: missing field `url`",
+    }
+    for names, error in errors.items():
+        for name in names:
+            claude(logs / f"{name}.jsonl", name, [tool("navigate", error)], day="2026-11-20")
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store), "--claude", str(logs)]) == 0
+    return store
+
+
+def test_manual_approve_of_two_keys_of_one_unit_writes_one_rule(tmp_path, capsys):
+    store, to = _two_key_store(tmp_path), tmp_path / "rules.md"
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    root = _number(listing, "navigate: (root): missing field")
+    named = _number(listing, "navigate: url: missing field")
+    code, out = _run(
+        capsys, "rules", "--approve", root, named, "--store", str(store), "--to", str(to)
+    )
+    assert code == 0 and "added 1 rule(s)" in out
+    assert to.read_text().count("\n- When ") == 1
+    assert "`navigate` requires field `url`." in to.read_text()
+
+
+def test_manual_approve_of_another_key_of_a_written_unit_writes_nothing(tmp_path, capsys):
+    store, to = _two_key_store(tmp_path), tmp_path / "rules.md"
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    root = _number(listing, "navigate: (root): missing field")
+    named = _number(listing, "navigate: url: missing field")
+    assert _run(capsys, "rules", "--approve", root, "--store", str(store), "--to", str(to))[0] == 0
+    before = to.read_text()
+    code, out = _run(capsys, "rules", "--approve", named, "--store", str(store), "--to", str(to))
+    assert code == 0 and "added 0 rule(s)" in out and to.read_text() == before
