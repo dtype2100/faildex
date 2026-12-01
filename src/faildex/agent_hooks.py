@@ -343,6 +343,12 @@ def backups(path: Path) -> list[Path]:
     return [p for m, p in sorted(names, key=lambda pair: int(pair[0].group(1)))]
 
 
+def _read_only(path: Path) -> bool:
+    """Whether the user took write permission off this file: link then leaves it alone,
+    as it does a symlink (replacing it through a temporary file would get past that)."""
+    return path.exists() and not os.access(path, os.W_OK)
+
+
 def _delete_with_backups(path: Path) -> None:
     """Delete a hooks file faildex link made, and the backups link made of it."""
     for backup in backups(path):
@@ -495,6 +501,8 @@ def configure(
         if data == original:
             return ("absent" if remove else "already"), ""
         status = "removed" if remove else ("installed" if added else "updated")
+        if _read_only(path):
+            return "skipped", "hooks.json is read-only; left alone"
         if dry_run:
             return ("would remove" if remove else WOULD[status]), ""
         if remove and created and data in ({"hooks": {}}, {"hooks": {}, "version": 1}):
@@ -736,6 +744,8 @@ def configure_claude(
             data.pop("hooks")
         if data == original:
             return ("absent" if remove else "already"), ""
+        if _read_only(path):
+            return "skipped", "settings.json is read-only; left alone"
         if dry_run:
             return ("would remove" if remove else WOULD[status]), ""
         if remove and created and data in ({}, {"hooks": {}}):

@@ -83,3 +83,40 @@ def test_remove_leaves_a_read_only_claude_md_alone_and_takes_out_the_rest(home, 
     assert "removed" in _line(out, "Codex", "hooks")
     settings = home / ".claude" / "settings.json"
     assert not settings.exists() or not json.loads(settings.read_text()).get("hooks")
+
+
+def test_read_only_hooks_files_are_left_alone(home, tmp_path, capsys):
+    files = {
+        "Claude Code": home / ".claude" / "settings.json",
+        "Codex": home / ".codex" / "hooks.json",
+    }
+    files["Claude Code"].write_text('{"model": "opus"}\n')
+    files["Codex"].write_text('{"hooks": {}}\n')
+    for path in files.values():
+        path.chmod(0o444)
+    before = {agent: path.read_text() for agent, path in files.items()}
+
+    out = _link(tmp_path, capsys)
+
+    assert "settings.json is read-only; left alone" in _line(out, "Claude Code", "hooks")
+    assert "hooks.json is read-only; left alone" in _line(out, "Codex", "hooks")
+    for agent, path in files.items():
+        assert "skipped" in _line(out, agent, "hooks")
+        assert path.read_text() == before[agent]
+        assert not list(path.parent.glob("*.faildex-backup-*"))
+    assert "installed" in _line(out, "Cursor", "hooks")
+
+
+def test_remove_leaves_read_only_hooks_files_alone(home, tmp_path, capsys):
+    _link(tmp_path, capsys)
+    files = [home / ".claude" / "settings.json", home / ".cursor" / "hooks.json"]
+    for path in files:
+        path.chmod(0o444)
+    before = [path.read_text() for path in files]
+
+    out = _link(tmp_path, capsys, "--remove")
+
+    assert "settings.json is read-only; left alone" in _line(out, "Claude Code", "hooks")
+    assert "hooks.json is read-only; left alone" in _line(out, "Cursor", "hooks")
+    assert [path.read_text() for path in files] == before
+    assert "removed" in _line(out, "Codex", "hooks")
