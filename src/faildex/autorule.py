@@ -2,7 +2,7 @@
 
 A rule is picked automatically only for a failure whose wording faildex knows: the zsh
 glob and `=` errors of a shell call, and, from any other tool, an argument error that
-names what the tool accepts (`invalid arguments for <tool>: <path>: unknown field ...`)
+names what it accepted (`invalid arguments for <tool>: <path>: unknown field ...`)
 or a stale page reference. The judgement reads exactly the line `error_signature` made
 the failure key from (`normalize.picked_line`), so a hint always belongs to its key.
 

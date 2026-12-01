@@ -188,7 +188,10 @@ def test_auto_approve_writes_the_whole_list_once(tmp_path, capsys):
     assert (
         "- When `zsh` fails with `no matches found: <glob>` (seen in 3 sessions, 3 calls): " in text
     )
-    assert "`act` accepts only these fields: fields, kind, page, ref." in text
+    assert (
+        "`act` rejected that field; the error listed the accepted fields: fields, kind, page, ref."
+        in text
+    )
     assert text.count("  Evidence: ") == 2
     # Written already: the list is empty now, and nothing more is written.
     code, out = _run(capsys, "rules", "--auto", "--approve", "--store", str(store), "--to", str(to))

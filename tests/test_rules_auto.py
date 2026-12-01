@@ -60,7 +60,10 @@ def test_preview_lists_the_rules_reasons_and_the_command(store, tmp_path, capsys
     code, out = _preview(store, to, capsys)
     assert code == 0
     assert "fails with `no matches found: <glob>`" in out
-    assert "`act` accepts only these fields: fields, kind, page, ref." in out
+    assert (
+        "`act` rejected that field; the error listed the accepted fields: fields, kind, page, ref."
+        in out
+    )
     assert "3 sessions, 3 calls" in out
     list_id = re.search(r"\(list ([0-9a-f]{8})\)", out).group(1)
     assert f"faildex rules --auto --approve --expect {list_id} --store " in out

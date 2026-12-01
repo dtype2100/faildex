@@ -384,8 +384,9 @@ glob that matched nothing (`no matches found`) and an unquoted word starting wit
 a shell call; and, from any other tool, an argument error that names what the tool
 accepts (`invalid arguments for <tool>: <path>: unknown field ...`, `... unknown variant
 ...`, `... missing field ...`) or a stale page reference (`act failed: unknown ref e<n>;
-take a new snapshot.`). The fix comes from the error itself: the fields or values the tool
-accepts, the field it needs, or a new snapshot. Anything else stays a numbered proposal.
+take a new snapshot.`). The fix comes from the error itself: the fields or values that
+error listed as accepted (a tool may accept more later, so the rule says where the list
+came from), the field it needs, or a new snapshot. Anything else stays a numbered proposal.
 
 A rule is picked when the same fix is seen in 3 or more conversations (a subagent counts
 with the session that started it), the last time within 30 days of the newest call in the

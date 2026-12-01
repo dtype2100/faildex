@@ -26,15 +26,15 @@ def _unit(template, tool, location="", tokens=(), sig="k", sessions=3, calls=4):
         (_unit("equals", "zsh", sig="=<word> not found"), SHELL_FIXES["=<word> not found"] + "."),
         (
             _unit("field", "act", "(root)", ["kind", "page"]),
-            "`act` accepts only these fields: kind, page.",
+            "`act` rejected that field; the error listed the accepted fields: kind, page.",
         ),
         (
             _unit("field", "fill", "fields", ["ref", "value"]),
-            "`fill` accepts only these fields at `fields`: ref, value.",
+            "`fill` rejected that field; the error listed the accepted fields at `fields`: ref, value.",
         ),
         (
             _unit("variant", "act", "kind", ["click", "type"]),
-            "`act`: `kind` must be one of: click, type.",
+            "`act` rejected that value of `kind`; the error listed the accepted values: click, type.",
         ),
         (_unit("missing", "navigate", "(root)", ["url"]), "`navigate` requires field `url`."),
         (
@@ -63,7 +63,9 @@ def test_rule_text_is_english_whatever_the_language(monkeypatch):
 
     i18n.use("ko")
     try:
-        assert "accepts only these fields" in _unit("field", "act", "(root)", ["a"]).line()
+        assert (
+            "the error listed the accepted fields" in _unit("field", "act", "(root)", ["a"]).line()
+        )
     finally:
         i18n.use("en")
 
