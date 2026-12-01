@@ -438,12 +438,13 @@ def configure(
     found: list | None = None,
 ) -> tuple[str, str]:
     """Install faildex's session-start hook (the rules file) for Codex or Cursor, or take
-    every faildex hook out. Return (status, note); invalid or linked configs stay untouched.
-    The hook starts `program` (see `hook_program`); the one an earlier `faildex link` wrote,
-    by name or by another path and with whatever options it keeps (`_plan`), is rewritten
-    where it is ("updated"), and a second copy goes. With `adopt`, a hand-written faildex
-    session-start hook is taken over the same way. A faildex hook left as it is goes into
-    `found`. Taking hooks out takes every faildex hook, by name or by path.
+    out the faildex hooks link wrote. Return (status, note); invalid or linked configs stay
+    untouched. The hook starts `program` (see `hook_program`); the one an earlier `faildex
+    link` wrote, by name or by another path and with whatever options it keeps (`_plan`),
+    is rewritten where it is ("updated"), and a second copy goes. With `adopt`, a
+    hand-written faildex session-start hook is taken over the same way. Taking hooks out
+    takes only the ones link wrote (`_taker`); a hand-written faildex hook, or one with
+    options link does not carry over, stays. A faildex hook left as it is goes into `found`.
 
     No hook that runs before a shell command is installed for any agent, and a faildex
     one from an earlier `faildex link` (Codex `PreToolUse`, Cursor `beforeShellExecution`)

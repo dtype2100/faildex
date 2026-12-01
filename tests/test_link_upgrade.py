@@ -911,3 +911,50 @@ def test_check_judges_each_pre_tool_hook_as_link_does(env, capsys):
 
     pre = json.loads(_settings(home).read_text())["hooks"]["PreToolUse"]
     assert pre == [{"matcher": "Edit", "hooks": [ours]}]
+
+
+# Review r3: no docstring, help text or document says link takes out any faildex hook
+# but its own (spacing and line breaks do not matter).
+
+OLD_WORDINGS = [
+    "take every faildex hook out",
+    "takes every faildex hook",
+    "every faildex hook, by name or by path",
+    "removal deletes only faildex hook entries",
+    "an earlier version installed there is taken out",
+    "from an earlier version is taken out",
+    "takes out the faildex ones that earlier versions installed",
+    "takes out the ones earlier versions installed",
+    "It takes faildex's hooks out of",
+    "theirs are taken out",
+    "이전 버전이 넣은",
+    "제거 시 faildex 항목만",
+]
+
+
+def _texts() -> dict[str, str]:
+    """Every docstring of faildex's modules, every help text, and the documents, each with
+    its spacing made single."""
+    import ast
+
+    from faildex.i18n import CATALOG
+
+    texts = {}
+    for path in sorted((ROOT / "src" / "faildex").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)):
+                doc = ast.get_docstring(node)
+                if doc:
+                    texts[f"{path.name}:{getattr(node, 'name', '')}"] = doc
+    for lang, catalog in CATALOG.items():
+        texts |= {f"{lang}:{key}": value for key, value in catalog.items()}
+    for name in ("README.md", "README.ko.md", "docs/agent-hooks.md"):
+        texts[name] = (ROOT / name).read_text(encoding="utf-8")
+    return {where: " ".join(text.split()) for where, text in texts.items()}
+
+
+def test_no_docstring_or_document_says_link_takes_out_any_faildex_hook():
+    stale = [
+        (where, old) for where, text in _texts().items() for old in OLD_WORDINGS if old in text
+    ]
+    assert stale == []

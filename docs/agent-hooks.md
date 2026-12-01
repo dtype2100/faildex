@@ -4,7 +4,7 @@ Run `faildex link` after installing faildex. For Claude Code it adds the hook th
 speaks right after a failed shell call (`PostToolUseFailure`; see the README). For
 Codex and Cursor it adds one user hook that loads the approved rules when a session
 starts. It installs no hook that runs before a shell command, for any agent, and
-takes out the faildex ones that earlier versions installed (Codex `PreToolUse`, Cursor
+takes out the faildex ones an earlier version's `faildex link` wrote (Codex `PreToolUse`, Cursor
 `beforeShellExecution`). It keeps other integrations and makes a timestamped
 `<file>.faildex-backup-<number>` copy before changing an existing file, keeping the
 newest three of its own backups of each file (other files, and symlinks named like a
@@ -30,7 +30,7 @@ own is never replaced, and both stay, reported. `faildex link
 
 `faildex link --no-hooks` links the rules and the skill without these hooks; name
 agents to limit it (`--no-hooks cursor`, of `claude`, `codex` and `cursor`). It takes
-faildex's hooks out of those agents' files, keeping other tools' hooks, and records the
+the faildex hooks link wrote out of those agents' files, keeping any other hook, and records the
 choice in `~/.faildex-link.json`, so a later `faildex link` keeps them off until
 `faildex link --hooks`; `faildex link --remove` forgets it. Without its hook, Claude
 Code gets no notice after a failed shell call (the rules and the skill still load), and

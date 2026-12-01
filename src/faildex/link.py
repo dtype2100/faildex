@@ -395,9 +395,10 @@ def link(
     `refresh_every` gives the Claude Code hook `--refresh-every N`. Afterwards only the
     newest BACKUPS_KEPT backups link made of each hooks file are kept.
 
-    `hooks_off` names the agents (of HOOK_AGENTS) that get no faildex hook: theirs are
-    taken out, other tools' hooks kept, and the choice is kept in `~/.faildex-link.json`,
-    so a later link with `hooks_off=None` follows it; an empty set turns them all on."""
+    `hooks_off` names the agents (of HOOK_AGENTS) that get no faildex hook: the faildex
+    hooks link wrote in their files are taken out, any other hook kept, and the choice is
+    kept in `~/.faildex-link.json`, so a later link with `hooks_off=None` follows it; an
+    empty set turns them all on."""
     home = home or Path.home()
     rules = rules.expanduser().resolve()
     owned = _ownership(home)

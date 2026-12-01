@@ -81,7 +81,7 @@ faildex rules --approve 1 3 --to ~/faildex-rules.md
 faildex link
 ```
 
-바뀌는 것: 이 컴퓨터에 있는 에이전트마다 설치합니다. Claude Code에는 `~/.claude/CLAUDE.md`에 규칙 파일을 가져오는 `@` 한 줄, `~/.claude/skills/faildex/`의 스킬, `~/.claude/settings.json`의 6단계 훅, Antigravity에는 규칙, 스킬, faildex MCP 서버를 담은 `faildex-rules` 플러그인, Codex와 Cursor에는 스킬과 `hooks.json`에 세션 시작 때 규칙을 불러오는 훅을 넣습니다(이전 버전이 넣은 셸 명령 전 faildex 훅은 지웁니다). `~/faildex-rules.md`가 없으면 만들기 때문에 승인 전에 실행해도 되고, 추가한 것을 `~/.faildex-link.json`에 적어 둡니다. 훅과 MCP 서버는 `faildex link`를 실행한 faildex의 전체 경로로 faildex를 부르므로(Windows에서는 이름으로), macOS 데스크톱 앱처럼 셸의 PATH 없이 시작한 앱도 faildex를 찾습니다. faildex를 옮겼으면 `faildex link`를 다시 실행하세요. faildex 훅 없이 규칙과 스킬만 연결하려면 `faildex link --no-hooks`를 실행합니다(에이전트를 지정할 수도 있습니다: `--no-hooks cursor`). 다음 실행도 `faildex link --hooks` 전까지 훅을 넣지 않습니다. Codex와 Cursor는 훅이 없으면 세션 시작 때 규칙도 받지 않습니다. Codex에서는 새 세션을 열기 전에 `/hooks`에서 새 훅을 검토하고 신뢰합니다.
+바뀌는 것: 이 컴퓨터에 있는 에이전트마다 설치합니다. Claude Code에는 `~/.claude/CLAUDE.md`에 규칙 파일을 가져오는 `@` 한 줄, `~/.claude/skills/faildex/`의 스킬, `~/.claude/settings.json`의 6단계 훅, Antigravity에는 규칙, 스킬, faildex MCP 서버를 담은 `faildex-rules` 플러그인, Codex와 Cursor에는 스킬과 `hooks.json`에 세션 시작 때 규칙을 불러오는 훅을 넣습니다(이전 버전의 `faildex link`가 쓴 셸 명령 전 faildex 훅은 지웁니다). `~/faildex-rules.md`가 없으면 만들기 때문에 승인 전에 실행해도 되고, 추가한 것을 `~/.faildex-link.json`에 적어 둡니다. 훅과 MCP 서버는 `faildex link`를 실행한 faildex의 전체 경로로 faildex를 부르므로(Windows에서는 이름으로), macOS 데스크톱 앱처럼 셸의 PATH 없이 시작한 앱도 faildex를 찾습니다. faildex를 옮겼으면 `faildex link`를 다시 실행하세요. faildex 훅 없이 규칙과 스킬만 연결하려면 `faildex link --no-hooks`를 실행합니다(에이전트를 지정할 수도 있습니다: `--no-hooks cursor`). 다음 실행도 `faildex link --hooks` 전까지 훅을 넣지 않습니다. Codex와 Cursor는 훅이 없으면 세션 시작 때 규칙도 받지 않습니다. Codex에서는 새 세션을 열기 전에 `/hooks`에서 새 훅을 검토하고 신뢰합니다.
 
 업데이트하거나 옮긴 뒤에는 `faildex link`를 다시 실행하세요. 이전 `faildex link`가 쓴 훅(모두 `--agent`가 있음)은 새 faildex를 부르도록 바뀌고, `--store`, `--log`, `--refresh-every`는 그대로 남으며, 똑같은 중복만 지웁니다. 직접 쓴 faildex 훅이나 다른 옵션이 붙은 훅은 제자리에 그대로 두고(`--no-hooks`, `--remove`에서도) `관리 밖`으로 보여 주며, 그 훅이 부르는 faildex가 없으면 경고합니다. `faildex link --adopt`는 손으로 쓴 훅을 이 세 옵션을 유지한 채 관리 모양으로 바꾸되, 옵션이 다른 훅이 사라지게 되면 바꾸지 않습니다(먼저 `--dry-run`으로 확인). Codex·Cursor에서 `faildex link`가 손으로 쓴 훅 옆에 넣은 기본 훅은 이때 그 훅에 자리를 내주지만, 자기 옵션이 있는 link 훅은 바꾸지 않습니다. `faildex link --check`는 에이전트마다 faildex가 어디에 무엇을 두었는지(훅, 가져오기 줄, 스킬, Antigravity 플러그인, 백업) 보여 주고 아무것도 바꾸지 않습니다. `faildex link --refresh-every 10`은 Claude Code 훅에 `--refresh-every 10`을 붙입니다. link가 훅 파일을 바꿀 때마다 옆에 백업(`<파일>.faildex-backup-<숫자>`)을 남기고, 가장 최근 3개만 둡니다.
 
@@ -97,7 +97,7 @@ faildex link
 
 바뀌는 것: 그 뒤에 시작한 Claude Code 세션부터(이미 실행 중인 세션에서는 `/hooks`에서 새 훅을 검토합니다) 셸 명령이 실패한 직후, 다른 세션에서 같은 명령이 같은 실패를 겪었으면 Claude에게 그 사실과 기록된 복구 방법을 알리고 화면에 한 줄 안내를 띄웁니다. 다른 대화 2개 이상(`--min-sessions`, 세션과 그 서브에이전트는 하나로 셈)에서 겪었을 때 말하고, 지금 세션과 그 서브에이전트는 세지 않습니다.
 
-범위: 0이 아닌 종료 코드로 끝난 셸 호출에만 뜹니다. 스킬, 플러그인, 서브에이전트가 실행한 셸 명령도 포함합니다. 파이프나 `; echo`로 가린 실패는 종료 코드가 0이라 훅에 닿지 않고, MCP 도구나 파일 도구에는 뜨지 않습니다. 그런 반복 실패는 `faildex rules`에서 승인하면 세션이 시작될 때 규칙으로 전달됩니다. Codex와 Cursor는 세션 시작 때 규칙만 받습니다. `faildex link`는 어떤 에이전트에도 셸 명령 전 훅을 넣지 않고, 이전 버전이 넣은 것은 지웁니다. 실패 직후 알림은 이 둘에게는 범위 밖입니다(Cursor에는 faildex가 쓰지 않는 `postToolUseFailure`가 있고, Codex에는 실패 이벤트가 없습니다).
+범위: 0이 아닌 종료 코드로 끝난 셸 호출에만 뜹니다. 스킬, 플러그인, 서브에이전트가 실행한 셸 명령도 포함합니다. 파이프나 `; echo`로 가린 실패는 종료 코드가 0이라 훅에 닿지 않고, MCP 도구나 파일 도구에는 뜨지 않습니다. 그런 반복 실패는 `faildex rules`에서 승인하면 세션이 시작될 때 규칙으로 전달됩니다. Codex와 Cursor는 세션 시작 때 규칙만 받습니다. `faildex link`는 어떤 에이전트에도 셸 명령 전 훅을 넣지 않고, 이전 버전의 `faildex link`가 쓴 것은 지웁니다. 실패 직후 알림은 이 둘에게는 범위 밖입니다(Cursor에는 faildex가 쓰지 않는 `postToolUseFailure`가 있고, Codex에는 실패 이벤트가 없습니다).
 
 **7. 잘 됐는지 확인**
 
@@ -450,9 +450,9 @@ faildex는 전체 경로로). Antigravity는 플러그인의 MCP 서버를 터�
 띄웁니다. 그 샌드박스는 셸에서 `faildex` 실행을 막을 수 있습니다.
 
 Codex와 Cursor의 사용자 `hooks.json`에는 세션 시작 시 근거 줄을 뺀 규칙을
-불러오는 훅 하나를 등록합니다. 셸 명령 전에 도는 훅은 넣지 않고, 이전 버전이 넣은
-faildex 훅은 지웁니다. 기존 훅은
-보존하고 변경 전에 백업하며, 제거 시 faildex 항목만 뺍니다. Codex는 `/hooks`에서
+불러오는 훅 하나를 등록합니다. 셸 명령 전에 도는 훅은 넣지 않고, 이전 버전의
+`faildex link`가 쓴 faildex 훅은 지웁니다. 기존 훅은
+보존하고 변경 전에 백업하며, 제거 시 `faildex link`가 쓴 faildex 항목만 뺍니다. Codex는 `/hooks`에서
 새 명령을 검토·신뢰한 뒤 새 세션을 시작해야 합니다. [훅 설정](docs/agent-hooks.md)을 참고하세요.
 
 Cursor CLI는 `hooks.json`의 훅 명령 중 하나라도 URL(`http://` 또는 `https://`, 따옴표 안이라도)을
