@@ -45,7 +45,8 @@ new terminal so `faildex` is on your PATH, and check it:
 faildex --version
 ```
 
-What changes: adds the `faildex` command, and uv if it is missing; nothing else.
+What changes: adds the `faildex` command, and uv if it is missing; nothing else. It edits no
+shell file and no PATH setting: it tells you when a folder has to go on your PATH.
 `faildex --version` prints the installed version. On Windows, use the PowerShell line in [Install](#install).
 
 **2. Try it on public data**
@@ -246,7 +247,11 @@ masked signatures, and each call keeps a pointer to its log line.
 | Windows | `powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/dtype2100/faildex/main/install.ps1 \| iex"` | PowerShell; no git needed |
 
 Each script installs [uv](https://docs.astral.sh/uv/) if you do not have it, then
-the `faildex` command, and changes nothing else. Read them first if you prefer:
+the `faildex` command, and changes nothing else: uv's own installer runs with
+`UV_NO_MODIFY_PATH=1`, so neither script edits `~/.profile`, `~/.bashrc`, `~/.zshrc`, your
+PowerShell profile or your PATH setting. When uv's folder is not on your PATH, the script
+says so; `uv tool update-shell` adds it (that command does edit your shell files or user
+PATH). Read them first if you prefer:
 [install.sh](install.sh) and [install.ps1](install.ps1), about thirty lines each.
 With uv already installed, the same thing by hand:
 
@@ -294,8 +299,9 @@ store to `~/.faildex/store`. If no default log folders exist, it prints
 `no agent logs in the default folders` and exits with code 1; pass an existing
 folder with `--claude`, `--codex-sessions`, `--cursor` or `--antigravity`.
 
-If a new window still cannot find `faildex`, run `uv tool update-shell` and reopen
-PowerShell. For the current window, use `$env:Path = "$(uv tool dir --bin);$env:Path"`.
+The installer does not change your PATH. If it says to add a folder, or a new window
+cannot find `faildex`, run `uv tool update-shell` (it adds uv's tool folder to your user
+PATH) and reopen PowerShell. For the current window, use `$env:Path = "$(uv tool dir --bin);$env:Path"`.
 PowerShell 5.1's `>` writes UTF-16; use `| Set-Content -Encoding UTF8` when saving
 UTF-8 output (with a BOM on PowerShell 5.1).
 Check `$LASTEXITCODE` immediately after a native command;

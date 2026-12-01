@@ -45,7 +45,8 @@ curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh |
 faildex --version
 ```
 
-바뀌는 것: `faildex` 명령(없으면 uv도)을 설치합니다. 다른 것은 바꾸지 않습니다.
+바뀌는 것: `faildex` 명령(없으면 uv도)을 설치합니다. 다른 것은 바꾸지 않습니다. 셸 설정 파일과
+PATH 설정도 고치지 않고, PATH에 폴더를 넣어야 할 때는 그렇게 알려 줍니다.
 `faildex --version`은 설치된 버전을 보여 줍니다. Windows는 [설치](#설치)의 PowerShell 한 줄을 쓰세요.
 
 **2. 공개 데이터로 맛보기**
@@ -242,7 +243,10 @@ Relate를 쓰는 곳:
 | Windows | `powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/dtype2100/faildex/main/install.ps1 \| iex"` | PowerShell. git은 필요 없음 |
 
 각 스크립트는 [uv](https://docs.astral.sh/uv/)가 없으면 먼저 설치하고, 이어서 `faildex`
-명령을 설치합니다. 다른 것은 바꾸지 않습니다. 먼저 읽어 보고 싶다면
+명령을 설치합니다. 다른 것은 바꾸지 않습니다. uv 설치기를 `UV_NO_MODIFY_PATH=1`로 실행하므로
+두 스크립트 모두 `~/.profile`, `~/.bashrc`, `~/.zshrc`, PowerShell 프로필, PATH 설정을 고치지
+않습니다. uv 폴더가 PATH에 없으면 스크립트가 알려 주고, `uv tool update-shell`이 그 폴더를
+추가합니다(이 명령은 셸 설정 파일이나 사용자 PATH를 고칩니다). 먼저 읽어 보고 싶다면
 [install.sh](install.sh)와 [install.ps1](install.ps1)를 보세요. 각각 30줄 정도입니다.
 uv가 이미 있다면 직접 이렇게 해도 됩니다.
 
@@ -289,7 +293,8 @@ faildex ingest
 `no agent logs in the default folders`를 출력하고 종료 코드 1을 반환합니다.
 `--claude`, `--codex-sessions`, `--cursor`, `--antigravity`로 실제 폴더를 지정하세요.
 
-새 창에서도 `faildex`를 못 찾으면 `uv tool update-shell`을 실행하고 PowerShell을
+설치 스크립트는 PATH를 바꾸지 않습니다. 폴더를 추가하라고 하거나 새 창에서 `faildex`를 못
+찾으면 `uv tool update-shell`(uv 도구 폴더를 사용자 PATH에 추가)을 실행하고 PowerShell을
 다시 여세요. 현재 창에만 적용하려면 `$env:Path = "$(uv tool dir --bin);$env:Path"`를
 실행하세요. PowerShell 5.1의 `>`는 UTF-16으로 저장하므로 UTF-8 도구에 넘길 출력은
 `| Set-Content -Encoding UTF8`로 저장하세요(PowerShell 5.1에서는 BOM 포함).

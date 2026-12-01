@@ -68,3 +68,52 @@ def test_built_wheel_contains_the_store(tmp_path):
     assert any(n.startswith("faildex/_store/nodes/") for n in names)
     assert not any("/wal/" in n or n.endswith((".lock", ".writer")) for n in names)
     assert "faildex/_skills/faildex/SKILL.md" in names  # faildex link installs it
+
+
+# --- QA1 A03: the installers change nothing but the faildex command ----------------------
+
+
+def _stub(path: Path, body: str) -> None:
+    path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def test_install_sh_installs_uv_without_touching_shell_files(tmp_path):
+    """uv's installer runs with UV_NO_MODIFY_PATH=1, and install.sh itself then says how
+    to put the folder on PATH (it used to test a PATH it had just extended itself)."""
+    import os
+    import shutil
+    import subprocess
+
+    if os.name == "nt" or not shutil.which("sh"):
+        return
+    home, stubs = tmp_path / "home", tmp_path / "stubs"
+    home.mkdir()
+    stubs.mkdir()
+    profile = home / ".profile"
+    profile.write_text("# mine\n", encoding="utf-8")
+    # A stand-in for `curl https://astral.sh/uv/install.sh | sh`: it records whether it
+    # was told to leave PATH alone, and edits ~/.profile unless it was.
+    uv_installer = (
+        'mkdir -p "$HOME/.local/bin"\n'
+        'echo "UV_NO_MODIFY_PATH=${UV_NO_MODIFY_PATH:-}" > "$HOME/seen"\n'
+        '[ -n "${UV_NO_MODIFY_PATH:-}" ] || echo \'. "$HOME/.local/bin/env"\' >> "$HOME/.profile"\n'
+        "cat > \"$HOME/.local/bin/uv\" <<'UV'\n#!/bin/sh\n"
+        'if [ "$1 $2" = "tool dir" ]; then echo "$HOME/.local/bin"; fi\nexit 0\nUV\n'
+        'chmod +x "$HOME/.local/bin/uv"\n'
+    )
+    _stub(stubs / "curl", f"cat <<'EOS'\n{uv_installer}EOS\n")
+    env = {"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"}
+    done = subprocess.run(
+        ["sh", str(ROOT / "install.sh")], env=env, capture_output=True, text=True, check=True
+    )
+    assert (home / "seen").read_text().strip() == "UV_NO_MODIFY_PATH=1"
+    assert profile.read_text(encoding="utf-8") == "# mine\n"
+    assert sorted(p.name for p in home.iterdir()) == [".local", ".profile", "seen"]
+    assert f"add {home}/.local/bin to your PATH" in done.stdout
+
+
+def test_install_ps1_leaves_path_alone():
+    script = (ROOT / "install.ps1").read_text()
+    assert '$env:UV_NO_MODIFY_PATH = "1"' in script
+    assert "uv tool update-shell |" not in script  # it says how, and does not do it
