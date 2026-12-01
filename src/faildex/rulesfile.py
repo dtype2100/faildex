@@ -123,7 +123,7 @@ def append(path: str | Path, entries_for: Callable[[str], list[str]]) -> list[st
             return []
         target.parent.mkdir(parents=True, exist_ok=True)
     with held(lock_path(target)):
-        if target.exists() and not os.access(target, os.W_OK):
+        if target.is_file() and not os.access(target, os.W_OK):
             raise ReadOnly(target)
         before = _read(target)
         text = before.decode("utf-8") if before else ""

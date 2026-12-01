@@ -766,3 +766,21 @@ def test_append_refuses_a_read_only_file(tmp_path):
         assert path.read_text() == "x\n"
     finally:
         path.chmod(0o644)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX permissions; root writes read-only files anyway",
+)
+def test_a_read_only_folder_as_the_rules_file_is_not_called_a_read_only_file(tmp_path, capsys):
+    """`--to` names a folder (here a read-only one): the usual could-not-write error, not
+    the read-only file message."""
+    store, to = _store(tmp_path), tmp_path / "locked"
+    to.mkdir()
+    to.chmod(0o555)
+    try:
+        code, out = _run(capsys, "rules", "--approve", "1", "--store", str(store), "--to", str(to))
+        assert code == 1
+        assert "is read-only" not in out and "could not write" in out
+    finally:
+        to.chmod(0o755)
