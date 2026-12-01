@@ -503,8 +503,8 @@ def proven_files(old: Path, token: str | None = None) -> tuple[list[str], list[s
 
     1. faildex's list of the files it wrote there (`FILES_LIST`): same path, size, SHA-256;
     2. the old manifest itself, and the parts it lists by their exact path;
-    3. Relate's runtime files in the form Relate writes them: its lock files (their exact
-       CYPHERLITE-LOCK-v1 text), its writer files (empty), its logs (`wal/NNNNNNNN.log`
+    3. Relate's runtime files in the form Relate writes them: its lock files (empty, or
+       their exact CYPHERLITE-LOCK-v1 text), its writer files (empty), its logs (`wal/NNNNNNNN.log`
        starting MDBWAL01), its schema (CREATE statements only);
     4. faildex's own mark and list in their exact form, and the swap mark of this swap;
     5. Finder's `.DS_Store` (its Bud1 header).
@@ -536,7 +536,8 @@ def _proven(old, full, rel, listed, parts, token) -> bool:
         if parts is not None and (rel == "manifest.json" or rel in parts):
             return True
         if rel in _LOCK_CONTENT:
-            return full.read_bytes() == _LOCK_CONTENT[rel]
+            # Relate writes the lock file empty on a first open, its text later.
+            return os.lstat(full).st_size <= 64 and full.read_bytes() in (b"", _LOCK_CONTENT[rel])
         if rel in _EMPTY_FILES:
             return os.lstat(full).st_size == 0
         if _WAL_FILE.match(rel):

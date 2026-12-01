@@ -103,9 +103,15 @@ def test_a_part_file_the_manifest_does_not_list_is_refused(data_dir, tmp_path, c
 # --- 2. stores that are faildex's go on working --------------------------------------
 
 
-def test_the_committed_public_store_is_rebuilt_with_nothing_left(data_dir, tmp_path, capsys):
+@pytest.mark.parametrize("lock", [None, b"", b"CYPHERLITE-LOCK-v1 root\n"], ids=["none", "empty", "text"])
+def test_the_committed_public_store_is_rebuilt_with_nothing_left(data_dir, tmp_path, capsys, lock):
+    """With no lock file (a fresh clone), the empty one a first open leaves, or its text."""
     out = tmp_path / "store"
     shutil.copytree(ROOT / "store", out)  # with its .cypherlite lock files and wal/ as here
+    if lock is None:
+        (out / ".cypherlite.lock").unlink(missing_ok=True)
+    else:
+        (out / ".cypherlite.lock").write_bytes(lock)
     assert is_faildex_store(out)
     code, said = _build(data_dir, out, capsys)
     assert code == 0, said
