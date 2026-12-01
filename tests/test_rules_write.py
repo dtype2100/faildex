@@ -5,6 +5,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from pathlib import Path
 
 import pytest
 from autolog import FIELD, GLOB, REF, bash, claude, tool
@@ -361,3 +362,153 @@ def test_nothing_to_add_makes_no_folder(tmp_path):
     to = tmp_path / "new" / "rules.md"
     assert rulesfile.append(to, lambda text: []) == []
     assert not (tmp_path / "new").exists()
+
+
+# --- failure paths of manual and automatic approval (review r1) ---------------------
+
+
+def test_manual_approve_reports_a_file_changed_while_writing(tmp_path, capsys, monkeypatch):
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    to.write_text("# mine\n")
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    ref = _number(listing, "act failed: unknown ref")
+    real = rulesfile._stage
+
+    def stage_then_edit(target, data):
+        tmp = real(target, data)
+        target.write_text("# edited\n")
+        return tmp
+
+    monkeypatch.setattr(rulesfile, "_stage", stage_then_edit)
+    code, out = _run(capsys, "rules", "--approve", ref, "--store", str(store), "--to", str(to))
+    assert code == 1 and "changed" in out and to.read_text() == "# edited\n"
+    assert _temps(tmp_path) == []
+
+
+def test_manual_approve_with_a_failed_swap_keeps_the_file(tmp_path, capsys, monkeypatch):
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    to.write_text("# mine\n")
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    ref = _number(listing, "act failed: unknown ref")
+
+    def broken(tmp, target, tries=20):
+        raise OSError("swap refused")
+
+    monkeypatch.setattr(rulesfile, "_replace", broken)
+    code, out = _run(capsys, "rules", "--approve", ref, "--store", str(store), "--to", str(to))
+    assert code == 1 and "swap refused" in out
+    assert to.read_text() == "# mine\n" and _temps(tmp_path) == []
+
+
+def _manual_store(tmp_path, errors: dict) -> Path:
+    logs = tmp_path / "logs"
+    for names, error in errors.items():
+        for name in names:
+            claude(logs / f"{name}.jsonl", name, [tool("navigate", error)], day="2026-11-20")
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store), "--claude", str(logs)]) == 0
+    return store
+
+
+def test_manual_approve_of_a_conflict_writes_the_plain_rule(tmp_path, capsys):
+    store = _manual_store(
+        tmp_path,
+        {
+            "ab": "invalid arguments for navigate: (root): missing field `url`",
+            "cd": "invalid arguments for navigate: (root): missing field `href`",
+        },
+    )
+    to = tmp_path / "rules.md"
+    code, _ = _run(capsys, "rules", "--approve", "1", "--store", str(store), "--to", str(to))
+    text = to.read_text()
+    assert code == 0 and "no recovery on record yet" in text and "requires field" not in text
+
+
+def test_manual_approve_of_a_rule_over_600_bytes_writes_the_plain_rule(tmp_path, capsys):
+    names = ", ".join(f"`{'n' * 30}{i:02d}`" for i in range(20))
+    error = f"invalid arguments for navigate: (root): unknown field `x`, expected one of {names}"
+    store = _manual_store(tmp_path, {"ab": error})
+    to = tmp_path / "rules.md"
+    code, _ = _run(capsys, "rules", "--approve", "1", "--store", str(store), "--to", str(to))
+    text = to.read_text()
+    assert code == 0 and "no recovery on record yet" in text and "rejected that field" not in text
+
+
+@pytest.mark.parametrize("spoil", ["missing", "incomplete", "other store"])
+def test_auto_approve_without_trusted_hints_writes_nothing(tmp_path, capsys, spoil):
+    import json
+
+    from faildex import hints
+
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    path = hints.beside(store)
+    data = json.loads(path.read_text())
+    if spoil == "missing":
+        path.unlink()
+    elif spoil == "incomplete":
+        path.write_text(json.dumps({**data, "complete": False}))
+    else:
+        path.write_text(json.dumps({**data, "store_fp": "0" * 64}))
+    code, out = _run(capsys, "rules", "--auto", "--approve", "--store", str(store), "--to", str(to))
+    assert code == 1 and "full `faildex ingest" in out and not to.exists()
+
+
+def test_a_conflict_stays_blocked_after_hints_failed_to_publish(tmp_path, capsys, monkeypatch):
+    from faildex import hints
+
+    logs = tmp_path / "logs"
+    url = "invalid arguments for navigate: (root): missing field `url`"
+    href = "invalid arguments for navigate: (root): missing field `href`"
+    for name in "abc":
+        claude(logs / f"{name}.jsonl", name, [tool("navigate", url)], day="2026-11-20")
+    for name in "def":
+        claude(logs / f"{name}.jsonl", name, [tool("navigate", href)], day="2026-11-20")
+    store, to = tmp_path / "store", tmp_path / "rules.md"
+    assert main(["ingest", "--store", str(store), "--claude", str(logs)]) == 0
+    _, preview = _run(capsys, "rules", "--auto", "--store", str(store), "--to", str(to))
+    assert "conflict 2" in preview
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    more = tmp_path / "more"
+    claude(more / "g.jsonl", "g", [bash("ls *.py", GLOB)], day="2026-11-21")
+    with monkeypatch.context() as patch:
+        patch.setattr(hints, "write", broken)
+        assert main(["ingest", "--store", str(store), "--claude", str(more)]) == 0
+    # The `href` sessions read again, no longer failing that way: only `url` would be left.
+    for name in "def":
+        claude(logs / f"{name}.jsonl", name, [tool("navigate", None)], day="2026-11-22")
+    assert main(["ingest", "--store", str(store), "--claude", str(logs)]) == 0
+    for argv in (["--auto"], ["--auto", "--approve"]):
+        code, out = _run(capsys, "rules", *argv, "--store", str(store), "--to", str(to))
+        assert code == 1 and "full `faildex ingest" in out
+    assert not to.exists()
+    # By number, the key gets the plain rule: the hints are not trusted.
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    key = _number(listing, "navigate: (root): missing field")
+    assert _run(capsys, "rules", "--approve", key, "--store", str(store), "--to", str(to))[0] == 0
+    assert "requires field" not in to.read_text()
+
+
+def test_a_refreshing_ingest_makes_incomplete_hints_whole(tmp_path):
+    import json
+    from pathlib import Path
+
+    from faildex import hints, index
+
+    projects = Path.home() / ".claude" / "projects"
+    claude(projects / "a.jsonl", "a", [bash("ls *.py", GLOB)])
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store)]) == 0
+    path = hints.beside(store)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "complete": False}))
+    # What the hook leaves for the refresh it starts (`test_refresh`): its state folder.
+    from faildex import refresh
+
+    state, _ = refresh.paths(store)
+    state.mkdir()
+    (state / "lock").write_text(f"{os.getpid()} {time.time():.0f}\n")
+    assert main(["ingest", "--store", str(store), "--refreshing"]) == 0
+    data = json.loads(path.read_text())
+    assert data["complete"] is True and data["store_fp"] == index.fingerprint(store)

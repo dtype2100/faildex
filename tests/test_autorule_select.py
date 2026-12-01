@@ -334,3 +334,36 @@ def test_an_old_raw_shell_key_in_capitals_is_already_a_rule():
     log = Log()
     log.unit(GLOB_SIG, ["a", "b", "c"])
     assert log.select(glob).excluded["ruled"] == 1
+
+
+def test_a_rule_line_of_600_bytes_passes_and_601_is_too_long():
+    from faildex.autorule import Unit, rule_bytes
+
+    sig = "invalid arguments for t: (root): unknown field <s>, expected one of <s>, <s>, <s>"
+
+    def tokens_for(size):
+        # Names whose rule line is exactly `size` bytes: grow the last name.
+        for count in range(1, 30):
+            base = [f"{'n' * 36}{i:02d}" for i in range(count)]
+            for extra in range(1, 41):
+                names = [*base, "z" * extra]
+                unit = Unit("field", "t", "(root)", tuple(sorted(names)))
+                unit.sigs[sig] = 3
+                unit.keys = ["a", "b", "c"]
+                unit.conversations = {"x", "y", "z"}
+                if rule_bytes(unit) == size:
+                    return names
+        raise AssertionError(size)
+
+    for size, picked in ((600, 1), (601, 0)):
+        log = Log()
+        log.unit(
+            sig,
+            ["a", "b", "c"],
+            template="field",
+            tool="t",
+            location="(root)",
+            tokens=tokens_for(size),
+        )
+        picks = log.select()
+        assert len(picks.picked) == picked and picks.excluded["too_long"] == 1 - picked
