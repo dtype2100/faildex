@@ -21,14 +21,16 @@ SHELL_TOOL = "zsh"
 MAX_TOKENS = 30
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,40}")
 _PATH = re.compile(r"\(root\)|[A-Za-z0-9_-]{1,40}(?:\.[A-Za-z0-9_-]{1,40})*")
+# The fixed words match in any case (tools print `Invalid arguments ...`); the tool, path
+# and names keep theirs.
 _ARGS = re.compile(
-    r"^(?:Error: )?invalid arguments for (?P<tool>[A-Za-z0-9_.:-]{1,64}): (?P<path>\S+): "
+    r"^(?i:error: )?(?i:invalid arguments for) (?P<tool>[A-Za-z0-9_.:-]{1,64}): (?P<path>\S+): "
     r"(?P<rest>.*)$"
 )
-_FIELD = re.compile(r"^unknown field `(?P<x>[^`]*)`, expected one of (?P<list>.*)$")
-_VARIANT = re.compile(r"^unknown variant `[^`]*`, expected one of (?P<list>.*)$")
-_MISSING = re.compile(r"^missing field `(?P<x>[A-Za-z0-9_-]{1,40})`$")
-_REF = re.compile(r"^act failed: unknown ref e\d+; take a new snapshot\.$")
+_FIELD = re.compile(r"^(?i:unknown field) `(?P<x>[^`]*)`, (?i:expected one of) (?P<list>.*)$")
+_VARIANT = re.compile(r"^(?i:unknown variant) `[^`]*`, (?i:expected one of) (?P<list>.*)$")
+_MISSING = re.compile(r"^(?i:missing field) `(?P<x>[A-Za-z0-9_-]{1,40})`$")
+_REF = re.compile(r"^(?i:act failed: unknown ref) e\d+; (?i:take a new snapshot)\.$")
 _QUOTES = "`'\""
 
 

@@ -212,3 +212,49 @@ def test_hint_holds_only_template_tokens():
     )
     found = hint_of(text, shell=False)
     assert "secret" not in repr(found) and "/home" not in repr(found)
+
+
+# Real tool output starts with a capital letter: the fixed words match whatever their
+# case, while the tool, path and names keep theirs.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            (
+                "Invalid arguments for act: action: unknown field `action`, "
+                "expected one of `page`, `kind`, `Ref`"
+            ),
+            {
+                "template": "field",
+                "tool": "act",
+                "location": "(root)",
+                "tokens": ["page", "kind", "Ref"],
+            },
+        ),
+        (
+            "Invalid arguments for act: (root): missing field `kind`",
+            {"template": "missing", "tool": "act", "location": "(root)", "tokens": ["kind"]},
+        ),
+        (
+            "Error: INVALID ARGUMENTS FOR Act: Kind: Unknown Variant `tap`, Expected One Of `click`, `type`",
+            {"template": "variant", "tool": "Act", "location": "Kind", "tokens": ["click", "type"]},
+        ),
+        (
+            "act failed: Unknown ref e1705; take a new snapshot.",
+            {"template": "ref", "tool": "act", "location": "", "tokens": []},
+        ),
+        (
+            "Act Failed: Unknown Ref e1705; Take A New Snapshot.",
+            {"template": "ref", "tool": "act", "location": "", "tokens": []},
+        ),
+    ],
+)
+def test_fixed_words_match_in_any_case(text, expected):
+    assert hint_of(text, shell=False) == expected
+
+
+def test_any_case_still_needs_the_shape():
+    assert (
+        hint_of("Invalid arguments for act: (root): missing field `kind` now", shell=False) is None
+    )
+    assert hint_of("act failed: Unknown ref x1705; take a new snapshot.", shell=False) is None
