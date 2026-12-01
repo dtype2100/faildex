@@ -1052,3 +1052,30 @@ KO = {
 }
 
 CATALOG = {"en": EN, "ko": KO}
+
+
+# argparse's own messages (its gettext ids, the same text in every supported Python), for
+# usage errors such as a missing argument or an unknown command. Ids not listed stay English.
+ARGPARSE_KO = {
+    "%(prog)s: error: %(message)s\n": "%(prog)s: 오류: %(message)s\n",
+    "argument %(argument_name)s: %(message)s": "인자 %(argument_name)s: %(message)s",
+    "the following arguments are required: %s": "다음 인자가 필요합니다: %s",
+    "invalid choice: %(value)r (choose from %(choices)s)": "잘못된 선택: %(value)r (선택지: %(choices)s)",
+    "invalid %(type)s value: %(value)r": "잘못된 %(type)s 값: %(value)r",
+    "unrecognized arguments: %s": "알 수 없는 인자: %s",
+    "expected one argument": "인자 하나가 필요합니다",
+    "expected at least one argument": "인자가 하나 이상 필요합니다",
+    "expected at most one argument": "인자는 하나까지입니다",
+    "ambiguous option: %(option)s could match %(matches)s": "모호한 옵션: %(option)s은(는) %(matches)s 중 하나일 수 있습니다",
+    "not allowed with argument %s": "%s 인자와 함께 쓸 수 없습니다",
+    "one of the arguments %s is required": "%s 중 하나가 필요합니다",
+    "ignored explicit argument %r": "주어진 값을 무시했습니다: %r",
+}
+
+
+def argparse_gettext(message: str) -> str:
+    """argparse's `_` (it looks the name up when it builds a message): Korean for the
+    usage errors above when Korean is the language, else argparse's own English."""
+    if _state["lang"] == "ko":
+        return ARGPARSE_KO.get(message, message)
+    return message

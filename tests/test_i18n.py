@@ -443,3 +443,33 @@ def test_english_report_pads_a_korean_key_as_before(capsys, public_copy):
     head = next(line for line in capsys.readouterr().out.splitlines() if "오류" in line)
     label = 'failed with "오류"'
     assert f"  {label:>30}{'per 1000':>10}" in head
+
+
+# --- QA1 A15: argparse's own errors in Korean too ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("argv", "korean"),
+    [
+        (["--lang", "ko", "check"], "다음 인자가 필요합니다: command_line"),
+        (["--lang", "ko", "nosuchcmd"], "잘못된 선택: 'nosuchcmd'"),
+        (["--lang", "ko", "lang", "xx"], "잘못된 선택: 'xx'"),
+        (["--lang", "ko", "rules", "--approve", "x"], "잘못된 int 값: 'x'"),
+        (["--lang", "ko", "check", "a", "b"], "알 수 없는 인자: b"),
+    ],
+)
+def test_argparse_errors_follow_the_language(capsys, argv, korean):
+    with pytest.raises(SystemExit) as stop:
+        main(argv)
+    assert stop.value.code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("사용법: ")
+    assert "오류: " in err and korean in err
+    assert "error:" not in err and "required" not in err and "invalid choice" not in err
+
+
+def test_argparse_errors_stay_english_by_default(capsys):
+    with pytest.raises(SystemExit):
+        main(["check"])
+    err = capsys.readouterr().err
+    assert "error: the following arguments are required: command_line" in err

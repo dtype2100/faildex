@@ -1047,6 +1047,14 @@ class _Formatter(argparse.RawDescriptionHelpFormatter):
         super().add_usage(usage, actions, groups, t("argparse.usage") if prefix is None else prefix)
 
 
+def _translate_messages() -> None:
+    """argparse builds its error messages with its module's `_`: give it ours, which
+    follows the chosen language (`i18n.argparse_gettext`)."""
+    from faildex.i18n import argparse_gettext
+
+    argparse._ = argparse_gettext
+
+
 def _translate(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser._positionals.title = t("argparse.positional")
     parser._optionals.title = t("argparse.options")
@@ -1058,6 +1066,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     from faildex.guide import brief
     from faildex.i18n import LANGUAGES
 
+    _translate_messages()
     parser = _translate(
         argparse.ArgumentParser(
             prog="faildex",
