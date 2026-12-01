@@ -152,7 +152,7 @@ What changes: nothing is written. It counts calls and failures in your store bef
 faildex link --remove
 ```
 
-- That command takes out the import line, skills, plugin and hooks that `faildex link` installs; `~/faildex-rules.md` stays.
+- That command takes out the import line, skills, plugin and hooks that `faildex link` installs; `~/faildex-rules.md` stays. A hooks file link itself created is deleted once only its empty structure is left, with the backups of it that link recorded; a file someone else put there, or one merely named like a backup, stays.
 - It also takes the faildex hooks `faildex link` wrote out of `PostToolUseFailure` and `PreToolUse` in `~/.claude/settings.json`, keeping every other hook and setting; a `faildex hook` you wrote yourself stays (listed as `not managed`), and so does one in a project's `.claude/settings.json`.
 - Deleting `~/.faildex` removes your private store and the saved language; commands without `--store` then use the public demo store, unless `FAILDEX_STORE` or `./store` applies.
 

@@ -830,3 +830,36 @@ def test_remove_keeps_a_link_made_codex_file_with_a_version_key(tmp_path):
     unlink(tmp_path / "rules.md", home)
     assert json.loads(path.read_text()) == {"hooks": {}, "version": 1}
     assert not (home / ".cursor" / "hooks.json").exists()
+
+
+def test_a_file_the_user_makes_where_link_deleted_one_is_not_links(tmp_path):
+    """link made Codex's hooks.json, --no-hooks codex deleted it, and the user then made
+    a file of their own there: --hooks and --remove leave the user's file in place."""
+    home = _agent_home(tmp_path)
+    rules = tmp_path / "rules.md"
+    link(rules, home)
+    path = home / ".codex" / "hooks.json"
+    link(rules, home, hooks_off={"codex"})
+    assert not path.exists()
+    assert ".codex/hooks.json" not in json.loads((home / ".faildex-link.json").read_text())["files"]
+    path.write_text('{"hooks": {}}\n')  # the user's own, empty
+
+    link(rules, home, hooks_off=set())
+    unlink(rules, home)
+
+    assert json.loads(path.read_text()) == {"hooks": {}}
+
+
+def test_remove_deletes_only_the_backups_link_recorded(tmp_path):
+    """A file named like a backup that link did not make stays."""
+    home = _agent_home(tmp_path)
+    link(tmp_path / "rules.md", home)
+    mine = home / ".codex" / "hooks.json.faildex-backup-1"
+    mine.write_text("my own copy\n")
+    link(tmp_path / "other-rules.md", home)  # link's own backup of the file
+    assert len(list((home / ".codex").glob("hooks.json.faildex-backup-*"))) == 2
+
+    unlink(tmp_path / "other-rules.md", home)
+
+    assert _files_in(home, ".codex") == ["hooks.json.faildex-backup-1"]
+    assert mine.read_text() == "my own copy\n"

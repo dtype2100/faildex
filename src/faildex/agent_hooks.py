@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -349,11 +350,26 @@ def _read_only(path: Path) -> bool:
     return path.exists() and not os.access(path, os.W_OK)
 
 
-def _delete_with_backups(path: Path) -> None:
-    """Delete a hooks file faildex link made, and the backups link made of it."""
-    for backup in backups(path):
-        backup.unlink()
+def _backup(path: Path, made: list | None) -> None:
+    """A timestamped copy of a hooks file before link changes it; its name goes into `made`."""
+    backup = path.with_name(f"{path.name}.faildex-backup-{time.time_ns()}")
+    shutil.copy2(path, backup)
+    if made is not None:
+        made.append(backup.name)
+
+
+def _delete_with_backups(path: Path, names: Iterable[str]) -> None:
+    """Delete a hooks file faildex link made, then, once that worked, the backups of it
+    that link recorded (`names`): regular files only. A file merely named like a
+    backup, which link did not record, stays."""
     path.unlink()
+    for name in names:
+        backup = path.parent / name
+        try:
+            if backup.is_file() and not backup.is_symlink():
+                backup.unlink()
+        except OSError:
+            pass  # one backup that cannot go does not undo the removal
 
 
 def prune_backups(path: Path, keep: int = BACKUPS_KEPT) -> int:
@@ -436,6 +452,8 @@ def configure(
     adopt: bool = False,
     found: list | None = None,
     created: bool = False,
+    kept_backups: Iterable[str] = (),
+    made: list | None = None,
 ) -> tuple[str, str]:
     """Install faildex's session-start hook (the rules file) for Codex or Cursor, or take
     out the faildex hooks link wrote. Return (status, note); invalid or linked configs stay
@@ -451,7 +469,8 @@ def configure(
     is taken out, other tools' hooks kept.
 
     With `created` (faildex link made the file), a removal that leaves nothing but the
-    empty structure deletes the file and the backups link made of it."""
+    empty structure deletes the file and then its backups that link recorded
+    (`kept_backups`), no other file. The name of each backup made here goes into `made`."""
     if path.is_symlink():
         return "skipped", "hooks.json is a symlink; left alone"
     if remove and not path.exists():
@@ -508,7 +527,7 @@ def configure(
         # Nothing but the empty structure: `version` is Cursor's key, not Codex's.
         empty = [{"hooks": {}}] + ([{"hooks": {}, "version": 1}] if agent == "cursor" else [])
         if remove and created and data in empty:
-            _delete_with_backups(path)  # it held only faildex's hook
+            _delete_with_backups(path, kept_backups)  # it held only faildex's hook
             return "removed", ""
         # The user's text as written, not as \u escapes; encoded first, so that text
         # UTF-8 cannot hold (a lone surrogate) stops here, before any backup or write.
@@ -517,7 +536,7 @@ def configure(
         except UnicodeError:
             return "skipped", "hooks.json holds text that cannot be written as UTF-8; left alone"
         if path.exists():
-            shutil.copy2(path, path.with_name(f"{path.name}.faildex-backup-{time.time_ns()}"))
+            _backup(path, made)
         write(path, body)
         note = (
             "review and trust new hooks in Codex /hooks" if agent == "codex" and not remove else ""
@@ -674,6 +693,8 @@ def configure_claude(
     adopt: bool = False,
     refresh_every: int | None = None,
     found: list | None = None,
+    kept_backups: Iterable[str] = (),
+    made: list | None = None,
 ) -> tuple[str, str]:
     """Put faildex's hook under PostToolUseFailure in Claude Code's settings.json, or take
     it out of PostToolUseFailure and PreToolUse. Return (status, note). The hook starts
@@ -757,12 +778,12 @@ def configure_claude(
         if dry_run:
             return ("would remove" if remove else WOULD[status]), ""
         if remove and created and data in ({}, {"hooks": {}}):
-            _delete_with_backups(path)  # it held only faildex's hook
+            _delete_with_backups(path, kept_backups)  # it held only faildex's hook
             return "removed", ""
         # Encoded first: text that cannot be UTF-8 stops here, before any backup or write.
         body = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         if path.exists():
-            shutil.copy2(path, path.with_name(f"{path.name}.faildex-backup-{time.time_ns()}"))
+            _backup(path, made)
         write(path, body)
         if remove:
             return "removed", ""

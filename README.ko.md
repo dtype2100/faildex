@@ -152,7 +152,7 @@ faildex report --split 2026-11-17
 faildex link --remove
 ```
 
-- 이 명령은 `faildex link`가 설치하는 가져오기 줄, 스킬, 플러그인, 훅을 지웁니다. `~/faildex-rules.md`는 남습니다.
+- 이 명령은 `faildex link`가 설치하는 가져오기 줄, 스킬, 플러그인, 훅을 지웁니다. `~/faildex-rules.md`는 남습니다. link가 직접 만든 훅 파일은 빈 구조만 남으면 지우고, link가 기록해 둔 그 파일의 백업도 지웁니다. 다른 사람이 그 경로에 둔 파일이나 이름만 백업처럼 생긴 파일은 남습니다.
 - `~/.claude/settings.json`의 `PostToolUseFailure`와 `PreToolUse`에서 `faildex link`가 쓴 faildex 훅도 빼고, 다른 훅과 설정은 그대로 둡니다. 직접 쓴 `faildex hook`은 남고(`관리 밖`으로 보여 줌), 프로젝트의 `.claude/settings.json`에 넣은 것도 남습니다.
 - `~/.faildex`를 지우면 개인 스토어와 저장된 언어가 사라지고, `--store` 없이 실행한 명령은 `FAILDEX_STORE`나 `./store`가 없으면 공개 데모 스토어를 씁니다.
 

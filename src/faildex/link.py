@@ -185,6 +185,36 @@ def _link_paths() -> tuple[set[str], set[str]]:
     return files, dirs
 
 
+# The hooks files link may delete again on --remove. Each is recorded with its identity
+# (device and inode) when link last wrote it, and with the backups link made of it, so a
+# file someone else later puts at that path is never taken for link's (Windows: the
+# identity is what `os.stat` gives there; access control lists are not looked at).
+HOOK_FILES = (".claude/settings.json", ".codex/hooks.json", ".cursor/hooks.json")
+# Step statuses after which link has just written (or deleted) the hooks file.
+_WROTE = {"installed", "updated", "moved", "removed"}
+
+
+def _identity(path: Path) -> list[int] | None:
+    try:
+        found = path.lstat()
+    except OSError:
+        return None
+    return [found.st_dev, found.st_ino]
+
+
+def _made_by_link(home: Path, owned: dict | None, rel: str) -> bool:
+    """Whether the hooks file at `rel` is the one link made: recorded, with the identity
+    it had when link last wrote it."""
+    if owned is None or rel not in owned["files"]:
+        return False
+    recorded = owned.get("ids", {}).get(rel)
+    return recorded is not None and recorded == _identity(home / rel)
+
+
+def _recorded_backups(owned: dict | None, rel: str) -> list[str]:
+    return list((owned or {}).get("backups", {}).get(rel, []))
+
+
 def _ownership(home: Path) -> dict[str, list[str]] | None:
     state = home / ".faildex-link.json"
     if not state.exists() and not state.is_symlink():
@@ -201,6 +231,25 @@ def _ownership(home: Path) -> dict[str, list[str]] | None:
         raise ValueError("invalid faildex link ownership file")
     off = data.get("hooks_off", [])
     if not isinstance(off, list) or any(name not in HOOK_AGENTS for name in off):
+        raise ValueError("invalid faildex link ownership file")
+    ids, kept = data.get("ids", {}), data.get("backups", {})
+    if (
+        not isinstance(ids, dict)
+        or not isinstance(kept, dict)
+        or any(
+            rel not in HOOK_FILES
+            or not isinstance(value, list)
+            or len(value) != 2
+            or any(type(n) is not int for n in value)
+            for rel, value in ids.items()
+        )
+        or any(
+            rel not in HOOK_FILES
+            or not isinstance(names, list)
+            or any(not isinstance(n, str) or "/" in n or "\\" in n for n in names)
+            for rel, names in kept.items()
+        )
+    ):
         raise ValueError("invalid faildex link ownership file")
     return data
 
@@ -320,6 +369,7 @@ def _claude_hook(
     adopt: bool = False,
     refresh_every: int | None = None,
     found: list | None = None,
+    made: list | None = None,
 ) -> Step:
     """faildex's PostToolUseFailure hook in ~/.claude/settings.json (`configure_claude`);
     a settings file that faildex link created goes again once nothing else is in it."""
@@ -330,9 +380,18 @@ def _claude_hook(
         return Step(
             "Claude Code", "skipped", settings, "settings.json is a symlink; left alone", "hooks"
         )
-    created = owned is not None and ".claude/settings.json" in owned["files"]
+    rel = ".claude/settings.json"
     status, note = configure_claude(
-        settings, remove, dry_run, created, program, adopt, refresh_every, found
+        settings,
+        remove,
+        dry_run,
+        _made_by_link(home, owned, rel),
+        program,
+        adopt,
+        refresh_every,
+        found,
+        kept_backups=_recorded_backups(owned, rel),
+        made=made,
     )
     return Step("Claude Code", status, settings, note, "hooks")
 
@@ -437,6 +496,8 @@ def link(
     files, dirs = _link_paths()
     before = {name for name in files | dirs if (home / name).exists() or (home / name).is_symlink()}
     steps: list[Step] = []
+    made: dict[str, list[str]] = {}  # hooks file -> backups link made of it in this run
+    wrote: dict[str, str] = {}  # hooks file -> the status of link's step on it
     if not rules.exists() and not dry_run:
         rules.parent.mkdir(parents=True, exist_ok=True)
         rules.write_text(HEADER, encoding="utf-8")
@@ -469,12 +530,26 @@ def link(
     )
     if "claude" in off:
         found = []
-        step = _claude_hook(home, True, dry_run, owned, found=found)
+        step = _claude_hook(
+            home, True, dry_run, owned, found=found, made=made.setdefault(HOOK_FILES[0], [])
+        )
+        wrote[HOOK_FILES[0]] = step.status
         steps.append(_off(step, CLAUDE_OFF))
         steps += _left("Claude Code", step.where, found, program)
     else:
         found: list = []
-        step = _claude_hook(home, False, dry_run, None, program, adopt, refresh_every, found)
+        step = _claude_hook(
+            home,
+            False,
+            dry_run,
+            None,
+            program,
+            adopt,
+            refresh_every,
+            found,
+            made=made.setdefault(HOOK_FILES[0], []),
+        )
+        wrote[HOOK_FILES[0]] = step.status
         steps.append(step)
         steps += _left("Claude Code", step.where, found, program)
 
@@ -555,19 +630,38 @@ def link(
     for agent, folder in (("Codex", ".codex"), ("Cursor", ".cursor")):
         if (home / folder).is_dir() and not _symlink_path(home / folder, home):
             path = home / folder / "hooks.json"
+            rel = f"{folder}/hooks.json"
             if agent.lower() in off:
                 found = []
-                created = owned is not None and f"{folder}/hooks.json" in owned["files"]
                 status, note = configure(
-                    agent.lower(), path, rules, True, dry_run, program, found=found, created=created
+                    agent.lower(),
+                    path,
+                    rules,
+                    True,
+                    dry_run,
+                    program,
+                    found=found,
+                    created=_made_by_link(home, owned, rel),
+                    kept_backups=_recorded_backups(owned, rel),
+                    made=made.setdefault(rel, []),
                 )
+                wrote[rel] = status
                 steps.append(_off(Step(agent, status, path, note, "hooks"), SESSION_OFF))
                 steps += _left(agent, path, found, program)
             else:
                 found = []
                 status, note = configure(
-                    agent.lower(), path, rules, False, dry_run, program, adopt, found
+                    agent.lower(),
+                    path,
+                    rules,
+                    False,
+                    dry_run,
+                    program,
+                    adopt,
+                    found,
+                    made=made.setdefault(rel, []),
                 )
+                wrote[rel] = status
                 if agent == "Cursor" and status != "skipped" and _cursor_ignores(path):
                     note = CURSOR_URL
                 steps.append(Step(agent, status, path, note, "hooks"))
@@ -580,23 +674,45 @@ def link(
         )
     if not dry_run:
         _prune(_hook_files(home), home)
-        created = {
-            key: sorted(
-                set((owned or {}).get(key, []))
-                | {
-                    name
-                    for name in paths - before
-                    if (home / name).exists() or (home / name).is_symlink()
-                }
-            )
-            for key, paths in (("files", files), ("dirs", dirs))
-        }
+        record = _record(home, owned, files, dirs, before, wrote, made)
         if off:
-            created["hooks_off"] = sorted(off)
+            record["hooks_off"] = sorted(off)
         (home / ".faildex-link.json").write_text(
-            json.dumps(created, indent=2) + "\n", encoding="utf-8"
+            json.dumps(record, indent=2) + "\n", encoding="utf-8"
         )
     return steps
+
+
+def _there(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
+def _record(home, owned, files, dirs, before, wrote, made) -> dict:
+    """What link made, as it is now: only paths still there (a file link deleted is
+    forgotten), and a hooks file only while it is the one link last wrote (its identity),
+    with the backups link made of it that are still there."""
+    owned = owned or {}
+    record = {
+        key: sorted(
+            name for name in set(owned.get(key, [])) | (paths - before) if _there(home / name)
+        )
+        for key, paths in (("files", files), ("dirs", dirs))
+    }
+    ids, kept = {}, {}
+    for rel in HOOK_FILES:
+        if rel not in record["files"]:
+            continue
+        now = _identity(home / rel)
+        # Written in this run, or untouched since link wrote it: still link's.
+        if wrote.get(rel) in _WROTE or owned.get("ids", {}).get(rel) == now:
+            ids[rel] = now
+        else:  # replaced since link wrote it, or recorded before identities were: not link's
+            record["files"].remove(rel)
+            continue
+        names = dict.fromkeys(_recorded_backups(owned, rel) + made.get(rel, []))
+        kept[rel] = [name for name in names if (home / rel).with_name(name).is_file()]
+    record["ids"], record["backups"] = ids, kept
+    return record
 
 
 def unlink(
@@ -614,9 +730,16 @@ def unlink(
         path = home / folder / "hooks.json"
         if path.exists() and not _symlink_path(path.parent, home):
             found = []
-            created = owned is not None and f"{folder}/hooks.json" in owned["files"]
+            rel = f"{folder}/hooks.json"
             status, note = configure(
-                agent.lower(), path, rules, True, dry_run, found=found, created=created
+                agent.lower(),
+                path,
+                rules,
+                True,
+                dry_run,
+                found=found,
+                created=_made_by_link(home, owned, rel),
+                kept_backups=_recorded_backups(owned, rel),
             )
             steps.append(Step(agent, status, path, note, "hooks"))
             steps += _left(agent, path, found, program)
@@ -696,8 +819,37 @@ def unlink(
                     folder.rmdir()
                 except OSError:
                     pass  # A user file added after link keeps its containing folders.
-        (home / ".faildex-link.json").unlink()
+        _keep_skipped(home, owned, steps)
     return steps
+
+
+def _keep_skipped(home: Path, owned: dict, steps: list[Step]) -> None:
+    """After --remove, the record keeps only what link made and could not take out (left
+    alone, say read-only), so a later --remove can still clean it up; with nothing
+    left, the record goes."""
+    state = home / ".faildex-link.json"
+    skipped = set()
+    for step in steps:
+        try:
+            rel = step.where.relative_to(home).as_posix()
+        except ValueError:
+            continue
+        if step.status == "skipped" and rel in owned["files"] and _there(home / rel):
+            skipped.add(rel)
+    if not skipped:
+        state.unlink()
+        return
+    record = {
+        "files": sorted(skipped),
+        "dirs": sorted(
+            d
+            for d in owned["dirs"]
+            if (home / d).is_dir() and any(f.startswith(f"{d}/") for f in skipped)
+        ),
+        "ids": {rel: v for rel, v in owned.get("ids", {}).items() if rel in skipped},
+        "backups": {rel: v for rel, v in owned.get("backups", {}).items() if rel in skipped},
+    }
+    state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
 
 def _check_skill(agent: str, dest: Path) -> Step:

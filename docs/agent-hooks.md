@@ -12,8 +12,15 @@ backup, are left alone). Invalid JSON, symlinked and read-only hook configuratio
 with a message, by `--remove` too. A `CLAUDE.md` or a skill folder that cannot be written (a read-only file or
 folder) is skipped with a message too, and the other agents are still linked. Repeating the command does not add duplicate entries. `faildex link
 --remove` removes the faildex entries link wrote while preserving other hooks; a hooks
-file that link itself created and that holds nothing else afterwards is deleted, with
-the backups link made of it.
+file that link itself created and that holds nothing else afterwards is deleted, then
+the backups of it that link recorded. `~/.faildex-link.json` records such a file with
+its identity (device and inode) each time link writes it, and the names of the backups
+link made of it; a file someone else puts at that path later, or any file merely named
+like a backup, is never deleted. A file link deletes is dropped from the record; one it
+leaves alone (read-only, say) stays recorded, so a later `--remove` can still clean it
+up. On Windows the identity is what `os.stat` reports, and write permission is the
+read-only attribute: a file blocked only by an access control list is reported when
+the write fails.
 
 Which faildex hooks are link's: every hook an earlier `faildex link` wrote has `--agent`
 right after `hook`. Such a hook with no options other than `--store`, `--log` and
