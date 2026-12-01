@@ -819,3 +819,14 @@ def test_a_hooks_file_with_text_utf8_cannot_hold_is_left_alone(tmp_path, folder)
     agent = "Codex" if folder == ".codex" else "Cursor"
     assert steps[agent].status == "skipped"
     assert path.read_bytes() == before
+
+
+def test_remove_keeps_a_link_made_codex_file_with_a_version_key(tmp_path):
+    """`version` is Cursor's key; in Codex's hooks.json someone else put it there."""
+    home = _agent_home(tmp_path)
+    link(tmp_path / "rules.md", home)
+    path = home / ".codex" / "hooks.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "version": 1}))
+    unlink(tmp_path / "rules.md", home)
+    assert json.loads(path.read_text()) == {"hooks": {}, "version": 1}
+    assert not (home / ".cursor" / "hooks.json").exists()

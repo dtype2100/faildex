@@ -505,7 +505,9 @@ def configure(
             return "skipped", "hooks.json is read-only; left alone"
         if dry_run:
             return ("would remove" if remove else WOULD[status]), ""
-        if remove and created and data in ({"hooks": {}}, {"hooks": {}, "version": 1}):
+        # Nothing but the empty structure: `version` is Cursor's key, not Codex's.
+        empty = [{"hooks": {}}] + ([{"hooks": {}, "version": 1}] if agent == "cursor" else [])
+        if remove and created and data in empty:
             _delete_with_backups(path)  # it held only faildex's hook
             return "removed", ""
         # The user's text as written, not as \u escapes; encoded first, so that text
