@@ -139,3 +139,49 @@ def test_the_skill_names_every_mcp_tool():
     skill = (Path(__file__).resolve().parents[1] / "skills/faildex/SKILL.md").read_text()
     for tool in ("preflight", "evidence", "recurring"):
         assert f"`{tool}`" in skill, tool
+
+
+# --- QA1 A13: bounds, a missing store and the version, through a real client ------------
+
+
+def _ask(store, calls):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "faildex.cli", "mcp", "--store", str(store)]
+    )
+
+    async def ask():
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            info = await session.initialize()
+            answers = [await session.call_tool(name, args) for name, args in calls]
+            return info, answers
+
+    return asyncio.run(ask())
+
+
+def _text(result) -> str:
+    return " ".join(getattr(part, "text", "") for part in result.content)
+
+
+def test_recurring_never_counts_from_the_end(tmp_path):
+    store = _store(tmp_path)
+    assert mcp_server.recurring(store, -1) == []
+    _, (negative, zero) = _ask(store, [("recurring", {"top": -1}), ("recurring", {"top": 0})])
+    assert negative.is_error and "top" in _text(negative)
+    assert not zero.is_error and _text(zero) == ""
+
+
+def test_a_missing_store_says_why(tmp_path):
+    missing = tmp_path / "nowhere"
+    _, answers = _ask(missing, [("preflight", {"command": "git status"}), ("recurring", {})])
+    for result in answers:
+        assert result.is_error and "no store at" in _text(result)
+
+
+def test_the_server_reports_faildex_s_version(tmp_path):
+    from faildex import __version__
+
+    info, _ = _ask(_store(tmp_path), [])
+    assert info.server_info.name == "faildex" and info.server_info.version == __version__

@@ -15,6 +15,9 @@ The store is opened read-only for each call; the tools never write.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Annotated
+
+from pydantic import Field
 
 from faildex.insight import Failure, failures, proposals, warnings_for_line
 from faildex.normalize import command_templates, has_unquoted_equals, has_unquoted_glob, shell_sig
@@ -67,6 +70,7 @@ def evidence(store: Path, failure: str) -> dict:
 
 
 def recurring(store: Path, top: int = 10, min_sessions: int = 2) -> list[dict]:
+    top = max(0, top)  # a negative slice would count from the end
     db = open_store(store)
     try:
         return [_summary(item) for item in proposals(db, min_sessions)[:top]]
@@ -74,25 +78,40 @@ def recurring(store: Path, top: int = 10, min_sessions: int = 2) -> list[dict]:
         db.close()
 
 
+def _answer(ask, *args):
+    """The tool's answer; a store that is not there (or will not open) is an error the
+    agent reads, with the reason: the framework would show only 'Error executing tool'."""
+    import relate
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    try:
+        return ask(*args)
+    except (FileNotFoundError, relate.OperationalError) as err:
+        raise ToolError(str(err)) from err
+
+
 def serve(store: Path) -> None:
     from mcp.server.mcpserver import MCPServer
 
+    from faildex import __version__
+
     server = MCPServer(
         "faildex",
+        version=__version__,
         instructions="Failures coding agents repeated in earlier sessions, and how they were "
         "fixed. After a shell command fails, call preflight with it before retrying it.",
     )
 
     @server.tool(name="preflight", description="Known recurring failures of a shell command.")
     def _preflight(command: str) -> dict:
-        return preflight(store, command)
+        return _answer(preflight, store, command)
 
     @server.tool(name="evidence", description="Sessions and log pointers for one failure key.")
     def _evidence(failure: str) -> dict:
-        return evidence(store, failure)
+        return _answer(evidence, store, failure)
 
     @server.tool(name="recurring", description="Failures that span the most sessions.")
-    def _recurring(top: int = 10) -> list[dict]:
-        return recurring(store, top)
+    def _recurring(top: Annotated[int, Field(ge=0)] = 10) -> list[dict]:
+        return _answer(recurring, store, top)
 
     server.run("stdio")
