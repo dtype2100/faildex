@@ -204,19 +204,29 @@ def _command(
 
 def _walk(entries: list, visit) -> list:
     """`entries` with each hook, at the top level or inside an entry's `hooks`, replaced by
-    `visit(hook)` (None drops it); an entry left with no hooks goes too."""
+    `visit(hook, group)` (None drops it; `group` is the entry holding it, or None); an
+    entry left with no hooks goes too."""
     out = []
     for entry in entries:
         if "hooks" in entry and not isinstance(entry.get("command"), str):
-            children = [c for c in (visit(child) for child in _children(entry)) if c is not None]
+            visited = (visit(child, entry) for child in _children(entry))
+            children = [child for child in visited if child is not None]
             if not children and entry["hooks"]:
                 continue
             out.append({**entry, "hooks": children})
         else:
-            hook = visit(entry)
+            hook = visit(entry, None)
             if hook is not None:
                 out.append(hook)
     return out
+
+
+def _same(hook: dict, group: dict | None, command: str) -> tuple[str, str, str]:
+    """What makes two hooks the same: the command, the hook's other fields (`timeout`,
+    `type`, ...) and its group's run conditions (`matcher`, ...)."""
+    rest = {key: value for key, value in hook.items() if key != "command"}
+    where = {key: value for key, value in (group or {}).items() if key != "hooks"}
+    return command, json.dumps(rest, sort_keys=True), json.dumps(where, sort_keys=True)
 
 
 def _manage(
@@ -232,12 +242,13 @@ def _manage(
 ) -> tuple[list, bool]:
     """`entries` with every faildex hook `faildex link` manages rewritten to start `program`
     in the current form, its kept options as they were, where it is (its group, matcher,
-    timeout and order kept). Only an exact copy of a rewritten hook goes; hooks that differ
-    in options all stay, and each one after the first is reported ("several").
+    timeout and order kept). Only an exact copy goes: the same command once rewritten, the
+    same other fields and the same group conditions (`_same`). Hooks that differ in any of
+    these all stay, and each one after the first is reported ("several").
 
     With `adopt`, a hand-written faildex hook is taken over too, when that loses nothing:
-    when it becomes a copy of a link hook here, or, with no link hook here, when the
-    hand-written ones all become the same hook. Any other is left ("conflict").
+    when it becomes an exact copy of a link hook here, or, with no link hook here, when the
+    hand-written ones all become the same command. Any other is left ("conflict").
 
     A hook left as it is goes into `found`; `seen` gets (command as it was, its Found or
     None) for every faildex hook. Return the entries and whether a managed hook is in them."""
@@ -246,24 +257,27 @@ def _manage(
     def canonical(kept: list[str]) -> str:
         return _command(program, agent, kept, encoded, refresh_every)
 
-    plans = []
+    linked, hand = set(), set()
 
-    def scan(hook: dict):
+    def scan(hook: dict, group):
         plan = _plan(hook.get("command"), agent, kind)
-        if plan is not None:
-            plans.append(plan)
+        if plan is not None and not plan[2]:
+            if plan[0]:
+                linked.add(_same(hook, group, canonical(plan[1])))
+            else:
+                hand.add(canonical(plan[1]))
         return hook
 
     _walk(entries, scan)
-    linked = {canonical(kept) for managed, kept, not_kept in plans if managed and not not_kept}
-    hand = {canonical(kept) for managed, kept, not_kept in plans if not managed and not not_kept}
 
-    def adoptable(kept: list[str]) -> bool:
-        return canonical(kept) in linked if linked else len(hand) == 1
+    def adoptable(hook: dict, group, kept: list[str]) -> bool:
+        if linked:
+            return _same(hook, group, canonical(kept)) in linked
+        return len(hand) == 1
 
-    written: list[str] = []
+    written: list[tuple] = []
 
-    def visit(hook: dict):
+    def visit(hook: dict, group):
         command = hook.get("command")
         plan = _plan(command, agent, kind)
         if plan is None:
@@ -273,22 +287,24 @@ def _manage(
         item = None
         if not_kept:
             item = Found(event, command, word, "not_kept", not_kept)
-        elif not managed and not (adopt and adoptable(kept)):
-            item = Found(event, command, word, "hand" if adoptable(kept) else "conflict")
+        elif not managed and not (adopt and adoptable(hook, group, kept)):
+            reason = "hand" if adoptable(hook, group, kept) else "conflict"
+            item = Found(event, command, word, reason)
         if item is not None:
             found.append(item)
             if seen is not None:
                 seen.append((command, item))
             return hook
         new = canonical(kept)
-        if new in written:
+        key = _same(hook, group, new)
+        if key in written:
             if seen is not None:
                 seen.append((command, None))
             return None  # an exact copy
         if written:
             item = Found(event, new, program, "several")
             found.append(item)
-        written.append(new)
+        written.append(key)
         if seen is not None:
             seen.append((command, item))
         return {**hook, "command": new}
@@ -351,7 +367,7 @@ def inventory(
     left: list[Found] = []
     take = _taker(agent, "tool" if agent == "claude" else "pre-shell", before, left)
 
-    def scan(hook: dict):
+    def scan(hook: dict, group):
         command = hook.get("command")
         if _hook_words(command) is not None:
             if take(hook):

@@ -123,7 +123,8 @@ def test_a_link_hook_by_an_old_path_is_updated_keeping_its_options_once(env, cap
                         "hooks": [
                             _claude_entry(
                                 "/opt/older/faildex hook --agent claude --store /data/store"
-                                " --refresh-every 10"
+                                " --refresh-every 10",
+                                7,  # an exact copy: same matcher and timeout too
                             )
                         ],
                     },
@@ -627,3 +628,79 @@ def test_check_speaks_korean_when_asked(env, capsys, tmp_path):
     out = capsys.readouterr().out
     assert "could not read it as hooks" not in out and "rules copy" not in out
     assert "훅 파일로 읽을 수 없습니다" in out and "규칙 사본" in out
+
+
+# Review r2: an exact copy has the same command, the same other fields and the same
+# group conditions (matcher); any difference keeps both, with a warning.
+
+
+def _timed(agent, command, timeout, matcher=None):
+    """A hook entry with this timeout (and, for Claude Code and Codex, this matcher)."""
+    hook = {"type": "command", "command": command, "timeout": timeout}
+    if agent == "cursor":
+        return {"command": command, "timeout": timeout}
+    group = {"hooks": [hook]}
+    if matcher is not None:
+        group["matcher"] = matcher
+    return group
+
+
+def _write_entries(home, agent, entries):
+    if agent == "claude":
+        _write(_settings(home), {"hooks": {"PostToolUseFailure": entries}})
+        return _settings(home), "PostToolUseFailure"
+    _write(_hooks_file(home, agent), {"hooks": {_event(agent): entries}})
+    return _hooks_file(home, agent), _event(agent)
+
+
+@pytest.mark.parametrize(
+    ("agent", "second"),
+    [
+        ("claude", {"timeout": 9}),
+        ("claude", {"matcher": "Edit"}),
+        ("codex", {"timeout": 9}),
+        ("codex", {"matcher": "startup"}),
+        ("cursor", {"timeout": 9}),
+    ],
+)
+def test_the_same_command_with_another_timeout_or_matcher_is_kept(env, capsys, agent, second):
+    home, rules, program, encoded = env
+    command = _managed(agent, OLD, " --log /x/l")
+    entries = [
+        _timed(agent, command, 5, "Bash" if agent == "claude" else None),
+        _timed(
+            agent,
+            command,
+            second.get("timeout", 5),
+            second.get("matcher", "Bash" if agent == "claude" else None),
+        ),
+    ]
+    path, event = _write_entries(home, agent, entries)
+
+    out = _link(capsys, rules)
+
+    new = _managed(agent, program, " --log /x/l").replace("AAAA", encoded)
+    assert _faildex_commands(path, event) == [new, new]
+    hooks = json.loads(path.read_text())["hooks"][event]
+    assert len(hooks) == 2
+    assert len(_rows(out, agent)) == 1
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "cursor"])
+def test_adopt_keeps_a_hand_written_hook_that_differs_only_in_its_timeout(env, capsys, agent):
+    home, rules, program, encoded = env
+    event_option = "" if agent == "claude" else " --event session-start"
+    mine = f"{OLD} hook{event_option} --log /x/l"
+    entries = [
+        _timed(
+            agent, _managed(agent, OLD, " --log /x/l"), 5, "Bash" if agent == "claude" else None
+        ),
+        _timed(agent, mine, 9, "Bash" if agent == "claude" else None),
+    ]
+    path, event = _write_entries(home, agent, entries)
+
+    out = _link(capsys, rules, "--adopt")
+
+    new = _managed(agent, program, " --log /x/l").replace("AAAA", encoded)
+    assert _faildex_commands(path, event) == [new, mine]
+    assert len(_rows(out, agent)) == 1
