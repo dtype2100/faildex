@@ -408,6 +408,7 @@ EN = {
     "ingest.total": "  store total: sessions {sessions}  calls {calls}  failed {failed}  failure keys {keys}",
     # export-web
     "web.wrote": "wrote {out} ({size} MB) from {store}",
+    "err.web_unwritable": "could not write {out} ({reason}); give --out a file path you can write",
     "web.note_own": "note: {count} session(s) come from your own logs, with local file paths; do not publish this file",
     # build-store
     "build.store": "store: {out}",
@@ -854,6 +855,7 @@ KO = {
     "ingest.done": "현재 기록에서 호출 {count}개를 {where}에 모았습니다",
     "ingest.total": "  스토어 합계: 세션 {sessions}  호출 {calls}  실패 {failed}  실패 키 {keys}",
     "web.wrote": "{out}에 썼습니다 ({size} MB, 원본 {store})",
+    "err.web_unwritable": "{out}에 쓰지 못했습니다({reason}). 쓸 수 있는 파일 경로를 --out으로 주세요",
     "web.note_own": "참고: 세션 {count}개가 내 기록에서 왔고 로컬 파일 경로가 들어 있습니다. 이 파일은 공개하지 마세요",
     "build.store": "스토어: {out}",
     "build.size": "디스크 크기",

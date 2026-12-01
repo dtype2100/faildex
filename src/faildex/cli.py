@@ -797,7 +797,12 @@ def _export_web(args: argparse.Namespace) -> int:
             message = t("err.export_own_logs", store=args.store, count=f"{local:,}")
             print(t("err.prefix", message=message))
             return 1
-        size = write(db, args.out)
+        try:
+            size = write(db, args.out)
+        except OSError as err:
+            reason = err.strerror or err
+            print(t("err.prefix", message=t("err.web_unwritable", out=args.out, reason=reason)))
+            return 1
     finally:
         db.close()
     print(t("web.wrote", out=args.out, size=f"{size / 1e6:.2f}", store=args.store))
