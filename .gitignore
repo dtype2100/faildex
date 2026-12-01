@@ -20,6 +20,7 @@ node_modules/
 wal/
 # faildex's mark in a store it wrote; the committed store/ is Relate's files only
 .faildex-store
+.faildex-files.json
 # The write lock faildex takes next to a store, e.g. the first open of store/ in a fresh clone
 .store.write-lock
 

@@ -157,7 +157,7 @@ def build_store(data_dir: Path, out: Path) -> dict:
                 raise
         finally:
             remove_tree(work)
-        kept = clear_set_aside(old)  # only faildex's and Relate's files go
+        kept = clear_set_aside(old)  # only files proven faildex's or Relate's go
         if kept:
             say_kept(old, kept)
         # Measured before the lock is let go: the next writer may be swapping right after.

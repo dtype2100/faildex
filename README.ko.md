@@ -341,8 +341,12 @@ make build-store   # store/를 쓰고 노드 수, 크기, 메모리를 출력
 스토어처럼 Relate 자체 파일(manifest, manifest가 가리키거나 Relate가 파트에 붙이는 이름 그대로인 파트 파일, Relate 잠금 파일, `wal/`,
 `.cypherlite/schema/`, Finder의 `.DS_Store`)만 든 폴더입니다. 그 밖의 폴더는(내 파일 옆에 Relate
 `manifest.json`이 있는 폴더도) 무엇도 읽거나 만들거나 지우기 전에 멈춥니다. `ingest`도 같은 폴더를
-거절합니다. 새 스토어를 바꿔 넣은 뒤에는 옛 폴더에서 그 파일들만 지웁니다. 그 안에 내 파일이 있으면
-옛 폴더째 남기고 경로를 알립니다(`kept ...`).
+거절합니다. 새 스토어를 바꿔 넣은 뒤에는 옛 폴더의 파일을 이름이 아니라 증거가 있을 때만 지웁니다.
+faildex가 쓴 파일 목록(`.faildex-files.json`: 경로·크기·SHA-256이 모두 같음)에 있거나, 옛 manifest
+자신이거나 그것이 가리키는 파트이거나, Relate가 쓰는 형식 그대로인 실행 파일(잠금·writer 파일,
+`wal/` 로그, schema) 또는 Finder의 `.DS_Store`일 때입니다. 그 밖의 파일은(그런 이름을 단 내 파일도)
+옛 폴더째 남기고 경로를 알립니다(`kept ...`). faildex가 쓰지 않은 `.faildex-swap.json`이 있으면 교체가
+그 이름으로 자기 표지를 쓰므로 `ingest`가 멈춥니다.
 
 브라우저 데모를 로컬에서 실행하기(`npm pack` 한 번에 Node 필요):
 

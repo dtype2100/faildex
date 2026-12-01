@@ -126,6 +126,7 @@ def write_store(out: Path, write, after=None, waiting=None) -> bool:
     out.parent.mkdir(parents=True, exist_ok=True)
     with held_saying(_write_lock(out), waiting or (lambda: None)):
         refuse_non_store(out)
+        refuse_foreign_swap_mark(out)
         _recover(out)
         token = secrets.token_hex(8)
         work = out.parent / f".{out.name}.writing-{token}"
@@ -139,12 +140,13 @@ def write_store(out: Path, write, after=None, waiting=None) -> bool:
                 # Lock files included: they mark each folder's role. Only faildex's and
                 # Relate's own entries are copied: a user's file stays in the old folder
                 # (`clear_set_aside` keeps it there), never a copy in the new store.
-                unknown = set(store_entries(out)[1])
+                proven = set(proven_files(out)[0]) - {SWAP_MARK, STORE_MARK, FILES_LIST}
+                holders = {rel.rsplit("/", i)[0] for rel in proven for i in range(1, rel.count("/") + 1)}
 
                 def foreign(folder, names):
                     rel = os.path.relpath(folder, out)
                     rel = "" if rel == "." else rel.replace(os.sep, "/") + "/"
-                    return [n for n in names if n == SWAP_MARK or f"{rel}{n}" in unknown]
+                    return [n for n in names if f"{rel}{n}" not in proven | holders]
 
                 shutil.copytree(out, work, dirs_exist_ok=True, ignore=foreign)
             db = relate.connect(str(work))  # a new store: Relate makes the folder first
@@ -203,6 +205,8 @@ class NotAStore(Exception):
 
 # Inside every store faildex writes (`build-store`, `ingest`): this folder is faildex's.
 STORE_MARK = ".faildex-store"
+# Beside it: each file faildex wrote there, with its size and SHA-256 (A20).
+FILES_LIST = ".faildex-files.json"
 MARK_MAKER = "faildex"
 # Finder leaves this in any folder it shows; it is never a user's work.
 FINDER_FILE = ".DS_Store"
@@ -217,13 +221,45 @@ _PART_NAME = re.compile(r"^\d+-\d+-[0-9a-f]{32}\.parquet$")
 
 
 def mark_store(path: Path) -> None:
-    """Leave faildex's mark in a store it has just written."""
+    """Leave faildex's mark in a store it has just written, and the list of the files it
+    wrote there (`FILES_LIST`): what a later swap may delete on that proof alone."""
     import json
 
     from faildex import __version__
 
+    path = Path(path)
     text = json.dumps({"made_by": MARK_MAKER, "version": __version__}) + "\n"
-    (Path(path) / STORE_MARK).write_text(text, encoding="utf-8")
+    (path / STORE_MARK).write_text(text, encoding="utf-8")
+    files = []
+    for rel in _all_files(path):
+        if rel in (STORE_MARK, FILES_LIST, SWAP_MARK):
+            continue
+        size, digest = _size_and_hash(path / rel)
+        files.append({"path": rel, "size": size, "sha256": digest})
+    listed = {"made_by": MARK_MAKER, "files": files}
+    (path / FILES_LIST).write_text(json.dumps(listed, indent=0) + "\n", encoding="utf-8")
+
+
+def _all_files(path: Path) -> list[str]:
+    """Every plain file under `path` (no symlink followed), as paths inside it."""
+    out = []
+    for root, dirs, names in os.walk(path):
+        dirs[:] = [d for d in dirs if _real_dir(Path(root) / d)]
+        for name in names:
+            full = Path(root) / name
+            if _regular(full):
+                out.append(full.relative_to(path).as_posix())
+    return sorted(out)
+
+
+def _size_and_hash(file: Path) -> tuple[int, str]:
+    digest = hashlib.sha256()
+    size = 0
+    with open(file, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+            size += len(block)
+    return size, digest.hexdigest()
 
 
 def _regular(path: Path) -> bool:
@@ -349,10 +385,14 @@ def store_entries(path: Path) -> tuple[list[str], list[str]]:
         return in_schema if name == "schema" else None
 
     def at_top(child, name):
-        if name == "manifest.json" or name in RELATE_TOP_FILES or name == SWAP_MARK:
+        if name == "manifest.json" or name in RELATE_TOP_FILES:
             return "file"
+        if name == SWAP_MARK:
+            return "file" if _swap_mark_shape(path / name) else None
         if name == STORE_MARK:
             return "file" if has_mark(path) else None
+        if name == FILES_LIST:
+            return "file" if _file_list(path) is not None else None
         return {"nodes": in_parts, "relationships": in_parts, "wal": in_wal,
                 ".cypherlite": in_cypherlite}.get(name)
 
@@ -371,29 +411,178 @@ def is_faildex_store(path: Path) -> bool:
     return has_mark(path) or not store_entries(path)[1]
 
 
-def clear_set_aside(old: Path) -> list[str]:
-    """After a swap: delete from the old store folder only what faildex and Relate wrote
-    there (`store_entries`), and the folder once it is empty. Returns what stayed, a user's
-    files, for the caller to name; the folder then stays where it is."""
+# Relate's runtime files, in the exact form Relate writes them (opened by Relate to see).
+_LOCK_CONTENT = {
+    ".cypherlite.lock": b"CYPHERLITE-LOCK-v1 root\n",
+    "wal/.cypherlite.lock": b"CYPHERLITE-LOCK-v1 wal\n",
+}
+_EMPTY_FILES = frozenset({".cypherlite.writer", "wal/.cypherlite.writer"})
+_WAL_FILE = re.compile(r"^wal/\d{8}\.log$")
+_WAL_MAGIC = b"MDBWAL01"
+_FINDER_MAGIC = b"\x00\x00\x00\x01Bud1"
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _file_list(path: Path) -> dict[str, tuple[int, str]] | None:
+    """The list `mark_store` wrote, read only when it is exactly in faildex's form."""
+    import json
+
+    target = Path(path) / FILES_LIST
+    if not _regular(target):
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or set(data) != {"made_by", "files"}:
+        return None
+    if data["made_by"] != MARK_MAKER or not isinstance(data["files"], list):
+        return None
+    listed = {}
+    for entry in data["files"]:
+        if not isinstance(entry, dict) or set(entry) != {"path", "size", "sha256"}:
+            return None
+        rel, size, digest = entry["path"], entry["size"], entry["sha256"]
+        if not isinstance(rel, str) or rel.startswith("/") or ".." in rel.split("/"):
+            return None
+        if type(size) is not int or size < 0 or not isinstance(digest, str):
+            return None
+        if not _SHA256.match(digest):
+            return None
+        listed[rel] = (size, digest)
+    return listed
+
+
+def _head(file: Path, count: int) -> bytes:
+    with open(file, "rb") as handle:
+        return handle.read(count)
+
+
+def _schema_text(file: Path) -> bool:
+    """`.cypherlite/schema/schema.cypher` as Relate writes it: CREATE statements only."""
+    try:
+        if os.lstat(file).st_size > 1 << 20:
+            return False
+        text = file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return all(line.startswith("CREATE ") and line.endswith(";") for line in lines)
+
+
+def _swap_mark_shape(file: Path) -> dict | None:
+    """A swap mark exactly in the form `_mark` writes it, or None."""
+    import json
+
+    if not _regular(file):
+        return None
+    try:
+        mark = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ok = (
+        isinstance(mark, dict)
+        and set(mark) == {"pid", "store", "token", "time"}
+        and type(mark["pid"]) is int
+        and isinstance(mark["store"], str)
+        and isinstance(mark["token"], str)
+        and isinstance(mark["time"], (int, float))
+    )
+    return mark if ok else None
+
+
+def _swap_mark_is(file: Path, token: str | None) -> bool:
+    """A swap mark in faildex's form, from this very swap (its token)."""
+    mark = _swap_mark_shape(file)
+    return bool(token) and mark is not None and mark["token"] == token
+
+
+def proven_files(old: Path, token: str | None = None) -> tuple[list[str], list[str]]:
+    """(files faildex may delete from a set-aside store, everything else), as paths inside
+    it. A name proves nothing; a file goes only on one of these proofs:
+
+    1. faildex's list of the files it wrote there (`FILES_LIST`): same path, size, SHA-256;
+    2. the old manifest itself, and the parts it lists by their exact path;
+    3. Relate's runtime files in the form Relate writes them: its lock files (their exact
+       CYPHERLITE-LOCK-v1 text), its writer files (empty), its logs (`wal/NNNNNNNN.log`
+       starting MDBWAL01), its schema (CREATE statements only);
+    4. faildex's own mark and list in their exact form, and the swap mark of this swap;
+    5. Finder's `.DS_Store` (its Bud1 header).
+    Anything else (a symlink, a folder of a user's, a file under one of those names that
+    fails its proof) is left where it is."""
+    old = Path(old)
+    listed = _file_list(old) or {}
+    parts = _manifest_parts(old)
+    proven, others = [], []
+    for root, dirs, names in os.walk(old):
+        for name in list(dirs):
+            if not _real_dir(Path(root) / name):
+                dirs.remove(name)
+                others.append((Path(root) / name).relative_to(old).as_posix())
+        for name in names:
+            full = Path(root) / name
+            rel = full.relative_to(old).as_posix()
+            if _regular(full) and _proven(old, full, rel, listed, parts, token):
+                proven.append(rel)
+            else:
+                others.append(rel)
+    return sorted(proven), sorted(others)
+
+
+def _proven(old, full, rel, listed, parts, token) -> bool:
+    try:
+        if rel in listed and _size_and_hash(full) == listed[rel]:
+            return True
+        if parts is not None and (rel == "manifest.json" or rel in parts):
+            return True
+        if rel in _LOCK_CONTENT:
+            return full.read_bytes() == _LOCK_CONTENT[rel]
+        if rel in _EMPTY_FILES:
+            return os.lstat(full).st_size == 0
+        if _WAL_FILE.match(rel):
+            return _head(full, len(_WAL_MAGIC)) == _WAL_MAGIC
+        if rel == ".cypherlite/schema/schema.cypher":
+            return _schema_text(full)
+        if rel == STORE_MARK:
+            return has_mark(old)
+        if rel == FILES_LIST:
+            return _file_list(old) is not None
+        if rel == SWAP_MARK:
+            return _swap_mark_is(full, token)
+        if full.name == FINDER_FILE:
+            return _head(full, len(_FINDER_MAGIC)) == _FINDER_MAGIC
+    except OSError:
+        return False
+    return False
+
+
+def clear_set_aside(old: Path, token: str | None = None) -> list[str]:
+    """After a swap: delete from the old store folder only the files `proven_files` proves
+    faildex's or Relate's, then the folders that are left empty, then the folder. Returns
+    what stayed, for the caller to name; the folder then stays where it is."""
     old = Path(old)
     if not old.exists():
         return []
-    known, unknown = store_entries(old)
-    for rel in known:
-        target = old / rel
+    proven, others = proven_files(old, token)
+    for rel in proven:
         try:
-            if _real_dir(target):
-                _rmdir_owned(target)
-            else:
-                _unlink_owned(target)
+            _unlink_owned(old / rel)
         except OSError:
-            unknown.append(rel)
-    if not unknown:
+            others.append(rel)
+    for root, dirs, _names in sorted(os.walk(old, topdown=False), key=lambda w: -len(w[0])):
+        for name in dirs:
+            folder = Path(root) / name
+            if _real_dir(folder):
+                try:
+                    _rmdir_owned(folder)
+                except OSError:
+                    pass  # not empty: it holds what stays
+    if not others:
         try:
             _rmdir_owned(old)
         except OSError:
-            unknown = sorted(entry.name for entry in os.scandir(old)) if old.exists() else []
-    return sorted(set(unknown))
+            others = sorted(e.name for e in os.scandir(old)) if old.exists() else []
+    return sorted(set(others))
 
 
 def _writable_dir(folder: Path) -> None:
@@ -431,6 +620,14 @@ def say_kept(old: Path, names: list[str]) -> None:
         print(t("note.kept_old", path=old, names=shown), file=sys.stderr, flush=True)
     except (OSError, ValueError, UnicodeEncodeError):
         pass
+
+
+def refuse_foreign_swap_mark(path: Path) -> None:
+    """Raise NotAStore when the store holds a `.faildex-swap.json` faildex did not write:
+    a swap writes its own mark under that name, which would overwrite it."""
+    mark = Path(path) / SWAP_MARK
+    if os.path.lexists(mark) and _swap_mark_shape(mark) is None:
+        raise NotAStore(path)
 
 
 def refuse_non_store(path: Path) -> None:
@@ -633,7 +830,7 @@ def _swap(work: Path, out: Path, old: Path, token: str) -> bool:
     _unmark(out)  # it is the store now
     # The new store is in place: only now, and only our own set-aside store, is deleted.
     if old.exists() and _valid_store(out) and _is_ours(old, out, token):
-        kept = clear_set_aside(old)  # only faildex's and Relate's files go
+        kept = clear_set_aside(old, token)  # only files proven faildex's or Relate's go
         if kept:
             say_kept(old, kept)
     return True

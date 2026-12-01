@@ -351,9 +351,14 @@ that holds nothing but Relate's own files, as the committed `store/` and stores 
 that mark do (the manifest, the part files it lists or named as Relate names parts, Relate's lock files, `wal/` and
 `.cypherlite/schema/`, and Finder's `.DS_Store`). Anything else, a Relate `manifest.json`
 beside files of yours included, stops it before anything is read, built or deleted;
-`ingest` refuses the same folders. After the new store is in place, only those files are
-deleted from the old one: a file of yours there stays, in the old folder, whose path it
-prints (`kept ...`).
+`ingest` refuses the same folders. After the new store is in place, a file is deleted
+from the old one only on proof, never on its name: it is in the list faildex keeps of the
+files it wrote (`.faildex-files.json`: path, size and SHA-256 all the same), it is the old
+manifest or a part it lists, or it is one of Relate's runtime files in the form Relate
+writes them (its lock and writer files, `wal/` logs, the schema) or Finder's `.DS_Store`.
+Anything else, a file of yours under one of those names included, stays in the old folder,
+whose path it prints (`kept ...`). A `.faildex-swap.json` faildex did not write stops
+`ingest`, since a swap writes its own under that name.
 
 Run the browser demo locally (needs Node for one `npm pack`):
 

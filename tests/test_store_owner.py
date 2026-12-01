@@ -16,7 +16,7 @@ import pytest
 
 from faildex import build
 from faildex.cli import main
-from faildex.store import STORE_MARK, is_faildex_store, mark_store, open_store
+from faildex.store import FILES_LIST, STORE_MARK, is_faildex_store, mark_store, open_store
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CLAUDE = ["--claude", str(FIXTURES / "claude_code")]
@@ -123,27 +123,92 @@ def test_a_store_ingest_wrote_is_ingested_again(tmp_path, capsys):
     assert "kept" not in capsys.readouterr().err
 
 
-def test_a_part_relate_left_behind_counts_as_relate_s_but_not_a_lookalike(tmp_path, capsys):
-    """Relate names its parts <lo>-<hi>-<32 hex>.parquet; one a rewrite could not delete
-    (Windows keeps a file that is still mapped) is Relate's. Any other name is not."""
+def test_a_part_relate_left_behind_lets_the_store_be_replaced_but_is_never_deleted(tmp_path, capsys):
+    """A20-1: a file named as Relate names its parts (<lo>-<hi>-<32 hex>.parquet) that the
+    manifest does not list lets the store be replaced (a rewrite on Windows can leave one),
+    but its name proves nothing: after the swap it stays, as it was, in the kept folder."""
     out = _ingested(tmp_path / "store", capsys)
     (out / STORE_MARK).unlink()
+    (out / FILES_LIST).unlink(missing_ok=True)
     stale = out / "nodes" / ("0-262144-" + "ab" * 16 + ".parquet")
-    stale.write_bytes(b"PAR1")
+    stale.write_bytes(b"my parquet, named like Relate's")
     assert is_faildex_store(out)
-    stale.rename(out / "nodes" / ("0-262144-" + "AB" * 16 + ".parquet"))  # not Relate's case
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+    said = capsys.readouterr()
+    kept = _kept(tmp_path)
+    assert (kept / "nodes" / stale.name).read_bytes() == b"my parquet, named like Relate's"
+    assert "kept" in said.err and stale.name in said.err
+    assert not (out / "nodes" / stale.name).exists()  # nor copied into the new store
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    lookalike = out / "nodes" / ("0-262144-" + "AB" * 16 + ".parquet")  # not Relate's case
+    lookalike.write_bytes(b"x")
+    (out / STORE_MARK).unlink()
+    (out / FILES_LIST).unlink(missing_ok=True)
     assert not is_faildex_store(out)
 
 
-def test_a_store_from_before_the_mark_with_lock_wal_and_ds_store_is_ingested(tmp_path, capsys):
+def _kept(parent: Path) -> Path:
+    (kept,) = [p for p in parent.iterdir() if p.name.startswith(".store.old-")]
+    return kept
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("wal/12345678.log", b"my log, named like Relate's WAL"),
+        (".cypherlite.lock", b"my lock notes"),
+        ("wal/.cypherlite.writer", b"not empty: mine"),
+        (".cypherlite/schema/schema.cypher", b"my notes\n"),
+        (".DS_Store", b"not Finder's"),
+    ],
+)
+def test_a_user_file_with_a_relate_or_faildex_name_stays_after_the_swap(tmp_path, capsys, name, content):
+    """A20-1: deleting needs proof, not a name: faildex's list of the files it wrote (name,
+    size, SHA-256), the old manifest's own parts, or a format Relate's runtime files have
+    (CYPHERLITE-LOCK-v1 lock files, an empty writer file, MDBWAL01 logs, a CREATE schema,
+    Finder's Bud1). A user's file under such a name stays, content and all."""
     out = _ingested(tmp_path / "store", capsys)
-    (out / STORE_MARK).unlink()
-    (out / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
-    (out / "wal" / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
-    assert (out / "wal").is_dir() and any(p.suffix == ".log" for p in (out / "wal").iterdir())
-    assert is_faildex_store(out)
+    target = out / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
     assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
-    assert not [p for p in tmp_path.iterdir() if ".old-" in p.name]
+    said = capsys.readouterr()
+    kept = _kept(tmp_path)
+    assert (kept / name).read_bytes() == content
+    assert "kept" in said.err
+
+
+def test_a_user_s_swap_mark_name_stops_the_swap_and_is_not_touched(tmp_path, capsys):
+    """A swap writes its own .faildex-swap.json into the store it sets aside; a user's file
+    of that name would be overwritten, so the store is refused and the file stays."""
+    out = _ingested(tmp_path / "store", capsys)
+    (out / ".faildex-swap.json").write_bytes(b'{"note": "mine"}')
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 1
+    assert (out / ".faildex-swap.json").read_bytes() == b'{"note": "mine"}'
+    assert not [p for p in tmp_path.iterdir() if ".old-" in p.name or ".writing-" in p.name]
+
+
+def test_build_keeps_a_user_s_parquet_named_like_a_part(data_dir, tmp_path, capsys):
+    out = tmp_path / "store"
+    build.build_store(data_dir, out)
+    mine = out / "relationships" / ("1-2-" + "cd" * 16 + ".parquet")
+    mine.write_bytes(b"mine")
+    code, said = _build(data_dir, out, capsys)
+    assert code == 0 and "kept" in said.err
+    assert (_kept(tmp_path) / "relationships" / mine.name).read_bytes() == b"mine"
+
+
+def test_faildex_lists_the_files_it_wrote_with_size_and_hash(tmp_path, capsys):
+    import hashlib
+
+    out = _ingested(tmp_path / "store", capsys)
+    listed = json.loads((out / FILES_LIST).read_text(encoding="utf-8"))
+    assert listed["made_by"] == "faildex"
+    files = {f["path"]: f for f in listed["files"]}
+    assert "manifest.json" in files and any(p.startswith("nodes/") for p in files)
+    for path, entry in files.items():
+        data = (out / path).read_bytes()
+        assert entry["size"] == len(data) and entry["sha256"] == hashlib.sha256(data).hexdigest()
 
 
 def test_a_store_that_is_open_for_reading_is_ingested(tmp_path, capsys):
