@@ -215,6 +215,10 @@ def _snapshot(root: Path) -> dict[str, tuple[str, str]]:
                 or child.name.startswith("settings.json.faildex-backup-")
             ):
                 continue
+            # --remove leaves settings files in place by design, and a CLAUDE.md link made
+            # stays empty (test_link_remove.py covers both).
+            if rel == ".claude/CLAUDE.md" and child.is_file() and child.read_text() == "":
+                continue
             if child.is_symlink():
                 found[rel] = ("symlink", str(child.readlink()))
             elif child.is_dir():
@@ -225,6 +229,12 @@ def _snapshot(root: Path) -> dict[str, tuple[str, str]]:
 
     if root.exists():
         walk(root)
+    # An agent folder that holds only settings files (left out above) is left out too.
+    for folder in (".claude", ".codex", ".cursor"):
+        if found.get(folder) == ("dir", "") and not any(
+            rel.startswith(f"{folder}/") for rel in found
+        ):
+            del found[folder]
     return found
 
 
@@ -764,18 +774,6 @@ def _files_in(home, folder):
     return sorted(p.name for p in (home / folder).iterdir() if p.is_file())
 
 
-def test_remove_deletes_the_hooks_files_link_made_and_their_backups(tmp_path):
-    home = _agent_home(tmp_path)
-    link(tmp_path / "rules.md", home)
-    link(tmp_path / "other-rules.md", home)  # rewrites both files: a backup of each
-    assert any("faildex-backup" in name for name in _files_in(home, ".codex"))
-
-    unlink(tmp_path / "other-rules.md", home)
-
-    assert _files_in(home, ".codex") == _files_in(home, ".cursor") == []
-    assert not (home / ".claude" / "settings.json").exists()
-
-
 def test_remove_keeps_a_hooks_file_that_was_there_before_link(tmp_path):
     home = _agent_home(tmp_path)
     for folder in (".codex", ".cursor"):
@@ -797,7 +795,7 @@ def test_remove_keeps_a_link_made_hooks_file_that_holds_another_hook(tmp_path):
     assert json.loads(path.read_text())["hooks"] == {
         "Stop": [{"hooks": [{"type": "command", "command": "/opt/mine.sh"}]}]
     }
-    assert not (home / ".cursor" / "hooks.json").exists()
+    assert json.loads((home / ".cursor" / "hooks.json").read_text())["hooks"] == {}  # stays
 
 
 @pytest.mark.parametrize("folder", [".codex", ".cursor"])
@@ -820,50 +818,6 @@ def test_a_hooks_file_with_text_utf8_cannot_hold_is_left_alone(tmp_path, folder)
     agent = "Codex" if folder == ".codex" else "Cursor"
     assert steps[agent].status == "skipped"
     assert path.read_bytes() == before
-
-
-def test_remove_keeps_a_link_made_codex_file_with_a_version_key(tmp_path):
-    """`version` is Cursor's key; in Codex's hooks.json someone else put it there."""
-    home = _agent_home(tmp_path)
-    link(tmp_path / "rules.md", home)
-    path = home / ".codex" / "hooks.json"
-    path.write_text(json.dumps({**json.loads(path.read_text()), "version": 1}))
-    unlink(tmp_path / "rules.md", home)
-    assert json.loads(path.read_text()) == {"hooks": {}, "version": 1}
-    assert not (home / ".cursor" / "hooks.json").exists()
-
-
-def test_a_file_the_user_makes_where_link_deleted_one_is_not_links(tmp_path):
-    """link made Codex's hooks.json, --no-hooks codex deleted it, and the user then made
-    a file of their own there: --hooks and --remove leave the user's file in place."""
-    home = _agent_home(tmp_path)
-    rules = tmp_path / "rules.md"
-    link(rules, home)
-    path = home / ".codex" / "hooks.json"
-    link(rules, home, hooks_off={"codex"})
-    assert not path.exists()
-    assert ".codex/hooks.json" not in json.loads((home / ".faildex-link.json").read_text())["files"]
-    path.write_text('{"hooks": {}}\n')  # the user's own, empty
-
-    link(rules, home, hooks_off=set())
-    unlink(rules, home)
-
-    assert json.loads(path.read_text()) == {"hooks": {}}
-
-
-def test_remove_deletes_only_the_backups_link_recorded(tmp_path):
-    """A file named like a backup that link did not make stays."""
-    home = _agent_home(tmp_path)
-    link(tmp_path / "rules.md", home)
-    mine = home / ".codex" / "hooks.json.faildex-backup-1"
-    mine.write_text("my own copy\n")
-    link(tmp_path / "other-rules.md", home)  # link's own backup of the file
-    assert len(list((home / ".codex").glob("hooks.json.faildex-backup-*"))) == 2
-
-    unlink(tmp_path / "other-rules.md", home)
-
-    assert _files_in(home, ".codex") == ["hooks.json.faildex-backup-1"]
-    assert mine.read_text() == "my own copy\n"
 
 
 @pytest.mark.parametrize("original", [b"# My rules\nno end", b"# My rules\r\nno end"])
@@ -896,4 +850,4 @@ def test_pruning_keeps_three_recorded_backups_and_every_look_alike(tmp_path):
     made = names - set(mine)
     assert len(made) == 3
     record = json.loads((home / ".faildex-link.json").read_text())
-    assert set(record["backups"][".claude/settings.json"]) == made
+    assert {entry["name"] for entry in record["backups"][".claude/settings.json"]} == made

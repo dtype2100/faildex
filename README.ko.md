@@ -83,7 +83,7 @@ faildex link
 
 바뀌는 것: 이 컴퓨터에 있는 에이전트마다 설치합니다. Claude Code에는 `~/.claude/CLAUDE.md`에 규칙 파일을 가져오는 `@` 한 줄, `~/.claude/skills/faildex/`의 스킬, `~/.claude/settings.json`의 6단계 훅, Antigravity에는 규칙, 스킬, faildex MCP 서버를 담은 `faildex-rules` 플러그인, Codex와 Cursor에는 스킬과 `hooks.json`에 세션 시작 때 규칙을 불러오는 훅을 넣습니다(이전 버전의 `faildex link`가 쓴 셸 명령 전 faildex 훅은 지웁니다). `~/faildex-rules.md`가 없으면 만들기 때문에 승인 전에 실행해도 되고, 추가한 것을 `~/.faildex-link.json`에 적어 둡니다. 훅과 MCP 서버는 `faildex link`를 실행한 faildex의 전체 경로로 faildex를 부르므로(Windows에서는 이름으로), macOS 데스크톱 앱처럼 셸의 PATH 없이 시작한 앱도 faildex를 찾습니다. faildex를 옮겼으면 `faildex link`를 다시 실행하세요. faildex 훅 없이 규칙과 스킬만 연결하려면 `faildex link --no-hooks`를 실행합니다(에이전트를 지정할 수도 있습니다: `--no-hooks cursor`). 다음 실행도 `faildex link --hooks` 전까지 훅을 넣지 않습니다. Codex와 Cursor는 훅이 없으면 세션 시작 때 규칙도 받지 않습니다. Codex에서는 새 세션을 열기 전에 `/hooks`에서 새 훅을 검토하고 신뢰합니다.
 
-업데이트하거나 옮긴 뒤에는 `faildex link`를 다시 실행하세요. 이전 `faildex link`가 쓴 훅(모두 `--agent`가 있음)은 새 faildex를 부르도록 바뀌고, `--store`, `--log`, `--refresh-every`는 그대로 남으며, 똑같은 중복만 지웁니다. 직접 쓴 faildex 훅이나 다른 옵션이 붙은 훅은 제자리에 그대로 두고(`--no-hooks`, `--remove`에서도) `관리 밖`으로 보여 주며, 그 훅이 부르는 faildex가 없으면 경고합니다. `faildex link --adopt`는 손으로 쓴 훅을 이 세 옵션을 유지한 채 관리 모양으로 바꾸되, 옵션이 다른 훅이 사라지게 되면 바꾸지 않습니다(먼저 `--dry-run`으로 확인). Codex·Cursor에서 `faildex link`가 손으로 쓴 훅 옆에 넣은 기본 훅은 이때 그 훅에 자리를 내주지만, 자기 옵션이 있는 link 훅은 바꾸지 않습니다. `faildex link --check`는 에이전트마다 faildex가 어디에 무엇을 두었는지(훅, 가져오기 줄, 스킬, Antigravity 플러그인, 백업) 보여 주고 아무것도 바꾸지 않습니다. `faildex link --refresh-every 10`은 Claude Code 훅에 `--refresh-every 10`을 붙입니다. link가 훅 파일을 바꿀 때마다 옆에 백업(`<파일>.faildex-backup-<숫자>`)을 남기고 `~/.faildex-link.json`에 기록하며, 기록한 것 중 가장 최근 3개만 둡니다. 이름만 백업처럼 생긴 파일은 지우지 않고, 기록이 없던 예전 버전의 백업도 남깁니다(원하면 직접 지우세요).
+업데이트하거나 옮긴 뒤에는 `faildex link`를 다시 실행하세요. 이전 `faildex link`가 쓴 훅(모두 `--agent`가 있음)은 새 faildex를 부르도록 바뀌고, `--store`, `--log`, `--refresh-every`는 그대로 남으며, 똑같은 중복만 지웁니다. 직접 쓴 faildex 훅이나 다른 옵션이 붙은 훅은 제자리에 그대로 두고(`--no-hooks`, `--remove`에서도) `관리 밖`으로 보여 주며, 그 훅이 부르는 faildex가 없으면 경고합니다. `faildex link --adopt`는 손으로 쓴 훅을 이 세 옵션을 유지한 채 관리 모양으로 바꾸되, 옵션이 다른 훅이 사라지게 되면 바꾸지 않습니다(먼저 `--dry-run`으로 확인). Codex·Cursor에서 `faildex link`가 손으로 쓴 훅 옆에 넣은 기본 훅은 이때 그 훅에 자리를 내주지만, 자기 옵션이 있는 link 훅은 바꾸지 않습니다. `faildex link --check`는 에이전트마다 faildex가 어디에 무엇을 두었는지(훅, 가져오기 줄, 스킬, Antigravity 플러그인, 백업) 보여 주고 아무것도 바꾸지 않습니다. `faildex link --refresh-every 10`은 Claude Code 훅에 `--refresh-every 10`을 붙입니다. link가 훅 파일을 바꿀 때마다 옆에 백업(`<파일>.faildex-backup-<숫자>`)을 남기고 `~/.faildex-link.json`에 정체(inode, 크기, 시각)와 함께 기록하며, 기록한 것 중 가장 최근 3개만 두되 오래된 것은 정체가 그대로일 때만 지웁니다. 이름만 백업처럼 생긴 파일은 지우지 않고, 기록이 없던 예전 버전의 백업도 남깁니다(원하면 직접 지우세요).
 
 **6. Claude Code 실패 직후 알림**
 
@@ -152,7 +152,7 @@ faildex report --split 2026-11-17
 faildex link --remove
 ```
 
-- 이 명령은 `faildex link`가 설치하는 가져오기 줄, 스킬, 플러그인, 훅을 지웁니다. `~/faildex-rules.md`는 남습니다. link가 직접 만든 훅 파일은 빈 구조만 남으면 지우고, link가 기록해 둔 그 파일의 백업도 지웁니다. 다른 사람이 그 경로에 둔 파일이나 이름만 백업처럼 생긴 파일은 남습니다.
+- 이 명령은 faildex 항목(가져오기 줄, 훅)과 faildex 자신의 복사본(스킬, Antigravity 플러그인)만 지웁니다. 설정 파일(`CLAUDE.md`, `settings.json`, `hooks.json`)과 모든 백업은 link가 만든 것이라도 남기고, 무엇이 남았는지 알려 주므로 필요 없으면 직접 지우세요. `~/faildex-rules.md`도 남습니다.
 - `~/.claude/settings.json`의 `PostToolUseFailure`와 `PreToolUse`에서 `faildex link`가 쓴 faildex 훅도 빼고, 다른 훅과 설정은 그대로 둡니다. 직접 쓴 `faildex hook`은 남고(`관리 밖`으로 보여 줌), 프로젝트의 `.claude/settings.json`에 넣은 것도 남습니다.
 - `~/.faildex`를 지우면 개인 스토어와 저장된 언어가 사라지고, `--store` 없이 실행한 명령은 `FAILDEX_STORE`나 `./store`가 없으면 공개 데모 스토어를 씁니다.
 

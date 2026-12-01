@@ -47,7 +47,9 @@ def _step(steps):
     (step,) = [
         s
         for s in steps
-        if s.agent == "Claude Code" and s.what == "hooks" and s.status != "not managed"
+        if s.agent == "Claude Code"
+        and s.what == "hooks"
+        and s.status not in ("not managed", "left", "kept")
     ]
     return step
 
@@ -226,11 +228,12 @@ def test_remove_takes_ours_out_of_both_events_and_drops_empty_ones(home, tmp_pat
     assert _unlink(home, tmp_path).status == "absent"
 
 
-def test_a_settings_file_link_created_goes_with_remove(home, tmp_path):
+def test_a_settings_file_link_created_stays_after_remove_without_faildex(home, tmp_path):
+    """--remove never deletes a settings file, even one link made for its hook alone."""
     _link(home, tmp_path)
     assert _settings(home).exists()
     assert _unlink(home, tmp_path).status == "removed"
-    assert not _settings(home).exists() and _backups(home) == []
+    assert json.loads(_settings(home).read_text()) == {}
 
 
 def test_a_settings_file_link_created_stays_when_someone_added_to_it(home, tmp_path):
@@ -364,7 +367,7 @@ def test_the_cli_shows_the_step_and_what_to_do_next(home, capsys):
     out = capsys.readouterr().out
     line = next(x for x in out.splitlines() if "settings.json" in x)
     assert "제거함" in line
-    assert not _settings(home).exists()
+    assert json.loads(_settings(home).read_text()) == {}  # the file stays, without faildex
 
 
 def test_text_that_cannot_be_written_as_utf8_is_left_alone(home, tmp_path):

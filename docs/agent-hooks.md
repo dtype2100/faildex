@@ -6,24 +6,25 @@ Codex and Cursor it adds one user hook that loads the approved rules when a sess
 starts. It installs no hook that runs before a shell command, for any agent, and
 takes out the faildex ones an earlier version's `faildex link` wrote (Codex `PreToolUse`, Cursor
 `beforeShellExecution`). It keeps other integrations and makes a timestamped
-`<file>.faildex-backup-<number>` copy before changing an existing file, records it in
-`~/.faildex-link.json` and keeps the newest three it recorded of each file (files merely
-named like a backup, symlinks, and backups an earlier faildex made without a record are
-left alone). Invalid JSON, symlinked and read-only hook configurations are skipped
+`<file>.faildex-backup-<number>` copy before changing an existing file and records it in
+`~/.faildex-link.json` with its identity (name, device, inode, size and modification
+time). It keeps the newest three it recorded of each file, and deletes an older one
+only while every part of that identity still holds: a backup someone replaced, a file
+merely named like a backup, a symlink, a record without an identity, a file system that
+gives no inode number, and backups an earlier faildex made without a record are all
+left alone. A backup that cannot be deleted stays recorded and is reported. Invalid JSON, symlinked and read-only hook configurations are skipped
 with a message, by `--remove` too. A `CLAUDE.md`, a skill or the Antigravity plugin that cannot be read or written (a
 read-only or unreadable file or folder, text that is not UTF-8) is skipped with a message
 too, and the other agents are still linked; when `~/.faildex-link.json` cannot be
 written, link says so, since `--remove` then does not know what that run made. Repeating the command does not add duplicate entries. `faildex link
---remove` removes the faildex entries link wrote while preserving other hooks; a hooks
-file that link itself created and that holds nothing else afterwards is deleted, then
-the backups of it that link recorded. `~/.faildex-link.json` records such a file with
-its identity (device and inode) each time link writes it, and the names of the backups
-link made of it; a file someone else puts at that path later, or any file merely named
-like a backup, is never deleted. A file link deletes is dropped from the record; one it
-leaves alone (read-only, say) stays recorded, so a later `--remove` can still clean it
-up. On Windows the identity is what `os.stat` reports, and write permission is the
-read-only attribute: a file blocked only by an access control list is reported when
-the write fails.
+--remove` takes out faildex's entries (the hooks link wrote, the `CLAUDE.md` import line,
+with the line end link added before it) and faildex's own copies (the skills and the
+Antigravity plugin, while they are still faildex's). It deletes no settings file and no
+backup: `settings.json`, `hooks.json` and `CLAUDE.md` stay, even when link made them and
+nothing else is left in them, and so does every `*.faildex-backup-*`. It lists what is
+left (`left`, `backups kept`) so you can delete what you do not need. On Windows the
+identity is what `os.lstat` reports, and write permission is the read-only attribute: a
+file blocked only by an access control list is reported when the write fails.
 
 Which faildex hooks are link's: every hook an earlier `faildex link` wrote has `--agent`
 right after `hook`. Such a hook with no options other than `--store`, `--log` and

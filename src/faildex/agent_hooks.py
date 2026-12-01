@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -350,51 +351,73 @@ def _read_only(path: Path) -> bool:
     return path.exists() and not os.access(path, os.W_OK)
 
 
+# What identifies a backup link made: its name and what `lstat` said right after it was
+# made. Pruning deletes a recorded backup only while every one of these still holds.
+IDENTITY = ("dev", "ino", "size", "mtime_ns")
+
+
+def _identity(path: Path) -> dict | None:
+    """The identity of a regular file (not a symlink), or None. A file system that gives
+    no inode number (`st_ino` 0, as some do on Windows) gives no identity."""
+    try:
+        found = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(found.st_mode) or not found.st_ino:
+        return None
+    return {
+        "dev": found.st_dev,
+        "ino": found.st_ino,
+        "size": found.st_size,
+        "mtime_ns": found.st_mtime_ns,
+    }
+
+
 def _backup(path: Path, made: list | None) -> None:
-    """A timestamped copy of a hooks file before link changes it; its name goes into `made`."""
+    """A timestamped copy of a hooks file before link changes it; its name and identity
+    go into `made`, so that pruning can tell it from any other file later."""
     backup = path.with_name(f"{path.name}.faildex-backup-{time.time_ns()}")
     shutil.copy2(path, backup)
     if made is not None:
-        made.append(backup.name)
+        found = _identity(backup)
+        if found is not None:
+            made.append({"name": backup.name, **found})
 
 
-def _delete_with_backups(path: Path, names: Iterable[str]) -> None:
-    """Delete a hooks file faildex link made, then, once that worked, the backups of it
-    that link recorded (`names`): regular files only. A file merely named like a
-    backup, which link did not record, stays."""
-    path.unlink()
-    for name in names:
-        backup = path.parent / name
-        try:
-            if backup.is_file() and not backup.is_symlink():
-                backup.unlink()
-        except OSError:
-            pass  # one backup that cannot go does not undo the removal
+def prune_backups(
+    path: Path, recorded: Iterable, keep: int = BACKUPS_KEPT
+) -> tuple[list[dict], list[str]]:
+    """Of the backups of `path` that link made and recorded, delete all but the newest
+    `keep`: (the records still to keep, the names that could not be deleted).
 
-
-def prune_backups(path: Path, names: Iterable[str], keep: int = BACKUPS_KEPT) -> list[str]:
-    """Of the backups of `path` that link made and recorded (`names`), remove all but the
-    newest `keep`; return the names still there. Only recorded names are looked at: a
-    file merely named like a backup, or a backup an older faildex made without a record,
-    is never removed. Regular files only, never a symlink."""
+    A record counts only with a backup name of `path` (`<name>.faildex-backup-<n>`, the
+    same folder) and a full identity (`IDENTITY`, inode not 0), and only while the file
+    there still has that identity: one the user replaced, or a record without an
+    identity, is dropped and its file never touched. A backup that cannot be deleted
+    stays recorded, and its name is returned."""
     pattern = re.compile(re.escape(path.name) + r"\.faildex-backup-([0-9]+)")
     found = []
-    for name in dict.fromkeys(names):
-        match = pattern.fullmatch(name)
-        backup = path.parent / name
-        if match and backup.is_file() and not backup.is_symlink():
-            found.append((int(match.group(1)), name))
-    found.sort()
-    kept = []
-    for n, (_, name) in enumerate(found):
+    for entry in recorded:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        match = pattern.fullmatch(entry["name"])
+        identity = {key: entry.get(key) for key in IDENTITY}
+        if not match or any(type(v) is not int for v in identity.values()) or not identity["ino"]:
+            continue
+        if _identity(path.parent / entry["name"]) != identity:
+            continue  # gone, or someone else's file now: not link's backup any more
+        found.append((int(match.group(1)), {"name": entry["name"], **identity}))
+    found.sort(key=lambda pair: pair[0])
+    kept, failed = [], []
+    for n, (_, entry) in enumerate(found):
         if n < len(found) - keep:
             try:
-                (path.parent / name).unlink()
+                (path.parent / entry["name"]).unlink()
                 continue
             except OSError:
-                pass
-        kept.append(name)
-    return kept
+                failed.append(entry["name"])
+        kept.append(entry)
+    return kept, failed
 
 
 def inventory(
@@ -463,8 +486,6 @@ def configure(
     program: str = "faildex",
     adopt: bool = False,
     found: list | None = None,
-    created: bool = False,
-    kept_backups: Iterable[str] = (),
     made: list | None = None,
 ) -> tuple[str, str]:
     """Install faildex's session-start hook (the rules file) for Codex or Cursor, or take
@@ -480,9 +501,8 @@ def configure(
     one from an earlier `faildex link` (Codex `PreToolUse`, Cursor `beforeShellExecution`)
     is taken out, other tools' hooks kept.
 
-    With `created` (faildex link made the file), a removal that leaves nothing but the
-    empty structure deletes the file and then its backups that link recorded
-    (`kept_backups`), no other file. The name of each backup made here goes into `made`."""
+    The file itself is never deleted, even when only its empty structure is left. Each
+    backup made here goes into `made` with its identity (`_backup`)."""
     if path.is_symlink():
         return "skipped", "hooks.json is a symlink; left alone"
     if remove and not path.exists():
@@ -536,11 +556,6 @@ def configure(
             return "skipped", "hooks.json is read-only; left alone"
         if dry_run:
             return ("would remove" if remove else WOULD[status]), ""
-        # Nothing but the empty structure: `version` is Cursor's key, not Codex's.
-        empty = [{"hooks": {}}] + ([{"hooks": {}, "version": 1}] if agent == "cursor" else [])
-        if remove and created and data in empty:
-            _delete_with_backups(path, kept_backups)  # it held only faildex's hook
-            return "removed", ""
         # The user's text as written, not as \u escapes; encoded first, so that text
         # UTF-8 cannot hold (a lone surrogate) stops here, before any backup or write.
         try:
@@ -700,12 +715,10 @@ def configure_claude(
     path: Path,
     remove: bool,
     dry_run: bool,
-    created: bool = False,
     program: str = "faildex",
     adopt: bool = False,
     refresh_every: int | None = None,
     found: list | None = None,
-    kept_backups: Iterable[str] = (),
     made: list | None = None,
 ) -> tuple[str, str]:
     """Put faildex's hook under PostToolUseFailure in Claude Code's settings.json, or take
@@ -722,8 +735,8 @@ def configure_claude(
     leaves as it is goes into `found`; one after a failure means no hook is added beside it. Other keys, hooks and their order are
     kept; the file is written only when it changes, after a backup, through a temporary
     file. A symlink, invalid JSON or an unexpected shape is left alone, with the reason.
-    With `created` (faildex link made the file), a removal that leaves nothing else in
-    it deletes the file.
+    The file is never deleted, even when a removal leaves nothing else in it; each backup
+    made here goes into `made` with its identity (`_backup`).
     """
     if path.is_symlink():
         return "skipped", "settings.json is a symlink; left alone"
@@ -789,9 +802,6 @@ def configure_claude(
             return "skipped", "settings.json is read-only; left alone"
         if dry_run:
             return ("would remove" if remove else WOULD[status]), ""
-        if remove and created and data in ({}, {"hooks": {}}):
-            _delete_with_backups(path, kept_backups)  # it held only faildex's hook
-            return "removed", ""
         # Encoded first: text that cannot be UTF-8 stops here, before any backup or write.
         body = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         if path.exists():

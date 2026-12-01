@@ -137,22 +137,6 @@ def test_dry_run_tells_a_read_only_claude_md_as_the_real_run_does(home, tmp_path
     assert "CLAUDE.md is read-only; left alone" in _line(out, "Claude Code", "rules")
 
 
-def test_a_hooks_file_left_alone_while_read_only_is_cleaned_up_later(home, tmp_path, capsys):
-    """--remove skips a read-only hooks file link made and keeps its record, so once the
-    user makes it writable again, another --remove deletes it and link's backups."""
-    _link(tmp_path, capsys)
-    _link(tmp_path, capsys, "--rules", str(tmp_path / "other-rules.md"))  # a backup of each
-    path = home / ".codex" / "hooks.json"
-    path.chmod(0o444)
-    out = _link(tmp_path, capsys, "--remove", "--rules", str(tmp_path / "other-rules.md"))
-    assert "read-only" in _line(out, "Codex", "hooks") and path.exists()
-
-    path.chmod(0o644)
-    _link(tmp_path, capsys, "--remove", "--rules", str(tmp_path / "other-rules.md"))
-
-    assert sorted(p.name for p in (home / ".codex").iterdir() if p.is_file()) == []
-
-
 @pytest.mark.parametrize("how", ["unreadable", "not UTF-8"])
 def test_a_claude_md_that_cannot_be_read_is_left_alone(home, tmp_path, capsys, how):
     claude = home / ".claude" / "CLAUDE.md"

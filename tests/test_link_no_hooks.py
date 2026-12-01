@@ -94,7 +94,8 @@ def test_no_hooks_after_a_link_takes_ours_out_and_keeps_the_others(tmp_path):
     assert {status for status, _ in _hook_steps(steps).values()} == {"removed"}
     assert json.loads((home / ".codex/hooks.json").read_text()) == CODEX_OTHER
     assert json.loads((home / ".cursor/hooks.json").read_text()) == CURSOR_OTHER
-    assert not (home / ".claude/settings.json").exists()  # link made it for its hook alone
+    # link made it for its hook alone; it stays, without that hook
+    assert json.loads((home / ".claude/settings.json").read_text()) == {}
 
 
 def test_remove_forgets_hooks_off(tmp_path):
