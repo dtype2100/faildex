@@ -236,3 +236,85 @@ export function notices(db, run, command, minSessions = 2) {
   }
   return out.sort((a, b) => b.sessions - a.sessions || b.calls - a.calls || (a.known_failure < b.known_failure ? -1 : 1));
 }
+
+// ---- reading a command line the way the CLI does (normalize.command_templates), for the
+// notice demo: every simple command of a line, so `cd x && git status` and `sudo git status`
+// are looked up as `git status`. A lighter reading than the CLI's; tests keep them equal on
+// the lines the page offers and the common shapes.
+const WRAPPERS = new Set(["command", "env", "nice", "nohup", "setsid", "stdbuf", "sudo", "time", "timeout"]);
+const WITH_VALUE = { sudo: new Set(["-u", "-g", "-h", "-p", "-C"]), nice: new Set(["-n"]), timeout: new Set(["-s", "-k"]) };
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+function splitTopLevel(line) {
+  // Pipelines of a line, each a list of commands, split at unquoted && || ; & | and newlines.
+  const pipelines = [[]];
+  let word = "", quote = null;
+  const cut = (newPipeline) => {
+    pipelines[pipelines.length - 1].push(word);
+    word = "";
+    if (newPipeline) pipelines.push([]);
+  };
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i], next = line[i + 1];
+    if (quote) { if (ch === quote) quote = null; word += ch; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; word += ch; continue; }
+    if (ch === "\\") { word += ch + (next ?? ""); i++; continue; }
+    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) { cut(true); i++; continue; }
+    if (ch === ";" || ch === "\n") { cut(true); continue; }
+    if (ch === "|" && next !== "&") { cut(false); continue; }
+    if (ch === "&" && next !== ">" && line[i - 1] !== ">" && line[i - 1] !== "<") { cut(true); continue; }
+    word += ch;
+  }
+  cut(false);
+  return pipelines.map((p) => p.map((c) => c.trim().replace(/^[({]\s*/, "").replace(/\s*[)}]$/, "").trim()).filter(Boolean)).filter((p) => p.length);
+}
+
+function program(command) {
+  // The command with leading assignments and wrapper words (and their options) taken off.
+  const words = command.split(/\s+/).filter(Boolean);
+  let i = 0;
+  while (i < words.length) {
+    if (ASSIGNMENT.test(words[i])) { i++; continue; }
+    const wrapper = words[i];
+    if (!WRAPPERS.has(wrapper)) break;
+    i++;
+    while (i < words.length) {
+      const w = words[i];
+      if (WITH_VALUE[wrapper]?.has(w)) { i += 2; continue; }
+      if (w.startsWith("-") || ASSIGNMENT.test(w)) { i++; continue; }
+      if (wrapper === "timeout" && /^\d+(\.\d+)?[smhd]?$/.test(w)) { i++; continue; }
+      break;
+    }
+  }
+  return words.slice(i).join(" ");
+}
+
+export function lineTemplates(line, known) {
+  const pipelines = splitTopLevel(String(line || ""));
+  const firsts = [], rest = [];
+  for (const p of pipelines) p.forEach((c, i) => (i === 0 ? firsts : rest).push(program(c)));
+  const templateOf = (s) => {
+    let best = null;
+    for (const t of known) if ((s === t || s.startsWith(`${t} `)) && (!best || t.length > best.length)) best = t;
+    return best || s.split(" ")[0] || "";
+  };
+  let found = [...firsts, ...rest].filter(Boolean).map(templateOf).filter(Boolean);
+  if (found.some((t) => t !== "cd")) found = found.filter((t) => t !== "cd");
+  return found.filter((t, i) => found.indexOf(t) === i);
+}
+
+// ---- query console values: a node, path or map as JSON, a list item by item.
+export function cellText(value) {
+  if (value === null || value === undefined) return "";
+  if (Array.isArray(value)) return value.map(cellText).join(", ");
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+// ---- a failure's command label: the most frequent command, and how many others the CLI
+// counts (export-web's failure_commands, from insight.failures), so both say the same.
+export function commandLabel(list, cliCount, plusMore) {
+  if (!list.length) return "";
+  const others = (cliCount ?? list.length) - 1;
+  return others > 0 ? `${list[0].label} (${plusMore(others)})` : list[0].label;
+}

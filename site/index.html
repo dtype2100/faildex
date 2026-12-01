@@ -397,7 +397,7 @@
 
 <script type="module">
 import init, { RelateDb } from "./vendor/relate.js";
-import { load, run, evaluate, notices, shellSig, Q } from "./graph.js";
+import { load, run, evaluate, notices, shellSig, Q, lineTemplates, cellText, commandLabel } from "./graph.js";
 import { LANGS, applyStatic, lang, switchTo, t } from "./i18n.js";
 
 applyStatic();
@@ -441,7 +441,7 @@ document.querySelectorAll("[data-show]").forEach((b) => {
 function table(rows) {
   if (!rows.length) return `<p class="empty">${t("query.noRows")}</p>`;
   const cols = Object.keys(rows[0]);
-  const cell = (v) => (Array.isArray(v) ? v.join(", ") : v);
+  const cell = cellText;
   return `<div class="table"><table><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) =>
     `<tr>${cols.map((c) => `<td class="${typeof r[c] === "number" ? "num" : "txt"}">${esc(cell(r[c]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
@@ -547,8 +547,8 @@ async function main() {
   const primaryLabel = (r) => {
     const list = rankedCommands[r.failure] || [];
     if (!list.length) return resolveCmdLabel((r.commands || [])[0], (r.tools || [])[0]);
-    if (list.length === 1) return list[0].label;
-    return `${list[0].label} (${t("cmd.plusMore", { n: list.length - 1 })})`;
+    // How many other commands: the CLI's own count (export-web's failure_commands).
+    return commandLabel(list, (data.failure_commands || {})[r.failure], (n) => t("cmd.plusMore", { n }));
   };
   const primaryCommand = (r) => {
     const list = rankedCommands[r.failure] || [];
@@ -803,21 +803,19 @@ async function main() {
   $("tries").innerHTML = [...warned.slice(0, 4), "ls", "npm test", "python app.py"].filter((v, i, a) => a.indexOf(v) === i)
     .map((t) => `<button type="button">${esc(t)}</button>`).join("");
   $("q-check").textContent = [Q.preflight, Q.recoveryOf].join("\n\n");
-  const templateOf = (line) => {
-    const s = line.trim().replace(/\s+/g, " ");
-    let best = null;
-    for (const t of templates) if ((s === t || s.startsWith(`${t} `)) && (!best || t.length > best.length)) best = t;
-    return best || s.split(" ")[0] || "";
-  };
   const check = () => {
     const line = $("cmd").value;
-    const template = templateOf(line);
-    if (!template) { $("term").innerHTML = `<span class="dim">${t("check.type")}</span>`; $("check-note").textContent = ""; return; }
+    // Every command of the line, as the CLI reads it (`cd x && git status` is `git status`);
+    // the first one with a known failure speaks, as `faildex check` lists them.
+    const looked = lineTemplates(line, templates);
+    if (!looked.length) { $("term").innerHTML = `<span class="dim">${t("check.type")}</span>`; $("check-note").textContent = ""; return; }
+    const template = looked.find((c) => notices(db, run, c).length) || looked[0];
     const known = notices(db, run, template);
     const shown = esc(line.trim() || template);
     if (!known.length) {
-      $("term").innerHTML = `<div>● Bash(${shown})</div><div class="quiet">  ⎿ ${t("check.noNotice")}</div><div class="dim" style="margin-top:14px">${t("check.silent", { cmd: `<span class="quiet">${esc(template)}</span>` })}</div>`;
-      $("check-note").textContent = t("check.silentNote", { cmd: template });
+      const all = looked.join(", ");
+      $("term").innerHTML = `<div>● Bash(${shown})</div><div class="quiet">  ⎿ ${t("check.noNotice")}</div><div class="dim" style="margin-top:14px">${t("check.silent", { cmd: `<span class="quiet">${esc(all)}</span>` })}</div>`;
+      $("check-note").textContent = t("check.silentNote", { cmd: all });
       return;
     }
     // The failure picked in step 2, if this command had it; else the command's most common one.

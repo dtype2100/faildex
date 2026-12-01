@@ -69,12 +69,17 @@ def export(db) -> dict:
                 intern(row["kind"]),
             ]
         )
+    from faildex.insight import failures
+
     return {
         "sources": [dict(row) for row in db.execute(_SOURCES)],
         "sessions": sessions,
         "strings": strings,
         "call_fields": ["session", *CALL_FIELDS],
         "calls": calls,
+        # How many commands each failure was seen under, counted by the function `faildex
+        # rules` counts with ("+4 more commands"), so the page cannot count differently.
+        "failure_commands": {sig: len(item.commands) for sig, item in failures(db).items()},
     }
 
 
