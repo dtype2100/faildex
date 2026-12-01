@@ -130,7 +130,9 @@ REASONS = ("ruled", "conflict", "unmeasurable", "stale", "few_sessions", "too_lo
 
 
 def moment(ts: str | None):
-    """A log time as an aware datetime (UTC when it names no zone), or None."""
+    """A log time as an aware datetime in UTC, or None. A time with an offset is moved
+    to UTC, as the store keeps it (`schema`), so a day read from a hint and one read
+    from the store agree; a time with no zone is taken as UTC."""
     from datetime import datetime, timezone
 
     if not isinstance(ts, str):
@@ -139,7 +141,7 @@ def moment(ts: str | None):
         found = datetime.fromisoformat(ts.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+    return found.astimezone(timezone.utc) if found.tzinfo else found.replace(tzinfo=timezone.utc)
 
 
 class Unit:

@@ -180,3 +180,22 @@ def test_without_hints_a_rule_counts_its_key_and_says_so(unit_store, tmp_path, c
     (line,) = [line for line in out.splitlines() if "unknown field" in line]
     assert code == 0 and "5 sessions" in line
     assert sum("faildex ingest" in line for line in out.splitlines()) == 1
+
+
+def test_the_last_failure_of_a_unit_is_a_utc_day(tmp_path, capsys):
+    """A log time with an offset counts on its UTC day, as the store keeps it."""
+    logs = tmp_path / "logs"
+    for n, name in enumerate("abc"):
+        claude(logs / f"{name}.jsonl", name, [tool("act", FIELD_K2)], day=f"2026-11-2{n}")
+    late = "2026-11-26T23:30:00-05:00"  # 2026-11-27 04:30 UTC
+    claude(logs / "d.jsonl", "d", [tool("act", FIELD_K1, ts=late)])
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store), "--claude", str(logs)]) == 0
+    to = tmp_path / "rules.md"
+    _auto(capsys, store, to, "--approve")
+    assert "(seen in 4 sessions, 4 calls)" in to.read_text()
+
+    code, out = _run(capsys, store, to)
+
+    (line,) = [line for line in out.splitlines() if "unknown field" in line]
+    assert code == 0 and "4 sessions" in line and "2026-11-27" in line
