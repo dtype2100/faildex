@@ -426,3 +426,16 @@ def test_readme_says_demo_copies_the_public_store_into_the_cache():
         text = (ROOT / name).read_text(encoding="utf-8")
         step = text.split("**2. ", 1)[1].split("**3. ", 1)[0]  # First install, step 2: demo
         assert "faildex demo" in step and words in step, name
+
+
+@pytest.mark.parametrize(("lang", "words", "stale"), [
+    ("en", "cache folder", "Nothing is written; shows rules"),
+    ("ko", "캐시 폴더", "아무것도 쓰지 않습니다. faildex에 들어 있는"),
+])
+def test_help_step_2_says_demo_copies_the_public_store(capsys, lang, words, stale):
+    """Review S6: `faildex help` said demo writes nothing, as README did before A19."""
+    from faildex.cli import main
+
+    assert main(["--lang", lang, "help"]) == 0
+    out = " ".join(capsys.readouterr().out.split())  # the help wraps its lines
+    assert words in out and stale not in out
