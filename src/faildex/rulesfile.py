@@ -95,13 +95,16 @@ def append(path: str | Path, entries_for: Callable[[str], list[str]]) -> list[st
         entries = entries_for(text)
         if not entries:
             return []
+        # New lines end the way the file's lines do: CRLF if it has any, else LF.
+        newline = "\r\n" if "\r\n" in text else "\n"
         if not text:
             head = HEADER
         elif not text.endswith("\n"):
-            head = text + "\n"
+            head = text + newline
         else:
             head = text
-        tmp = _stage(target, (head + "".join(entries)).encode("utf-8"))
+        added = "".join(entries).replace("\r\n", "\n").replace("\n", newline)
+        tmp = _stage(target, (head + added).encode("utf-8"))
         try:
             if _digest(_read(target)) != _digest(before):
                 raise Changed(target)

@@ -39,12 +39,21 @@ def test_an_existing_file_is_kept_and_ended_with_a_newline(tmp_path):
 
 def test_nothing_new_writes_nothing(tmp_path):
     path = tmp_path / "rules.md"
-    path.write_text("- rule a\n")
+    path.write_bytes(b"- rule a\n")
     stamp = path.stat().st_mtime_ns
     assert rulesfile.append(path, _entries("a")) == []
     assert path.stat().st_mtime_ns == stamp
     assert rulesfile.append(tmp_path / "none.md", _entries()) == []
     assert not (tmp_path / "none.md").exists()
+
+
+def test_a_file_with_crlf_lines_keeps_them(tmp_path):
+    path = tmp_path / "rules.md"
+    path.write_bytes(b"# mine\r\n- rule a\r\n")
+    assert rulesfile.append(
+        path, lambda text: [] if "- rule a\r\n" not in text else ["- rule b\n  Evidence: x\n"]
+    )
+    assert path.read_bytes() == b"# mine\r\n- rule a\r\n- rule b\r\n  Evidence: x\r\n"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
