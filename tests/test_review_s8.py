@@ -55,7 +55,7 @@ def test_removal_retry_makes_a_read_only_file_writable_first(tmp_path):
 
 def test_the_waiting_note_shows_on_an_ascii_console(monkeypatch):
     raw = io.BytesIO()
-    console = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+    console = io.TextIOWrapper(raw, encoding="ascii", errors="strict", newline="\n")
     monkeypatch.setattr(sys, "stderr", console)
     store.say_waiting("~/.faildex/store")
     console.flush()

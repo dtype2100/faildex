@@ -341,13 +341,21 @@ def test_build_store_counts_and_sizes_its_store_inside_the_lock(data_dir, tmp_pa
 
 
 def test_out_dot_builds_in_the_current_folder(data_dir, tmp_path, monkeypatch, capsys):
+    import os
+
     here = tmp_path / "empty"
     here.mkdir()
     monkeypatch.chdir(here)
-    assert main(["build-store", "--data", str(data_dir), "--out", "."]) == 0
+    code = main(["build-store", "--data", str(data_dir), "--out", "."])
     monkeypatch.chdir(tmp_path)
-    assert (here / "manifest.json").is_file()
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == [".empty.write-lock"]
+    left = sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("."))
+    assert left == [".empty.write-lock"]  # no work folder left, inside or beside
+    if os.name == "nt":
+        # Windows will not rename the folder a process is in: one line, the folder kept.
+        out = capsys.readouterr().out
+        assert code == 1 and out.startswith("error: could not rebuild") and here.is_dir()
+        return
+    assert code == 0 and (here / "manifest.json").is_file()
 
 
 def test_a_symlinked_out_is_built_where_it_points(data_dir, tmp_path):
