@@ -89,7 +89,7 @@ def test_a_faildex_server_whose_command_the_user_changed_stays(home, tmp_path, c
 
 def test_an_mcp_file_the_user_emptied_stays(home, tmp_path, capsys):
     rules = _linked(capsys, tmp_path)
-    _mcp(home).write_text('{"mcpServers": {}}\n')
+    _mcp(home).write_bytes(b'{"mcpServers": {}}\n')  # bytes: the same on every system
 
     _run(capsys, "--remove", "--rules", rules)
 
