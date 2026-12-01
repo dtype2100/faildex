@@ -469,21 +469,19 @@ def _left(agent: str, path: Path, found: list, program: str) -> list[Step]:
     return [Step(agent, "not managed", path, found_note(item, program), "hooks") for item in found]
 
 
-def _prune(paths: Iterable[Path], home: Path) -> None:
-    """Keep only the newest backups link made of these hooks files (`prune_backups`)."""
+def _prune(home: Path, recorded: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Keep only the newest backups link made and recorded of each hooks file
+    (`prune_backups`); the names still there, by hooks file."""
     from faildex.agent_hooks import prune_backups
 
-    for path in paths:
+    kept = {}
+    for rel in HOOK_FILES:
+        path = home / rel
         if path.parent.is_dir() and not _symlink_path(path.parent, home):
-            prune_backups(path)
-
-
-def _hook_files(home: Path) -> list[Path]:
-    return [
-        home / ".claude" / "settings.json",
-        home / ".codex" / "hooks.json",
-        home / ".cursor" / "hooks.json",
-    ]
+            names = prune_backups(path, recorded.get(rel, []))
+            if names:
+                kept[rel] = names
+    return kept
 
 
 def link(
@@ -714,7 +712,6 @@ def link(
             _install_skill("Cursor", home / ".cursor" / "skills" / "faildex", dry_run, home)
         )
     if not dry_run:
-        _prune(_hook_files(home), home)
         record = _record(home, owned, files, dirs, before, wrote, made)
         if joined and joined["line"] == line:
             record["joined"] = joined
@@ -743,7 +740,7 @@ def _record(home, owned, files, dirs, before, wrote, made) -> dict:
         )
         for key, paths in (("files", files), ("dirs", dirs))
     }
-    ids, kept = {}, {}
+    ids = {}
     for rel in HOOK_FILES:
         if rel not in record["files"]:
             continue
@@ -753,10 +750,12 @@ def _record(home, owned, files, dirs, before, wrote, made) -> dict:
             ids[rel] = now
         else:  # replaced since link wrote it, or recorded before identities were: not link's
             record["files"].remove(rel)
-            continue
-        names = dict.fromkeys(_recorded_backups(owned, rel) + made.get(rel, []))
-        kept[rel] = [name for name in names if (home / rel).with_name(name).is_file()]
-    record["ids"], record["backups"] = ids, kept
+    record["ids"] = ids
+    # Every backup link made of any hooks file is recorded, so that pruning keeps its
+    # newest three and never touches a file that is only named like one.
+    record["backups"] = _prune(
+        home, {rel: _recorded_backups(owned, rel) + made.get(rel, []) for rel in HOOK_FILES}
+    )
     return record
 
 
@@ -869,7 +868,7 @@ def unlink(
             _remove_file(manifest, home, owned)
         steps.append(Step("Antigravity", "removed", plugin, "rules, skill and MCP server"))
     if not dry_run:
-        _prune(_hook_files(home), home)
+        _prune(home, {rel: _recorded_backups(owned, rel) for rel in HOOK_FILES})
     if not dry_run and owned is not None:
         for name in sorted(owned["dirs"], key=lambda name: len(Path(name).parts), reverse=True):
             folder = home / name

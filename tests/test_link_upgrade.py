@@ -270,7 +270,8 @@ def test_check_lists_what_is_there_and_writes_nothing(env, capsys):
     assert any("backups" in r and "settings.json" in r and "(1)" in r for r in rows)
 
 
-# (e) Only the backups link made are pruned, to the newest three.
+# (e) Only the backups link made and recorded are pruned, to the newest three; files
+# merely named like backups, and backups an older faildex made without a record, stay.
 
 
 def test_link_keeps_only_its_three_newest_backups(env, capsys):
@@ -296,19 +297,24 @@ def test_link_keeps_only_its_three_newest_backups(env, capsys):
         (folder / name).write_text("mine\n")
 
     _link(capsys, rules)
+    first = max(
+        (p for p in folder.glob("settings.json.faildex-backup-*") if p.name[-1].isdigit()),
+        key=lambda p: int(p.name.rsplit("-", 1)[1]),
+    )
+    assert f"{OLD} hook --agent claude" in first.read_text()  # the one just made
+    for every in range(11, 15):  # four more changing runs: five backups made in all
+        _link(capsys, rules, "--refresh-every", str(every))
 
     kept = sorted(
         p.name
         for p in folder.iterdir()
         if p.name.startswith("settings.json.faildex-backup-") and p.name.split("-")[-1].isdigit()
     )
-    assert len(kept) == 3
-    assert (
-        "settings.json.faildex-backup-1004" in kept and "settings.json.faildex-backup-1003" in kept
-    )
+    unrecorded = [f"settings.json.faildex-backup-{n}" for n in range(1000, 1005)]
+    assert set(unrecorded) <= set(kept)  # made without a record: never pruned
+    assert len(kept) == len(unrecorded) + 3  # of link's five, the newest three
+    assert first.name not in kept
     assert all((folder / name).read_text() == "mine\n" for name in others)
-    newest = max(kept, key=lambda name: int(name.rsplit("-", 1)[1]))
-    assert f"{OLD} hook --agent claude" in (folder / newest).read_text()  # the one just made
 
 
 # (f) A link hook with an option link does not carry over stays, with a warning.
@@ -375,8 +381,7 @@ def test_a_symlink_named_like_a_backup_is_neither_pruned_nor_counted(env, capsys
         for p in folder.glob("settings.json.faildex-backup-*")
         if not p.is_symlink() and p.name.rsplit("-", 1)[1].isdigit()
     ]
-    assert len(regular) == 3
-    assert "settings.json.faildex-backup-1003" in {p.name for p in regular}
+    assert len(regular) == 5  # the four without a record stay, and the one just made
 
 
 # Review r1: only exact copies go; hooks with other options all stay, with a warning.
@@ -860,11 +865,12 @@ def test_a_symlink_in_the_newest_backup_slot_is_kept_and_not_counted(env, capsys
 
     assert newest.is_symlink()
     regular = [p for p in folder.glob("settings.json.faildex-backup-*") if not p.is_symlink()]
-    assert len(regular) == 3  # the two newest old ones and the one just made
+    assert len(regular) == 5  # the four without a record stay, and the one just made
 
 
 @pytest.mark.parametrize("how", [[], ["--remove"]])
-def test_old_backups_are_pruned_even_when_nothing_changes(env, capsys, how):
+def test_backups_without_a_record_stay_even_when_nothing_changes(env, capsys, how):
+    """Backups an older faildex made (no record of them) are never pruned."""
     home, rules, *_ = env
     _link(capsys, rules)  # installed: a later link has nothing to change
     for agent in ("codex", "cursor"):
@@ -878,7 +884,8 @@ def test_old_backups_are_pruned_even_when_nothing_changes(env, capsys, how):
     _link(capsys, rules, *how)
 
     names = sorted(p.name for p in folder.glob("settings.json.faildex-backup-*"))
-    assert names == [f"settings.json.faildex-backup-{n}" for n in (1003, 1004, 1005)]
+    old = [f"settings.json.faildex-backup-{n}" for n in range(1000, 1006)]
+    assert set(old) <= set(names)
 
 
 # Review r3: --check judges each hook before a call on its own, as link does.

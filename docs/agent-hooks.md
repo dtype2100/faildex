@@ -6,9 +6,10 @@ Codex and Cursor it adds one user hook that loads the approved rules when a sess
 starts. It installs no hook that runs before a shell command, for any agent, and
 takes out the faildex ones an earlier version's `faildex link` wrote (Codex `PreToolUse`, Cursor
 `beforeShellExecution`). It keeps other integrations and makes a timestamped
-`<file>.faildex-backup-<number>` copy before changing an existing file, keeping the
-newest three of its own backups of each file (other files, and symlinks named like a
-backup, are left alone). Invalid JSON, symlinked and read-only hook configurations are skipped
+`<file>.faildex-backup-<number>` copy before changing an existing file, records it in
+`~/.faildex-link.json` and keeps the newest three it recorded of each file (files merely
+named like a backup, symlinks, and backups an earlier faildex made without a record are
+left alone). Invalid JSON, symlinked and read-only hook configurations are skipped
 with a message, by `--remove` too. A `CLAUDE.md`, a skill or the Antigravity plugin that cannot be read or written (a
 read-only or unreadable file or folder, text that is not UTF-8) is skipped with a message
 too, and the other agents are still linked; when `~/.faildex-link.json` cannot be

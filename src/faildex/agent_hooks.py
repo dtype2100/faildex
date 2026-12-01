@@ -372,17 +372,29 @@ def _delete_with_backups(path: Path, names: Iterable[str]) -> None:
             pass  # one backup that cannot go does not undo the removal
 
 
-def prune_backups(path: Path, keep: int = BACKUPS_KEPT) -> int:
-    """Remove all but the newest `keep` backups `faildex link` made of `path`; how many went."""
-    found = backups(path)
-    gone = 0
-    for old in found[: max(len(found) - keep, 0)]:
-        try:
-            old.unlink()
-            gone += 1
-        except OSError:
-            pass
-    return gone
+def prune_backups(path: Path, names: Iterable[str], keep: int = BACKUPS_KEPT) -> list[str]:
+    """Of the backups of `path` that link made and recorded (`names`), remove all but the
+    newest `keep`; return the names still there. Only recorded names are looked at: a
+    file merely named like a backup, or a backup an older faildex made without a record,
+    is never removed. Regular files only, never a symlink."""
+    pattern = re.compile(re.escape(path.name) + r"\.faildex-backup-([0-9]+)")
+    found = []
+    for name in dict.fromkeys(names):
+        match = pattern.fullmatch(name)
+        backup = path.parent / name
+        if match and backup.is_file() and not backup.is_symlink():
+            found.append((int(match.group(1)), name))
+    found.sort()
+    kept = []
+    for n, (_, name) in enumerate(found):
+        if n < len(found) - keep:
+            try:
+                (path.parent / name).unlink()
+                continue
+            except OSError:
+                pass
+        kept.append(name)
+    return kept
 
 
 def inventory(

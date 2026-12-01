@@ -876,3 +876,24 @@ def test_link_and_remove_give_back_a_claude_md_with_no_last_line_end(tmp_path, o
     assert claude.read_bytes() != original
     unlink(tmp_path / "rules.md", home)
     assert claude.read_bytes() == original
+
+
+def test_pruning_keeps_three_recorded_backups_and_every_look_alike(tmp_path):
+    """link keeps the newest three backups it made and recorded; files merely named like
+    backups (here five of the user's) are never pruned."""
+    home = _agent_home(tmp_path)
+    folder = home / ".claude"
+    (folder / "settings.json").write_text('{"model": "opus"}\n')  # the user's: link backs it up
+    mine = [f"settings.json.faildex-backup-{n}" for n in range(1, 6)]
+    for name in mine:
+        (folder / name).write_text("mine\n")
+
+    for every in range(11, 17):  # six changing runs: six backups made
+        link(tmp_path / "rules.md", home, refresh_every=every)
+
+    names = {p.name for p in folder.glob("settings.json.faildex-backup-*")}
+    assert set(mine) <= names and all((folder / n).read_text() == "mine\n" for n in mine)
+    made = names - set(mine)
+    assert len(made) == 3
+    record = json.loads((home / ".faildex-link.json").read_text())
+    assert set(record["backups"][".claude/settings.json"]) == made
