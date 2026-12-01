@@ -367,7 +367,8 @@ def inventory(
 ) -> list[tuple[str, str, Found | None]]:
     """Every faildex hook in an agent's hooks file, read only: (event, command, None when
     `faildex link` manages it as it is, else why it is left as it is), judged as `link`
-    run by `program` would judge it. Raises OSError, ValueError or TypeError when the file
+    run by `program` would judge it. Each hook comes as it is on disk, with the program
+    it starts, never as link would rewrite it. Raises OSError, ValueError or TypeError when the file
     cannot be read as hooks."""
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     hooks = data.get("hooks", {}) if isinstance(data, dict) else None
@@ -388,7 +389,11 @@ def inventory(
     seen: list = []
     encoded = None if agent == "claude" else "token"
     _manage(entries_of(current), agent, current, program, False, [], encoded, None, seen)
-    out = [(current, command, item) for command, item in seen]
+    out = []
+    for command, item in seen:
+        if item is not None and item.command != command:  # "several": shown as rewritten
+            item = Found(current, command, _hook_words(command)[0], item.reason, item.not_kept)
+        out.append((current, command, item))  # each hook as it is on disk
     left: list[Found] = []
     if agent == "claude":  # what stays before a call is judged against what is after one
         _before(entries_of(before), entries_of(current), program, None, left)

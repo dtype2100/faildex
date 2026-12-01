@@ -765,3 +765,21 @@ def test_link_then_adopt_replaces_the_plain_link_hook(env, capsys, agent):
     expected = _managed(agent, program, " --store /x/s --log /x/l").replace("AAAA", encoded)
     assert _faildex_commands(path, event) == [expected]
     assert _rows(out, agent) == []
+
+
+# Review r2: --check shows each hook as it is on disk, and checks each one's program.
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "cursor"])
+def test_check_shows_the_commands_on_disk_and_each_missing_program(env, capsys, agent):
+    home, rules, *_ = env
+    first = _managed(agent, OLD)
+    second = _managed(agent, "/opt/gone/faildex", " --log /x/l")
+    _place(home, agent, [first, second])
+
+    out = _link(capsys, rules, "--check")
+
+    rows = [line for line in out.splitlines() if ROWS[agent] in line and "managed" in line]
+    assert any(first in r and f"{OLD} does not exist" in r for r in rows)
+    assert any(second in r and "/opt/gone/faildex does not exist" in r for r in rows)
+    assert "token" not in out
