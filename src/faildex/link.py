@@ -29,6 +29,7 @@ Files that are not faildex's own are never replaced.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -130,6 +131,20 @@ def _is_faildex_skill(path: Path) -> bool:
     return any(line.strip() == "name: faildex" for line in head.splitlines())
 
 
+CLAUDE_MD_READ_ONLY = "CLAUDE.md is read-only; left alone"
+CLAUDE_MD_UNSAFE = "could not write CLAUDE.md; left alone"
+SKILL_UNSAFE = "could not write the skill; left alone"
+
+
+def _read_only(path: Path) -> bool:
+    """Whether the user took write permission off this file (it exists and cannot be written)."""
+    return path.exists() and not os.access(path, os.W_OK)
+
+
+def _claude_md_note(claude: Path) -> str:
+    return CLAUDE_MD_READ_ONLY if _read_only(claude) else CLAUDE_MD_UNSAFE
+
+
 def _resolved(path: Path) -> Path | None:
     try:
         return path.resolve()
@@ -195,8 +210,11 @@ def _install_skill(agent: str, folder: Path, dry_run: bool, home: Path) -> Step:
     if dry_run:
         return Step(agent, "would install", dest, what="skill")
     status = "updated" if dest.exists() else "installed"
-    folder.mkdir(parents=True, exist_ok=True)
-    dest.write_text(text, encoding="utf-8")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+    except OSError:
+        return Step(agent, "skipped", dest, SKILL_UNSAFE, "skill")
     return Step(agent, status, dest, what="skill")
 
 
@@ -225,7 +243,10 @@ def _remove_skill(
         return Step(agent, "skipped", dest, "not installed by faildex; left alone", "skill")
     if dry_run:
         return Step(agent, "would remove", dest, what="skill")
-    _remove_file(dest, home, owned)
+    try:
+        _remove_file(dest, home, owned)
+    except OSError:
+        return Step(agent, "skipped", dest, SKILL_UNSAFE, "skill")
     return Step(agent, "removed", dest, what="skill")
 
 
@@ -426,11 +447,16 @@ def link(
         steps.append(Step("Claude Code", "already", claude, line))
     elif dry_run:
         steps.append(Step("Claude Code", "would link", claude, line))
+    elif _read_only(claude):
+        steps.append(Step("Claude Code", "skipped", claude, CLAUDE_MD_READ_ONLY))
     else:
-        claude.parent.mkdir(parents=True, exist_ok=True)
-        with claude.open("a", encoding="utf-8") as out:
-            out.write(("" if not text or text.endswith("\n") else "\n") + line + "\n")
-        steps.append(Step("Claude Code", "linked", claude, line))
+        try:
+            claude.parent.mkdir(parents=True, exist_ok=True)
+            with claude.open("a", encoding="utf-8") as out:
+                out.write(("" if not text or text.endswith("\n") else "\n") + line + "\n")
+            steps.append(Step("Claude Code", "linked", claude, line))
+        except OSError:
+            steps.append(Step("Claude Code", "skipped", claude, _claude_md_note(claude)))
     steps.append(
         _install_skill("Claude Code", home / ".claude" / "skills" / "faildex", dry_run, home)
     )
@@ -596,13 +622,18 @@ def unlink(
         steps.append(Step("Claude Code", "absent", claude))
     elif dry_run:
         steps.append(Step("Claude Code", "would remove", claude, line))
+    elif _read_only(claude):
+        steps.append(Step("Claude Code", "skipped", claude, CLAUDE_MD_READ_ONLY))
     else:
         leftover = "".join(kept)
-        if not leftover and owned is not None and ".claude/CLAUDE.md" in owned["files"]:
-            _remove_file(claude, home, owned)
-        else:
-            claude.write_text(leftover, encoding="utf-8")
-        steps.append(Step("Claude Code", "removed", claude, line))
+        try:
+            if not leftover and owned is not None and ".claude/CLAUDE.md" in owned["files"]:
+                _remove_file(claude, home, owned)
+            else:
+                claude.write_text(leftover, encoding="utf-8")
+            steps.append(Step("Claude Code", "removed", claude, line))
+        except OSError:
+            steps.append(Step("Claude Code", "skipped", claude, _claude_md_note(claude)))
 
     found = []
     step = _claude_hook(home, True, dry_run, owned, found=found)

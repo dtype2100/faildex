@@ -9,7 +9,8 @@ takes out the faildex ones an earlier version's `faildex link` wrote (Codex `Pre
 `<file>.faildex-backup-<number>` copy before changing an existing file, keeping the
 newest three of its own backups of each file (other files, and symlinks named like a
 backup, are left alone). Invalid JSON and symlinked hook configurations are skipped with
-a message. Repeating the command does not add duplicate entries. `faildex link
+a message. A `CLAUDE.md` or a skill folder that cannot be written (a read-only file or
+folder) is skipped with a message too, and the other agents are still linked. Repeating the command does not add duplicate entries. `faildex link
 --remove` removes the faildex entries link wrote while preserving other hooks.
 
 Which faildex hooks are link's: every hook an earlier `faildex link` wrote has `--agent`

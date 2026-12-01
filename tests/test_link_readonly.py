@@ -1,0 +1,85 @@
+"""`faildex link` and `faildex link --remove` with files and folders the user made
+read-only: what cannot be written is reported and left alone, and the other agents are
+still linked. Every test runs in a temporary home (conftest); paths are invented."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from faildex.cli import main
+
+pytestmark = pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX permissions; root writes read-only files anyway",
+)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    home = Path(os.environ["HOME"])
+    for folder in (".claude", ".codex", ".cursor", ".gemini/antigravity"):
+        (home / folder).mkdir(parents=True)
+    exe = tmp_path / "bin" / "faildex"
+    exe.parent.mkdir()
+    exe.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(sys, "argv", [str(exe), "link"])
+    yield home
+    for path in home.rglob("*"):  # let pytest clean up
+        if not path.is_symlink():
+            path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def _link(tmp_path, capsys, *options) -> str:
+    capsys.readouterr()
+    assert main(["link", "--rules", str(tmp_path / "rules.md"), *options]) == 0
+    return capsys.readouterr().out
+
+
+def _line(out: str, agent: str, what: str) -> str:
+    return next(line for line in out.splitlines() if line.startswith(agent) and f" {what} " in line)
+
+
+def test_a_read_only_claude_md_is_left_alone_and_the_rest_is_linked(home, tmp_path, capsys):
+    claude = home / ".claude" / "CLAUDE.md"
+    claude.write_text("# my own rules\n")
+    claude.chmod(0o444)
+
+    out = _link(tmp_path, capsys)
+
+    assert "CLAUDE.md is read-only; left alone" in _line(out, "Claude Code", "rules")
+    assert "skipped" in _line(out, "Claude Code", "rules")
+    assert claude.read_text() == "# my own rules\n"
+    assert "installed" in _line(out, "Claude Code", "hooks")
+    assert "installed" in _line(out, "Codex", "hooks")
+    assert "installed" in _line(out, "Cursor", "skill")
+    assert "linked" in _line(out, "Antigravity", "rules")
+
+
+def test_a_read_only_claude_folder_is_reported_not_a_traceback(home, tmp_path, capsys):
+    (home / ".claude").chmod(0o555)
+
+    out = _link(tmp_path, capsys)
+
+    assert "skipped" in _line(out, "Claude Code", "rules")
+    assert "skipped" in _line(out, "Claude Code", "skill")
+    assert "skipped" in _line(out, "Claude Code", "hooks")
+    assert "installed" in _line(out, "Codex", "hooks")
+    assert "linked" in _line(out, "Antigravity", "rules")
+
+
+def test_remove_leaves_a_read_only_claude_md_alone_and_takes_out_the_rest(home, tmp_path, capsys):
+    _link(tmp_path, capsys)
+    claude = home / ".claude" / "CLAUDE.md"
+    before = claude.read_text()
+    claude.chmod(0o444)
+
+    out = _link(tmp_path, capsys, "--remove")
+
+    assert "CLAUDE.md is read-only; left alone" in _line(out, "Claude Code", "rules")
+    assert claude.read_text() == before
+    assert "removed" in _line(out, "Codex", "hooks")
+    settings = home / ".claude" / "settings.json"
+    assert not settings.exists() or not json.loads(settings.read_text()).get("hooks")
