@@ -106,7 +106,7 @@ Scope: only failed shell calls that end with a non-zero exit code, including tho
 faildex check "git status"
 ```
 
-What changes: nothing is written. It prints up to three recurring failures of that command that are frequent enough to warn about, each with the recovery on record; nothing when there are none.
+What changes: nothing is written. It prints up to three recurring failures of that command that are frequent enough to warn about, each with the recovery on record; nothing when there are none. Before you have a store of your own it reads the public demo logs, and says so on stderr (so does `faildex report`).
 
 ### Day to day (repeat as new sessions pile up)
 

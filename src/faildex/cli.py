@@ -104,6 +104,28 @@ def _store_overview(db, store_path: Path) -> tuple[str, bool, int, int]:
     return t("rules.label.store", path=_display_store_path(store_path)), False, sessions, failed
 
 
+def _demo_hint(store_path: Path) -> str:
+    """What to run instead of reading the public demo store: your own store when there
+    is one (and this is not it), else an ingest."""
+    from faildex.store import PRIVATE_STORE
+
+    private = PRIVATE_STORE.expanduser()
+    if (private / "manifest.json").is_file() and store_path.expanduser().resolve() != (
+        private.resolve()
+    ):
+        return t("rules.hint.yours")
+    return t("rules.hint.ingest")
+
+
+def _note_if_public(db, store_path: Path) -> None:
+    """On stderr, so the answer on stdout stays as it is: this is the public demo store,
+    not your own logs (`faildex rules` says the same at the top of its list)."""
+    import sys
+
+    if _store_overview(db, store_path)[1]:
+        print(t("rules.demo_note", hint=_demo_hint(store_path)), file=sys.stderr)
+
+
 def _check_rules_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Usage errors of `faildex rules` (exit code 2), before anything is read."""
     if args.approved and args.to is None:
@@ -342,7 +364,6 @@ def _rules(args: argparse.Namespace) -> int:
 
     from faildex import index
     from faildex.insight import proposals, render, safe_console_text, use_color
-    from faildex.store import PRIVATE_STORE
 
     fingerprint = index.fingerprint(args.store) if args.approve else None
     db = _open(args)
@@ -378,14 +399,7 @@ def _rules(args: argparse.Namespace) -> int:
     )
     lines = [style(summary, "1")]
     if is_public:
-        private = PRIVATE_STORE.expanduser()
-        if (
-            private / "manifest.json"
-        ).is_file() and args.store.expanduser().resolve() != private.resolve():
-            hint = t("rules.hint.yours")
-        else:
-            hint = t("rules.hint.ingest")
-        lines.append(style(t("rules.demo_note", hint=hint), "33"))
+        lines.append(style(t("rules.demo_note", hint=_demo_hint(args.store)), "33"))
     lines.append("")
     lines.append(
         render(
@@ -485,6 +499,7 @@ def _check(args: argparse.Namespace) -> int:
     if db is None:
         return 1
     _, pairs = warnings_for_line(db, args.command_line, args.min_sessions)
+    _note_if_public(db, args.store)
     db.close()
     from faildex.i18n import current
 
@@ -785,6 +800,7 @@ def _report(args: argparse.Namespace) -> int:
     db = _open(args)
     if db is None:
         return 1
+    _note_if_public(db, args.store)
     print(render(db, args.split, args.key, args.hook_log))
     db.close()
     return 0
