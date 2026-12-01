@@ -727,3 +727,42 @@ def test_the_lock_is_a_hidden_file_beside_the_rules_file(tmp_path, capsys):
     assert not [
         p.name for p in tmp_path.iterdir() if p.name.endswith(".md.lock") and p.name[0] != "."
     ]
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX permissions; root writes read-only files anyway",
+)
+@pytest.mark.parametrize("auto", [False, True])
+def test_a_read_only_rules_file_is_not_written(tmp_path, capsys, auto):
+    """The user took write permission off the rules file: nothing is written, the reason
+    and what to do are printed, and the exit code says it failed."""
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    to.write_text("# My rules (frozen)\n")
+    to.chmod(0o444)
+    try:
+        approve = ["--auto", "--approve"] if auto else ["--approve", "1"]
+        code, out = _run(capsys, "rules", *approve, "--store", str(store), "--to", str(to))
+        assert code == 1
+        assert to.read_text() == "# My rules (frozen)\n"
+        assert "is read-only: nothing written" in out
+        assert "make it writable or write to another file with --to" in out
+        assert not _temps(tmp_path)
+    finally:
+        to.chmod(0o644)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX permissions; root writes read-only files anyway",
+)
+def test_append_refuses_a_read_only_file(tmp_path):
+    path = tmp_path / "rules.md"
+    path.write_text("x\n")
+    path.chmod(0o444)
+    try:
+        with pytest.raises(rulesfile.ReadOnly):
+            rulesfile.append(path, _entries("a"))
+        assert path.read_text() == "x\n"
+    finally:
+        path.chmod(0o644)

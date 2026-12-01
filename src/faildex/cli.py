@@ -211,7 +211,7 @@ def _approve(args: argparse.Namespace, db, items: list, fingerprint: str | None)
     from faildex import hints, index
     from faildex.autorule import store_rows, units
     from faildex.insight import approve
-    from faildex.rulesfile import Changed
+    from faildex.rulesfile import Changed, ReadOnly
 
     found = hints.usable(args.store, fingerprint)
     found_units = units(store_rows(db)[0], found) if found else None
@@ -222,6 +222,9 @@ def _approve(args: argparse.Namespace, db, items: list, fingerprint: str | None)
         added = approve(items, args.approve, args.to, found_units)
     except Changed:
         print(t("err.prefix", message=t("err.rules_changed", path=args.to)))
+        return 1
+    except ReadOnly:
+        print(t("err.prefix", message=t("err.rules_read_only", path=args.to)))
         return 1
     except (OSError, UnicodeDecodeError) as err:
         print(t("err.prefix", message=t("err.rules_unwritable", path=args.to, reason=err)))
@@ -234,7 +237,7 @@ def _auto_approve(args: argparse.Namespace, rows: dict, found: dict, latest) -> 
     """`faildex rules --auto --approve [--expect ID]`: write the whole automatic list, as
     it is for the rules file when its write lock is held (`rulesfile.append`)."""
     from faildex.autorule import select
-    from faildex.rulesfile import Changed, append
+    from faildex.rulesfile import Changed, ReadOnly, append
 
     result = {}
 
@@ -249,6 +252,9 @@ def _auto_approve(args: argparse.Namespace, rows: dict, found: dict, latest) -> 
         added = append(args.to, entries_for)
     except Changed:
         print(t("err.prefix", message=t("err.rules_changed", path=args.to)))
+        return 1
+    except ReadOnly:
+        print(t("err.prefix", message=t("err.rules_read_only", path=args.to)))
         return 1
     except (OSError, UnicodeDecodeError) as err:
         print(t("err.prefix", message=t("err.rules_unwritable", path=args.to, reason=err)))

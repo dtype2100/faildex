@@ -36,6 +36,11 @@ class Changed(Exception):
     """The rules file changed after faildex read it; nothing was written."""
 
 
+class ReadOnly(PermissionError):
+    """The user took write permission off the rules file; nothing was written. Swapping a
+    new file in would get past that, since it needs only the folder to be writable."""
+
+
 def lock_path(target: Path) -> Path:
     """The lock of a rules file: the hidden file `.<file>.lock` next to its real path.
 
@@ -118,6 +123,8 @@ def append(path: str | Path, entries_for: Callable[[str], list[str]]) -> list[st
             return []
         target.parent.mkdir(parents=True, exist_ok=True)
     with held(lock_path(target)):
+        if target.exists() and not os.access(target, os.W_OK):
+            raise ReadOnly(target)
         before = _read(target)
         text = before.decode("utf-8") if before else ""
         entries = entries_for(text)
