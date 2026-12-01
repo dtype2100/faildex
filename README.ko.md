@@ -87,7 +87,7 @@ faildex link
 
 **6. Claude Code 실패 직후 알림**
 
-`faildex link`(5단계)가 `~/.claude/settings.json`에 아래 훅을 넣었습니다(`faildex hook --agent claude`로, faildex는 전체 경로로). `PreToolUse`에 있던 `faildex hook`은 지웠고, 이곳에 아직 없었으면 그 명령을 그대로 옮겼습니다. 한 프로젝트에서만 쓰려면 대신 그 프로젝트의 `.claude/settings.json`에 넣습니다(이미 `hooks`가 있으면 그 `PostToolUseFailure` 목록에 더합니다).
+`faildex link`(5단계)가 `~/.claude/settings.json`에 아래 훅을 넣었습니다(`faildex hook --agent claude`로, faildex는 전체 경로로). `PreToolUse`에서는 이전 `faildex link`가 쓴 faildex 훅(`--agent`가 있음)만 빼고, 이곳에 아직 없었으면 그 훅을 옮겼습니다. 직접 넣은 `faildex hook`은 그대로 두고 `관리 밖`으로 보여 줍니다. 한 프로젝트에서만 쓰려면 대신 그 프로젝트의 `.claude/settings.json`에 넣습니다(이미 `hooks`가 있으면 그 `PostToolUseFailure` 목록에 더합니다).
 
 ```json
 {"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [
@@ -153,7 +153,7 @@ faildex link --remove
 ```
 
 - 이 명령은 `faildex link`가 설치하는 가져오기 줄, 스킬, 플러그인, 훅을 지웁니다. `~/faildex-rules.md`는 남습니다.
-- `~/.claude/settings.json`의 `PostToolUseFailure`와 `PreToolUse`에서 `faildex hook` 항목도 빼고, 다른 훅과 설정은 그대로 둡니다. 프로젝트의 `.claude/settings.json`에 직접 넣은 `faildex hook`은 남습니다.
+- `~/.claude/settings.json`의 `PostToolUseFailure`와 `PreToolUse`에서 `faildex link`가 쓴 faildex 훅도 빼고, 다른 훅과 설정은 그대로 둡니다. 직접 쓴 `faildex hook`은 남고(`관리 밖`으로 보여 줌), 프로젝트의 `.claude/settings.json`에 넣은 것도 남습니다.
 - `~/.faildex`를 지우면 개인 스토어와 저장된 언어가 사라지고, `--store` 없이 실행한 명령은 `FAILDEX_STORE`나 `./store`가 없으면 공개 데모 스토어를 씁니다.
 
 ### 출력 언어

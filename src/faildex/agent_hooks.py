@@ -50,13 +50,6 @@ def hook_program(
     return found, None
 
 
-def _ours(entry: dict) -> bool:
-    """A faildex hook for Codex or Cursor, `faildex hook --agent ...`, with faildex by name or
-    by path: what `faildex link --remove` and `--no-hooks` take out."""
-    words = _hook_words(entry.get("command"))
-    return words is not None and words[2:3] == ["--agent"]
-
-
 def _children(entry: dict) -> list:
     children = entry["hooks"]
     if not isinstance(children, list) or any(not isinstance(e, dict) for e in children):

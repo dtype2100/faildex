@@ -811,3 +811,71 @@ def test_a_hook_by_name_that_path_finds_elsewhere_is_flagged(env, capsys, monkey
     out = _link(capsys, rules, "--check")
     (row,) = [line for line in out.splitlines() if "settings.json" in line and "managed" in line]
     assert "it runs faildex, not this faildex" in row
+
+
+# Review r2: the READMEs and help say link moves or takes out only its own hooks.
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize(
+    ("where", "old"),
+    [
+        ("README.md", "took any `faildex hook` out of `PreToolUse`"),
+        ("README.md", "It also takes the `faildex hook` entries out of"),
+        ("README.ko.md", "`PreToolUse`에 있던 `faildex hook`은 지웠고"),
+        ("README.ko.md", "`PreToolUse`에서 `faildex hook` 항목도 빼고"),
+        ("help.first.6.where", "took any faildex hook out of PreToolUse"),
+        ("help.undo", "that includes the faildex hook entries"),
+    ],
+)
+def test_no_document_says_link_takes_out_every_faildex_hook(where, old):
+    from faildex.i18n import CATALOG
+
+    if where.startswith("README"):
+        text = (ROOT / where).read_text(encoding="utf-8")
+    else:
+        text = CATALOG["en"][where] + CATALOG["ko"][where]
+    assert old not in text
+
+
+# Review r2: more on backups.
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need Developer Mode on Windows")
+def test_a_symlink_in_the_newest_backup_slot_is_kept_and_not_counted(env, capsys):
+    home, rules, *_ = env
+    folder = _settings(home).parent
+    _place(home, "claude", [f"{OLD} hook --agent claude"])
+    target = folder / "mine.json"
+    target.write_text("{}\n")
+    newest = folder / f"settings.json.faildex-backup-{10**30}"
+    newest.symlink_to(target)
+    for n in range(1000, 1004):
+        (folder / f"settings.json.faildex-backup-{n}").write_text("{}\n")
+    out = _link(capsys, rules, "--check")
+    assert any("backups" in r and "settings.json" in r and "(4)" in r for r in out.splitlines())
+
+    _link(capsys, rules)
+
+    assert newest.is_symlink()
+    regular = [p for p in folder.glob("settings.json.faildex-backup-*") if not p.is_symlink()]
+    assert len(regular) == 3  # the two newest old ones and the one just made
+
+
+@pytest.mark.parametrize("how", [[], ["--remove"]])
+def test_old_backups_are_pruned_even_when_nothing_changes(env, capsys, how):
+    home, rules, *_ = env
+    _link(capsys, rules)  # installed: a later link has nothing to change
+    for agent in ("codex", "cursor"):
+        if how:  # nothing for --remove to take out either
+            _write(_hooks_file(home, agent), {"hooks": {}})
+    folder = _settings(home).parent
+    for n in range(1000, 1006):
+        (folder / f"settings.json.faildex-backup-{n}").write_text("{}\n")
+    _settings(home).write_text(json.dumps({"hooks": {}}) if how else _settings(home).read_text())
+
+    _link(capsys, rules, *how)
+
+    names = sorted(p.name for p in folder.glob("settings.json.faildex-backup-*"))
+    assert names == [f"settings.json.faildex-backup-{n}" for n in (1003, 1004, 1005)]

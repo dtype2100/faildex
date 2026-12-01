@@ -87,7 +87,7 @@ After upgrading or moving faildex, run `faildex link` again: the hooks an earlie
 
 **6. Failure notices in Claude Code**
 
-`faildex link` (step 5) has added this hook to `~/.claude/settings.json` (as `faildex hook --agent claude`, with faildex's full path), and took any `faildex hook` out of `PreToolUse`, keeping its command here if there was none yet. To use it in one project only instead, add it to that project's `.claude/settings.json` (into its `PostToolUseFailure` list if it has `hooks`):
+`faildex link` (step 5) has added this hook to `~/.claude/settings.json` (as `faildex hook --agent claude`, with faildex's full path), and took out of `PreToolUse` the faildex hooks an earlier `faildex link` wrote (with `--agent`), moving one here when none was here yet; a `faildex hook` you added yourself there stays, listed as `not managed`. To use it in one project only instead, add it to that project's `.claude/settings.json` (into its `PostToolUseFailure` list if it has `hooks`):
 
 ```json
 {"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [
@@ -153,7 +153,7 @@ faildex link --remove
 ```
 
 - That command takes out the import line, skills, plugin and hooks that `faildex link` installs; `~/faildex-rules.md` stays.
-- It also takes the `faildex hook` entries out of `PostToolUseFailure` and `PreToolUse` in `~/.claude/settings.json`, keeping every other hook and setting; a `faildex hook` you added to a project's `.claude/settings.json` stays.
+- It also takes the faildex hooks `faildex link` wrote out of `PostToolUseFailure` and `PreToolUse` in `~/.claude/settings.json`, keeping every other hook and setting; a `faildex hook` you wrote yourself stays (listed as `not managed`), and so does one in a project's `.claude/settings.json`.
 - Deleting `~/.faildex` removes your private store and the saved language; commands without `--store` then use the public demo store, unless `FAILDEX_STORE` or `./store` applies.
 
 ### Output language
