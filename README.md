@@ -73,7 +73,7 @@ faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-What changes: `rules --auto` writes nothing and lists the rules faildex can write an exact fix for (seen in 3 or more sessions within 30 days), with why the others were left out; `--auto --approve` appends that whole list to `~/faildex-rules.md` (copy the command it prints: its `--expect` writes only the list you saw). `faildex rules` numbers every failure that recurred across sessions; `--approve` appends the ones you pick (here 1 and 3). See [automatic rules](#automatic-rules).
+What changes: `rules --auto` writes nothing and lists the rules faildex can write an exact fix for (seen in 3 or more sessions within 30 days), with why the others were left out; `--auto --approve` appends that whole list to `~/faildex-rules.md` (copy the command it prints: its `--expect` writes only the list you saw). `faildex rules` numbers every failure that recurred across sessions; `--approve` appends the ones you pick (here 1 and 3). The numbers are those of the list `faildex rules` printed with the same `--top` (10 by default): a number that is not in it, 0 or one given twice writes nothing and exits 2, and when every pick already has a rule in the file it exits 1. See [automatic rules](#automatic-rules).
 
 **5. Connect your agents**
 

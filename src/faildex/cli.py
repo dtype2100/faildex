@@ -207,6 +207,22 @@ def _auto_rules(args: argparse.Namespace) -> int:
     return 0
 
 
+def _approve_numbers_problem(numbers: list[int], shown: int, total: int) -> str | None:
+    """Why `--approve` numbers cannot be read in the list of `shown` proposals (the first
+    `--top` of `total`), or None. Numbers are those of the list as `faildex rules` with the
+    same `--top` prints it; one that is not there writes nothing at all, never a part."""
+    seen: set[int] = set()
+    for number in numbers:
+        if number in seen:
+            return t("err.approve_twice", number=number)
+        seen.add(number)
+        if number < 1 or number > total:
+            return t("err.approve_none", number=number, total=total)
+        if number > shown:
+            return t("err.approve_top", number=number, shown=shown, total=total)
+    return None
+
+
 def _approve(args: argparse.Namespace, db, items: list, fingerprint: str | None) -> int:
     """`faildex rules --approve N...`: the chosen proposals, each as the exact template rule
     when the store's hints give its key exactly one unit (`autorule.unit_for`).
@@ -233,6 +249,9 @@ def _approve(args: argparse.Namespace, db, items: list, fingerprint: str | None)
         return 1
     except (OSError, UnicodeDecodeError) as err:
         print(t("err.prefix", message=t("err.rules_unwritable", path=args.to, reason=err)))
+        return 1
+    if not added:
+        print(t("rules.added_none", path=args.to))
         return 1
     print(t("rules.added", count=len(added), path=args.to))
     return 0
@@ -336,6 +355,10 @@ def _rules(args: argparse.Namespace) -> int:
         all_items = proposals(db, args.min_sessions)
         items = all_items[: args.top]
         if args.approve:
+            problem = _approve_numbers_problem(args.approve, len(items), len(all_items))
+            if problem:
+                print(t("err.prefix", message=problem))
+                return 2
             return _approve(args, db, items, fingerprint)
         label, is_public, sessions, failed = _store_overview(db, args.store)
     finally:

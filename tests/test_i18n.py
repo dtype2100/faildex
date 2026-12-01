@@ -199,7 +199,7 @@ def test_check_speaks_korean_but_approve_writes_english(tmp_path, capsys):
     assert "규칙 1개를" in capsys.readouterr().out
     assert f"- When `git push` fails with `{REJECTED}`" in rules.read_text(encoding="utf-8")
     # A second approval in English sees the same rule and skips it.
-    assert main(["rules", "--approve", "1", "--to", str(rules), "--store", str(store)]) == 0
+    assert main(["rules", "--approve", "1", "--to", str(rules), "--store", str(store)]) == 1
     assert capsys.readouterr().out.startswith("added 0 rule(s)")
 
 

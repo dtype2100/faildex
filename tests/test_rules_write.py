@@ -287,7 +287,7 @@ def test_manual_approve_skips_a_rule_the_file_has_in_another_case(tmp_path, caps
     _, listing = _run(capsys, "rules", "--store", str(store))
     glob = _number(listing, "no matches found")
     code, out = _run(capsys, "rules", "--approve", glob, "--store", str(store), "--to", str(to))
-    assert code == 0 and "added 0 rule(s)" in out
+    assert code == 1 and "added 0 rule(s)" in out
 
 
 def test_manual_approve_never_mixes_hints_of_another_store(tmp_path, capsys, monkeypatch):
@@ -346,7 +346,7 @@ def test_manual_approve_of_another_key_of_a_written_unit_writes_nothing(tmp_path
     assert _run(capsys, "rules", "--approve", root, "--store", str(store), "--to", str(to))[0] == 0
     before = to.read_text()
     code, out = _run(capsys, "rules", "--approve", named, "--store", str(store), "--to", str(to))
-    assert code == 0 and "added 0 rule(s)" in out and to.read_text() == before
+    assert code == 1 and "added 0 rule(s)" in out and to.read_text() == before
 
 
 def test_a_missing_folder_is_made_only_when_something_is_written(tmp_path, capsys):
