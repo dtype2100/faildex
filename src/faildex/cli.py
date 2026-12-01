@@ -122,7 +122,7 @@ def _auto_rules(args: argparse.Namespace) -> int:
     import sys
 
     from faildex import hints, index
-    from faildex.autorule import REASONS, from_store
+    from faildex.autorule import REASONS, select, store_rows
     from faildex.insight import safe_console_text
 
     store_suffix = f" --store {_shell_path(args.store)}" if args.store_given else ""
@@ -132,19 +132,22 @@ def _auto_rules(args: argparse.Namespace) -> int:
         print(t("err.prefix", message=need_ingest))
         return 1
     fingerprint = index.fingerprint(args.store)
-    target = Path(args.to).resolve()
-    rules = target.read_bytes().decode("utf-8", errors="replace") if target.is_file() else ""
     db = _open(args)
     if db is None:
         return 1
     try:
-        picks = from_store(db, found, rules)
+        rows, latest = store_rows(db)
         label = _store_overview(db, args.store)[0]
     finally:
         db.close()
     if index.fingerprint(args.store) != fingerprint:
         print(t("err.prefix", message=need_ingest))  # an ingest came in while reading
         return 1
+    if args.approve is not None:
+        return _auto_approve(args, rows, found, latest)
+    target = Path(args.to).resolve()
+    rules = target.read_bytes().decode("utf-8", errors="replace") if target.is_file() else ""
+    picks = select(rows, found, rules, latest)
 
     from faildex.autorule import MAX_PICKS, MIN_CONVERSATIONS, RECENT_DAYS
 
@@ -184,13 +187,66 @@ def _auto_rules(args: argparse.Namespace) -> int:
     return 0
 
 
+def _approve(args: argparse.Namespace, db, items: list) -> int:
+    """`faildex rules --approve N...`: the chosen proposals, each as the exact template rule
+    when the store's hints give its key exactly one unit (`autorule.unit_for`)."""
+    from faildex import hints
+    from faildex.autorule import store_rows, units
+    from faildex.insight import approve
+    from faildex.rulesfile import Changed
+
+    found = hints.usable(args.store)
+    found_units = units(store_rows(db)[0], found) if found else None
+    try:
+        added = approve(items, args.approve, args.to, found_units)
+    except Changed:
+        print(t("err.prefix", message=t("err.rules_changed", path=args.to)))
+        return 1
+    except (OSError, UnicodeDecodeError) as err:
+        print(t("err.prefix", message=t("err.rules_unwritable", path=args.to, reason=err)))
+        return 1
+    print(t("rules.added", count=len(added), path=args.to))
+    return 0
+
+
+def _auto_approve(args: argparse.Namespace, rows: dict, found: dict, latest) -> int:
+    """`faildex rules --auto --approve [--expect ID]`: write the whole automatic list, as
+    it is for the rules file when its write lock is held (`rulesfile.append`)."""
+    from faildex.autorule import select
+    from faildex.rulesfile import Changed, append
+
+    result = {}
+
+    def entries_for(text: str) -> list[str]:
+        picks = select(rows, found, text, latest)
+        result["id"] = picks.list_id
+        if args.expect is not None and args.expect != picks.list_id:
+            return []
+        return [unit.line() for unit in picks.picked]
+
+    try:
+        added = append(args.to, entries_for)
+    except Changed:
+        print(t("err.prefix", message=t("err.rules_changed", path=args.to)))
+        return 1
+    except (OSError, UnicodeDecodeError) as err:
+        print(t("err.prefix", message=t("err.rules_unwritable", path=args.to, reason=err)))
+        return 1
+    if args.expect is not None and args.expect != result["id"]:
+        message = t("err.auto_expect", expect=args.expect, id=result["id"])
+        print(t("err.prefix", message=message))
+        return 1
+    print(t("rules.added", count=len(added), path=args.to))
+    return 0
+
+
 def _rules(args: argparse.Namespace) -> int:
     import sys
 
     if args.auto:
         return _auto_rules(args)
 
-    from faildex.insight import approve, proposals, render, safe_console_text, use_color
+    from faildex.insight import proposals, render, safe_console_text, use_color
     from faildex.store import PRIVATE_STORE
 
     db = _open(args)
@@ -200,9 +256,7 @@ def _rules(args: argparse.Namespace) -> int:
         all_items = proposals(db, args.min_sessions)
         items = all_items[: args.top]
         if args.approve:
-            added = approve(items, args.approve, args.to)
-            print(t("rules.added", count=len(added), path=args.to))
-            return 0
+            return _approve(args, db, items)
         label, is_public, sessions, failed = _store_overview(db, args.store)
     finally:
         db.close()

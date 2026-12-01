@@ -711,24 +711,33 @@ def _rule_keys(text: str) -> set[str]:
     return keys
 
 
-def approve(items: list[Failure], numbers: list[int], path) -> list[str]:
+def approve(items: list[Failure], numbers: list[int], path, found_units=None) -> list[str]:
     """Append the chosen proposals to a rules file. Nothing is written unasked.
 
-    A failure that already has a rule is skipped, even when the wording has changed since.
+    A failure that already has a rule is skipped, even when the wording has changed since
+    (`autorule.has_rule`), judged on the file as it is when the write lock is held
+    (`rulesfile.append`). A failure with exactly one unit among `found_units` (the
+    store's template hints, `autorule.unit_for`) gets that unit's exact rule; any other
+    gets `Failure.rule`. Raises `rulesfile.Changed` when the file changed while writing.
     """
-    existing = path.read_text(encoding="utf-8") if path.exists() else ""
-    seen = _rule_keys(existing)
-    chosen = []
-    for n in numbers:
-        if 0 < n <= len(items) and items[n - 1].key not in seen:
-            seen.add(items[n - 1].key)
-            chosen.append(items[n - 1])
-    if chosen:
-        with path.open("a", encoding="utf-8") as out:
-            if not existing:
-                out.write("# Rules learned from recurring failures (faildex)\n\n")
-            elif not existing.endswith("\n"):
-                out.write("\n")
-            for item in chosen:
-                out.write(f"- {item.rule()}\n  Evidence: {', '.join(item.evidence)}\n")
-    return [item.rule() for item in chosen]
+    from faildex.autorule import has_rule, unit_for
+    from faildex.rulesfile import append
+
+    picked = dict.fromkeys(n for n in numbers if 0 < n <= len(items))
+    chosen = [items[n - 1] for n in picked]
+
+    def entries_for(text: str) -> list[str]:
+        out, keys = [], []
+        for item in chosen:
+            if item.key in keys or has_rule([item.key], text):
+                continue
+            keys.append(item.key)
+            unit = unit_for(found_units, item.key) if found_units else None
+            out.append(
+                unit.line()
+                if unit
+                else f"- {item.rule()}\n  Evidence: {', '.join(item.evidence)}\n"
+            )
+        return out
+
+    return [entry.split("\n", 1)[0][2:] for entry in append(path, entries_for)]

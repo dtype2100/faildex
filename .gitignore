@@ -28,6 +28,7 @@ site/vendor/
 # Anything built from your own logs stays on your machine
 .faildex/
 faildex-rules.md
+faildex-rules.md.lock
 *.hook.jsonl
 hook.jsonl
 

@@ -1,0 +1,112 @@
+"""Adding rules to a rules file without losing anyone's lines.
+
+Every faildex write of a rules file goes through `append`, which does all of it on the
+file's real path (symlinks resolved), so a link and the file it points at are one file:
+
+1. hold the lock `<file>.lock` next to it (`locks.held`), so faildex writers take turns;
+2. read the file and note its SHA-256 (none when there is no file);
+3. ask the caller which lines to add, given the text just read, so that what counts as
+   "already there" is decided on the latest text, inside the lock;
+4. write the old text plus the new lines (a header first for a new file) to a temporary
+   file in the same folder, and flush it to disk;
+5. read the file again: if its SHA-256 is not the one noted, someone changed it
+   meanwhile (an editor, say), and nothing is written (`Changed`);
+6. move the temporary file over the file (`os.replace`, retried on Windows).
+
+faildex writers never lose each other's lines. An editor that saves between steps 5 and
+6, a moment, is the only change this cannot see.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+from faildex.index import _replace
+from faildex.locks import held
+
+HEADER = "# Rules learned from recurring failures (faildex)\n\n"
+
+
+class Changed(Exception):
+    """The rules file changed after faildex read it; nothing was written."""
+
+
+def lock_path(target: Path) -> Path:
+    """The lock of a rules file: `<file>.lock` next to its real path."""
+    target = Path(target).resolve()
+    return target.parent / f"{target.name}.lock"
+
+
+def _read(target: Path) -> bytes | None:
+    try:
+        return target.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _digest(data: bytes | None) -> str | None:
+    return None if data is None else hashlib.sha256(data).hexdigest()
+
+
+def _stage(target: Path, data: bytes) -> str:
+    """The new contents in a temporary file beside the target, on disk, with its mode."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            mode = stat.S_IMODE(target.stat().st_mode)
+        except FileNotFoundError:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        os.chmod(tmp, mode)
+    except BaseException:
+        _unlink(tmp)
+        raise
+    return tmp
+
+
+def _unlink(tmp: str) -> None:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+
+
+def append(path: str | Path, entries_for: Callable[[str], list[str]]) -> list[str]:
+    """Add the entries `entries_for(text)` names for the file's current text; return them.
+
+    Raises `Changed` when the file changed between the read and the swap (nothing is
+    written then), and OSError when it cannot be read or written; on any failure the
+    file is as it was and no temporary file is left.
+    """
+    target = Path(path).resolve()
+    with held(lock_path(target)):
+        before = _read(target)
+        text = before.decode("utf-8") if before else ""
+        entries = entries_for(text)
+        if not entries:
+            return []
+        if not text:
+            head = HEADER
+        elif not text.endswith("\n"):
+            head = text + "\n"
+        else:
+            head = text
+        tmp = _stage(target, (head + "".join(entries)).encode("utf-8"))
+        try:
+            if _digest(_read(target)) != _digest(before):
+                raise Changed(target)
+            _replace(tmp, target)
+        except BaseException:
+            _unlink(tmp)
+            raise
+    return entries

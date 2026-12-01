@@ -224,6 +224,44 @@ def has_rule(sigs, text: str) -> bool:
     return any(sig.lower() in keys or f"fails with `{sig.lower()}`" in lowered for sig in sigs)
 
 
+def units(rows: dict, hints: dict) -> list[Unit]:
+    """Every unit the hints make, with the store's failed calls `rows` (call -> failure
+    key, session, pointer). A hint whose call the store no longer has is left out."""
+    from faildex.normalize import shell_sig
+
+    found: dict[tuple, Unit] = {}
+    for key in sorted(hints):
+        row = rows.get(key)
+        if row is None:
+            continue  # the store no longer has this call
+        hint = hints[key]
+        tokens = tuple(sorted(hint["tokens"]))
+        unit_key = (hint["template"], hint["tool"], hint["location"], tokens)
+        unit = found.get(unit_key) or found.setdefault(unit_key, Unit(*unit_key))
+        unit.sigs[shell_sig(row["sig"]) or row["sig"]] += 1
+        unit.keys.append(key)
+        unit.times.append(moment(hint["ts"]))
+        fresh = hint["conversation"] not in unit.conversations
+        unit.conversations.add(hint["conversation"])
+        if fresh and row.get("path") and len(unit.evidence) < 3:
+            unit.evidence.append(f"{row['path']}:{row['line']}")
+    return list(found.values())
+
+
+def unit_for(found: list[Unit], sig: str) -> Unit | None:
+    """The one unit of a failure key, or None when it has none or more than one (a
+    conflict); `faildex rules --approve N` writes its rule whatever the thresholds."""
+    claiming = [unit for unit in found if sig in unit.sigs]
+    if len(claiming) != 1 or rule_bytes(claiming[0]) > MAX_RULE_BYTES:
+        return None
+    return claiming[0]
+
+
+def rule_bytes(unit: Unit) -> int:
+    """UTF-8 length of the rule's `- When ...` line, its evidence line not counted."""
+    return len(f"- {unit.rule()}".encode())
+
+
 def select(rows: dict, hints: dict, rules: str, latest) -> Picks:
     """The units to write as rules, best first, and why the others were left out.
 
@@ -236,26 +274,11 @@ def select(rows: dict, hints: dict, rules: str, latest) -> Picks:
 
     from faildex.normalize import shell_sig
 
-    units: dict[tuple, Unit] = {}
-    for key in sorted(hints):
-        row = rows.get(key)
-        if row is None:
-            continue  # the store no longer has this call
-        hint = hints[key]
-        tokens = tuple(sorted(hint["tokens"]))
-        unit_key = (hint["template"], hint["tool"], hint["location"], tokens)
-        unit = units.get(unit_key) or units.setdefault(unit_key, Unit(*unit_key))
-        unit.sigs[shell_sig(row["sig"]) or row["sig"]] += 1
-        unit.keys.append(key)
-        unit.times.append(moment(hint["ts"]))
-        fresh = hint["conversation"] not in unit.conversations
-        unit.conversations.add(hint["conversation"])
-        if fresh and row.get("path") and len(unit.evidence) < 3:
-            unit.evidence.append(f"{row['path']}:{row['line']}")
+    grouped = units(rows, hints)
 
     # A key that more than one unit claims has no single Fix: neither is written.
     claims: dict[str, set] = {}
-    for unit in units.values():
+    for unit in grouped:
         for sig in unit.sigs:
             claims.setdefault(sig, set()).add(unit.id)
     conflicts = sorted(sig for sig, ids in claims.items() if len(ids) > 1)
@@ -271,7 +294,7 @@ def select(rows: dict, hints: dict, rules: str, latest) -> Picks:
             return "stale"
         if len(unit.conversations) < MIN_CONVERSATIONS:
             return "few_sessions"
-        if len(unit.line().split("\n", 1)[0].encode("utf-8")) > MAX_RULE_BYTES:
+        if rule_bytes(unit) > MAX_RULE_BYTES:
             return "too_long"
         return None
 
@@ -281,7 +304,7 @@ def select(rows: dict, hints: dict, rules: str, latest) -> Picks:
 
     excluded = Counter({name: 0 for name in REASONS})
     picked = []
-    for unit in sorted(units.values(), key=order):
+    for unit in sorted(grouped, key=order):
         why = reason(unit)
         if why is None and len(picked) >= MAX_PICKS:
             why = "cap"
@@ -305,8 +328,14 @@ RETURN f.id AS call, e.sig AS sig, s.id AS session, f.source_path AS path, f.sou
 _TIMES = "MATCH (c:Call) WHERE c.ts IS NOT NULL RETURN c.ts AS ts"
 
 
-def from_store(db, hints: dict, rules: str) -> Picks:
-    """`select` over a store: its failed calls, its newest call's time, and its hints."""
+def store_rows(db) -> tuple[dict, object]:
+    """(failed calls by call key, time of the newest call or None) of a store."""
     rows = {row["call"]: row for row in db.execute(_FAILED)}
     times = [when for when in (moment(row["ts"]) for row in db.execute(_TIMES)) if when]
-    return select(rows, hints, rules, max(times) if times else None)
+    return rows, max(times) if times else None
+
+
+def from_store(db, hints: dict, rules: str) -> Picks:
+    """`select` over a store: its failed calls, its newest call's time, and its hints."""
+    rows, latest = store_rows(db)
+    return select(rows, hints, rules, latest)

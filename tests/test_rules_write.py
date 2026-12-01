@@ -1,0 +1,276 @@
+"""Writing a rules file (plan S9) and approving rules into it (S8, S10). Synthetic data only."""
+
+import os
+import subprocess
+import sys
+import textwrap
+import time
+
+import pytest
+from autolog import FIELD, GLOB, REF, bash, claude, tool
+
+from faildex import rulesfile
+from faildex.cli import main
+from faildex.locks import held
+
+HEADER = "# Rules learned from recurring failures (faildex)\n\n"
+
+
+def _entries(*names):
+    return lambda text: [f"- rule {n}\n" for n in names if f"- rule {n}\n" not in text]
+
+
+def _temps(folder):
+    return [p.name for p in folder.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_a_new_file_gets_the_header(tmp_path):
+    path = tmp_path / "rules.md"
+    assert rulesfile.append(path, _entries("a")) == ["- rule a\n"]
+    assert path.read_text() == HEADER + "- rule a\n"
+
+
+def test_an_existing_file_is_kept_and_ended_with_a_newline(tmp_path):
+    path = tmp_path / "rules.md"
+    path.write_text("# mine\nlast line without newline")
+    rulesfile.append(path, _entries("a"))
+    assert path.read_text() == "# mine\nlast line without newline\n- rule a\n"
+
+
+def test_nothing_new_writes_nothing(tmp_path):
+    path = tmp_path / "rules.md"
+    path.write_text("- rule a\n")
+    stamp = path.stat().st_mtime_ns
+    assert rulesfile.append(path, _entries("a")) == []
+    assert path.stat().st_mtime_ns == stamp
+    assert rulesfile.append(tmp_path / "none.md", _entries()) == []
+    assert not (tmp_path / "none.md").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_the_file_mode_is_kept(tmp_path):
+    path = tmp_path / "rules.md"
+    path.write_text("x\n")
+    path.chmod(0o640)
+    rulesfile.append(path, _entries("a"))
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+def test_a_file_changed_after_it_was_read_is_not_written(tmp_path, monkeypatch):
+    path = tmp_path / "rules.md"
+    path.write_text("original\n")
+    real = rulesfile._stage
+
+    def stage_then_edit(target, data):
+        tmp = real(target, data)
+        target.write_text("edited by someone else\n")  # between the read and the swap
+        return tmp
+
+    monkeypatch.setattr(rulesfile, "_stage", stage_then_edit)
+    with pytest.raises(rulesfile.Changed):
+        rulesfile.append(path, _entries("a"))
+    assert path.read_text() == "edited by someone else\n"
+    assert _temps(tmp_path) == []
+
+
+def test_a_failed_swap_leaves_the_original_and_no_temporary(tmp_path, monkeypatch):
+    path = tmp_path / "rules.md"
+    path.write_text("original\n")
+
+    def broken(tmp, target, tries=20):
+        raise OSError("swap refused")
+
+    monkeypatch.setattr(rulesfile, "_replace", broken)
+    with pytest.raises(OSError, match="swap refused"):
+        rulesfile.append(path, _entries("a"))
+    assert path.read_text() == "original\n"
+    assert _temps(tmp_path) == []
+
+
+def _link(tmp_path):
+    real = tmp_path / "real" / "rules.md"
+    real.parent.mkdir()
+    real.write_text("")
+    link = tmp_path / "link.md"
+    try:
+        link.symlink_to(real)
+    except OSError:
+        pytest.skip("no symlinks here")
+    return real, link
+
+
+WRITER = textwrap.dedent(
+    """
+    import sys
+    from faildex import rulesfile
+    path, name, count = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    for n in range(count):
+        line = f"- rule {name}{n}\\n"
+        rulesfile.append(path, lambda text, line=line: [line] if line not in text else [])
+    """
+)
+
+
+def test_two_processes_through_a_link_and_the_real_path_lose_nothing(tmp_path):
+    real, link = _link(tmp_path)
+    count = 15
+    procs = [
+        subprocess.Popen([sys.executable, "-c", WRITER, str(path), name, str(count)])
+        for path, name in ((real, "r"), (link, "l"))
+    ]
+    assert [proc.wait(timeout=120) for proc in procs] == [0, 0]
+    lines = real.read_text().splitlines()
+    for name in ("r", "l"):
+        assert all(f"- rule {name}{n}" in lines for n in range(count)), name
+    assert link.is_symlink()  # the link still points at the file it was
+    assert _temps(real.parent) == []
+
+
+def test_a_writer_through_the_link_waits_for_the_real_paths_lock(tmp_path):
+    real, link = _link(tmp_path)
+    with held(rulesfile.lock_path(real)):
+        proc = subprocess.Popen([sys.executable, "-c", WRITER, str(link), "w", "1"])
+        time.sleep(1.0)
+        assert proc.poll() is None  # still waiting
+        assert real.read_text() == ""
+    assert proc.wait(timeout=60) == 0
+    assert "- rule w0" in real.read_text()
+
+
+# --- approving through the command ------------------------------------------------
+
+
+def _store(tmp_path):
+    logs = tmp_path / "logs"
+    for n, name in enumerate("abc"):
+        claude(
+            logs / f"{name}.jsonl",
+            name,
+            [bash("ls *.py", GLOB), tool("act", FIELD)],
+            day=f"2026-11-2{n}",
+        )
+    for n, name in enumerate("de"):
+        claude(logs / f"{name}.jsonl", name, [tool("act", REF)], day=f"2026-11-2{n + 3}")
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store), "--claude", str(logs)]) == 0
+    return store
+
+
+def _run(capsys, *argv) -> tuple[int, str]:
+    capsys.readouterr()
+    code = main(list(argv))
+    return code, capsys.readouterr().out
+
+
+def _list_id(out):
+    import re
+
+    return re.search(r"--expect ([0-9a-f]{8})", out).group(1)
+
+
+def test_auto_approve_writes_the_whole_list_once(tmp_path, capsys):
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    _, preview = _run(capsys, "rules", "--auto", "--store", str(store), "--to", str(to))
+    code, out = _run(capsys, "rules", "--auto", "--approve", "--store", str(store), "--to", str(to))
+    assert code == 0 and "added 2 rule(s)" in out
+    text = to.read_text()
+    assert text.startswith(HEADER)
+    assert text.count("\n- When ") == 2
+    assert (
+        "- When `zsh` fails with `no matches found: <glob>` (seen in 3 sessions, 3 calls): " in text
+    )
+    assert "`act` accepts only these fields: fields, kind, page, ref." in text
+    assert text.count("  Evidence: ") == 2
+    # Written already: the list is empty now, and nothing more is written.
+    code, out = _run(capsys, "rules", "--auto", "--approve", "--store", str(store), "--to", str(to))
+    assert code == 0 and "added 0 rule(s)" in out and to.read_text() == text
+    assert _list_id(preview) not in out
+
+
+def test_expect_must_name_the_current_list(tmp_path, capsys):
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    _, preview = _run(capsys, "rules", "--auto", "--store", str(store), "--to", str(to))
+    base = ["rules", "--auto", "--approve", "--store", str(store), "--to", str(to)]
+    code, out = _run(capsys, *base, "--expect", "00000000")
+    assert code == 1 and "00000000" in out and not to.exists()
+    code, out = _run(capsys, *base, "--expect", _list_id(preview))
+    assert code == 0 and to.read_text().count("\n- When ") == 2
+    # The same id again: the list has changed (its rules are written), so nothing is.
+    before = to.read_text()
+    code, _ = _run(capsys, *base, "--expect", _list_id(preview))
+    assert code == 1 and to.read_text() == before
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--auto", "--approve", "1"],
+        ["--approve"],
+        ["--expect", "abcd1234"],
+        ["--auto", "--expect", "abcd1234"],
+    ],
+)
+def test_usage_errors(tmp_path, capsys, argv):
+    with pytest.raises(SystemExit) as stop:
+        main(["rules", *argv, "--to", str(tmp_path / "rules.md")])
+    assert stop.value.code == 2
+    assert not (tmp_path / "rules.md").exists()
+
+
+def test_auto_approve_reports_a_file_changed_while_writing(tmp_path, capsys, monkeypatch):
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    to.write_text("# mine\n")
+    real = rulesfile._stage
+
+    def stage_then_edit(target, data):
+        tmp = real(target, data)
+        target.write_text("# edited\n")
+        return tmp
+
+    monkeypatch.setattr(rulesfile, "_stage", stage_then_edit)
+    code, out = _run(capsys, "rules", "--auto", "--approve", "--store", str(store), "--to", str(to))
+    assert code == 1 and "changed" in out
+    assert to.read_text() == "# edited\n"
+
+
+def _number(out, needle):
+    for line in out.splitlines():
+        if needle in line and line.split(".")[0].isdigit():
+            return line.split(".")[0]
+    raise AssertionError(needle)
+
+
+def test_manual_approve_writes_the_template_rule_whatever_the_thresholds(tmp_path, capsys):
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    ref = _number(listing, "act failed: unknown ref")  # two conversations: below the auto bar
+    code, out = _run(capsys, "rules", "--approve", ref, "--store", str(store), "--to", str(to))
+    assert code == 0 and "added 1 rule(s)" in out
+    text = to.read_text()
+    assert "- When `act` fails with `act failed: unknown ref" in text
+    assert (
+        "(seen in 2 sessions, 2 calls): the page changed: take a new `snapshot` and use its refs."
+        in text
+    )
+
+
+def test_manual_approve_without_a_unit_keeps_the_old_rule(tmp_path, capsys):
+    logs = tmp_path / "logs"
+    for name in "ab":
+        claude(logs / f"{name}.jsonl", name, [bash("cat x", "cat: x: No such file or directory")])
+    store, to = tmp_path / "store", tmp_path / "rules.md"
+    assert main(["ingest", "--store", str(store), "--claude", str(logs)]) == 0
+    code, _ = _run(capsys, "rules", "--approve", "1", "--store", str(store), "--to", str(to))
+    assert code == 0
+    assert "no recovery on record yet" in to.read_text()
+
+
+def test_manual_approve_skips_a_rule_the_file_has_in_another_case(tmp_path, capsys):
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    to.write_text(
+        "- When `ls` FAILS WITH `NO MATCHES FOUND: <GLOB>` (seen in 1 sessions, 1 calls): x\n"
+    )
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    glob = _number(listing, "no matches found")
+    code, out = _run(capsys, "rules", "--approve", glob, "--store", str(store), "--to", str(to))
+    assert code == 0 and "added 0 rule(s)" in out
