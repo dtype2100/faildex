@@ -310,3 +310,89 @@ def test_a_symlinked_mcp_file_keeps_the_manifest(home, tmp_path, capsys):
 
     assert _mcp(home).is_symlink() and (home / PLUGIN / "plugin.json").exists()
     assert "rules, skill and MCP server" not in out
+
+
+# Review r2: read-only MCP file, files that stay, broken JSON -----------------------------
+
+
+@POSIX
+@pytest.mark.parametrize("users_server", [True, False])
+def test_a_read_only_mcp_file_is_not_touched(home, tmp_path, capsys, users_server):
+    rules = _linked(capsys, tmp_path)
+    if users_server:
+        data = json.loads(_mcp(home).read_text())
+        data["mcpServers"]["mine"] = {"command": "/opt/mine", "args": []}
+        _mcp(home).write_text(json.dumps(data))
+    _mcp(home).chmod(0o444)
+    before = _mcp(home).read_bytes()
+
+    dry = _run(capsys, "--remove", "--dry-run", "--rules", rules)
+    assert _status(_row(dry, "Antigravity", "mcp_config.json"), "Antigravity") == "skipped"
+    assert _status(_row(dry, "Antigravity", "plugin.json"), "Antigravity") == "would leave"
+
+    out = _run(capsys, "--remove", "--rules", rules)
+    row = _row(out, "Antigravity", "mcp_config.json")
+    assert _status(row, "Antigravity") == "skipped" and "read-only" in row
+    assert _mcp(home).read_bytes() == before
+    assert (home / PLUGIN / "plugin.json").exists()
+
+
+def test_a_file_the_user_added_to_the_plugin_keeps_the_manifest(home, tmp_path, capsys):
+    rules = _linked(capsys, tmp_path)
+    notes = home / PLUGIN / "notes.md"
+    notes.write_text("my notes\n")
+
+    dry = _run(capsys, "--remove", "--dry-run", "--rules", rules)
+    assert _status(_row(dry, "Antigravity", "notes.md"), "Antigravity") == "would leave"
+    assert _status(_row(dry, "Antigravity", "plugin.json"), "Antigravity") == "would leave"
+
+    out = _run(capsys, "--remove", "--rules", rules)
+    assert notes.read_text() == "my notes\n"
+    assert _status(_row(out, "Antigravity", "notes.md"), "Antigravity") == "left"
+    assert (home / PLUGIN / "plugin.json").exists()
+    assert "rules, skill and MCP server" not in out
+
+
+def test_a_plugin_file_link_did_not_make_is_not_reported_removed(home, tmp_path, capsys):
+    """plugin.json was there before link, with the very bytes link writes: not link's to
+    delete, so it stays, and the plugin is not reported removed."""
+    rules = tmp_path / "rules.md"
+    manifest = home / PLUGIN / "plugin.json"
+    manifest.parent.mkdir(parents=True)
+    _run(capsys, "--rules", str(rules))  # makes the rules file the manifest names
+    _run(capsys, "--remove", "--rules", str(rules))
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes(
+        (
+            json.dumps(
+                {
+                    "name": "faildex-rules",
+                    "version": "1.1.0",
+                    "description": f"faildex for Antigravity: approved rules (in {rules.resolve()}) and the faildex skill.",
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        .replace("\n", os.linesep)
+        .encode("utf-8")
+    )
+    _run(capsys, "--rules", str(rules))
+
+    dry = _run(capsys, "--remove", "--dry-run", "--rules", str(rules))
+    assert _status(_row(dry, "Antigravity", "plugin.json"), "Antigravity") == "would leave"
+    out = _run(capsys, "--remove", "--rules", str(rules))
+    assert manifest.exists()
+    assert _status(_row(out, "Antigravity", "plugin.json"), "Antigravity") == "left"
+    assert "rules, skill and MCP server" not in out
+
+
+def test_a_broken_mcp_file_stays_as_it_is_and_is_reported(home, tmp_path, capsys):
+    rules = _linked(capsys, tmp_path)
+    _mcp(home).write_bytes(b'{"mcpServers": {broken\n')
+
+    out = _run(capsys, "--remove", "--rules", rules)
+
+    assert _mcp(home).read_bytes() == b'{"mcpServers": {broken\n'
+    assert "not valid JSON; left alone" in _row(out, "Antigravity", "mcp_config.json")
+    assert (home / PLUGIN / "plugin.json").exists()

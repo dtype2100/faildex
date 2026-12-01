@@ -27,7 +27,9 @@ faildex's server entry, and only when that entry is exactly the one this faildex
 (or the one link recorded); the file stays, even with no server left, written whole
 beside itself and swapped in. Every other copy stays as it is, listed as `left
 (changed by you; left alone)`. `plugin.json` goes last, and only when nothing else of the
-plugin stays, so a removal that left something behind can be run again. `--dry-run`
+plugin stays (no changed copy, no read-only `mcp_config.json`, which is never touched, no
+file link did not make or that you added there), so a removal that left something
+behind can be run again. `--dry-run`
 judges every file the same way (`would remove`, `would leave`). `faildex link` itself
 installs and updates the copies as before (it still writes `mcp_config.json` with
 faildex's server alone). It deletes no settings file and no

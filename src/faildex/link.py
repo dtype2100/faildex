@@ -146,6 +146,8 @@ CHANGED = "changed by you; left alone"
 MCP_OTHERS = "faildex's server taken out; the rest is yours (changed by you; left alone)"
 MCP_INVALID = "not valid JSON; left alone"
 MANIFEST_KEPT = "kept while other plugin files stay, so --remove can run again"
+PLUGIN_READ_ONLY = "read-only; left alone"
+NOT_LINKS = "not made by faildex link; left alone"
 
 
 def _read_only(path: Path) -> bool:
@@ -939,14 +941,19 @@ def _remove_plugin(
     stay = "would leave" if dry_run else "left"
 
     def remove(path: Path, what: str = "rules") -> bool:
+        """Delete a plugin file link made; anything else stays, as a step in `left`."""
+        if path.relative_to(home).as_posix() not in owned["files"]:
+            left.append(Step("Antigravity", stay, path, NOT_LINKS, what))
+            return False  # there before link, or not recorded: not link's to delete
         if dry_run:
             return True
         try:
-            _remove_file(path, home, owned)
+            if _remove_file(path, home, owned):
+                return True
         except OSError:
-            left.append(Step("Antigravity", "skipped", path, PLUGIN_REMOVE_UNSAFE, what))
-            return False
-        return True
+            pass
+        left.append(Step("Antigravity", "skipped", path, PLUGIN_REMOVE_UNSAFE, what))
+        return False
 
     target = plugin / "rules" / "AGENTS.md"
     if _symlink_path(target.parent, home):
@@ -971,10 +978,19 @@ def _remove_plugin(
     if mcp.is_symlink():
         left.append(Step("Antigravity", "skipped", mcp, "a symlink is there; left alone", "mcp"))
     elif mcp.exists():
-        if _as_written(mcp, home, rules, program, owned):
+        if _read_only(mcp):  # like any settings file the user locked: not touched at all
+            left.append(Step("Antigravity", "skipped", mcp, PLUGIN_READ_ONLY, "mcp"))
+        elif _as_written(mcp, home, rules, program, owned):
             remove(mcp, "mcp")
         else:
             left.append(_remove_mcp(mcp, program, owned, dry_run))
+    # Any other file in the plugin folder (one the user added) stays, and so the manifest.
+    known = {target, plugin / "skills" / "faildex" / "SKILL.md", mcp, plugin / "plugin.json"}
+    try:
+        others = sorted(p for p in plugin.rglob("*") if not p.is_dir() and p not in known)
+    except OSError:
+        others = []
+    left += [Step("Antigravity", stay, other, NOT_LINKS) for other in others]
     steps += [step for step in left if step is not skill]
     manifest = plugin / "plugin.json"
     if manifest.is_symlink():
@@ -1007,6 +1023,8 @@ def _remove_mcp(path: Path, program: str, owned: dict, dry_run: bool) -> Step:
     entry = servers.get("faildex") if isinstance(servers, dict) else None
     if entry is None or entry not in (_mcp_server(program), (owned or {}).get("mcp_server")):
         return Step("Antigravity", stay, path, CHANGED, "mcp")
+    if _read_only(path):  # the caller checks first; never written through, whoever calls
+        return Step("Antigravity", "skipped", path, PLUGIN_READ_ONLY, "mcp")
     if dry_run:
         return Step("Antigravity", stay, path, MCP_OTHERS, "mcp")
     del servers["faildex"]
