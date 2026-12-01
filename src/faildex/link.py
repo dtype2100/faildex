@@ -19,8 +19,8 @@ Hooks and the MCP server start faildex by the path of the faildex that ran `fail
 link` (`agent_hooks.hook_program`), so agents started without the user's shell PATH,
 like the desktop apps on macOS, still find it.
 
-No agent gets a hook that runs before a shell command; faildex ones from earlier
-versions are taken out.
+No agent gets a hook that runs before a shell command; the faildex ones an earlier
+`faildex link` wrote are taken out, and a hand-written one stays.
 
 Every change is idempotent: running it twice changes nothing the second time.
 Files that are not faildex's own are never replaced.

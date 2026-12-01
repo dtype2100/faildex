@@ -927,6 +927,7 @@ OLD_WORDINGS = [
     "takes out the ones earlier versions installed",
     "It takes faildex's hooks out of",
     "theirs are taken out",
+    "faildex ones from earlier versions are taken out",
     "이전 버전이 넣은",
     "제거 시 faildex 항목만",
 ]
