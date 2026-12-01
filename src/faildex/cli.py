@@ -388,7 +388,8 @@ def _link(args: argparse.Namespace) -> int:
         print(render(check(args.rules, program=program)))
         return 0
     if args.remove:
-        steps = unlink(args.rules, dry_run=args.dry_run)
+        program, _ = hook_program(sys.argv[0], shutil.which("faildex"))
+        steps = unlink(args.rules, dry_run=args.dry_run, program=program)
         print(render(steps))
         return 0
     # Hooks start this faildex by its path: agents started without the shell's PATH find it.

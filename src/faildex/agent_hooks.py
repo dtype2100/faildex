@@ -95,6 +95,8 @@ class Found:
     - "conflict": written by hand, with options other than another faildex hook here, so
       `--adopt` leaves it too
     - "not_kept": with options link does not carry over (`not_kept`)
+    - "left": written by hand, or before a shell command, where link only moves or takes
+      out its own hooks
     - "several": a link hook kept beside another with other options (both run)
     - "old_event": a link hook before a shell command, which link takes out
 
@@ -127,20 +129,22 @@ def _options(raw: list[str]) -> list[tuple[str, str, str]]:
     return out
 
 
-def _plan(command: object, agent: str, session: bool) -> tuple[bool, list[str], list[str]] | None:
+def _plan(command: object, agent: str, kind: str) -> tuple[bool, list[str], list[str]] | None:
     """For a faildex hook command: (written by `faildex link`, the options link keeps as
     written, the options it does not carry over); None for any other command.
 
-    `faildex link` writes `<faildex> hook --agent <agent>`, and for a session-start hook
-    `--event session-start --rules-encoded <token>` too, which it writes anew. --store,
-    --log and --refresh-every are kept as written; any other option, a repeated one, or
-    `--agent` or `--event` with another value is not carried over."""
+    `faildex link` writes `<faildex> hook --agent <agent>`: for Claude Code (`kind` "tool")
+    nothing more; for a Codex or Cursor session-start hook `--event session-start
+    --rules-encoded <token>`, which it writes anew; before a shell command (versions up to
+    4c0ba6f) `--event pre-shell`. --store, --log and --refresh-every are kept as written;
+    any other option, a repeated one, or `--agent` or `--event` with another value is not
+    carried over."""
     raw = _raw_hook_words(command)
     if raw is None:
         return None
     managed = [word.strip("'\"") for word in raw[2:3]] == ["--agent"]
-    fixed = {"--agent": {agent}, "--event": {"session-start"} if session else {"tool"}}
-    if session:
+    fixed = {"--agent": {agent}, "--event": {kind}}
+    if kind == "session-start":
         fixed["--rules-encoded"] = None  # any token: link writes the rules file's own
     kept, not_kept, seen = [], [], set()
     for name, value, text in _options(raw):
@@ -155,6 +159,26 @@ def _plan(command: object, agent: str, session: bool) -> tuple[bool, list[str], 
         else:
             not_kept.append(f"{name} {value}".strip() if name in fixed else name)
     return managed, kept, not_kept
+
+
+def _taker(agent: str, kind: str, event: str, found: list):
+    """Whether a hook is one `faildex link` may move or take out: a faildex hook it wrote
+    (`--agent`, only options it keeps, `_plan`). Any other faildex hook stays, and goes
+    into `found` with the reason."""
+
+    def take(hook: dict) -> bool:
+        command = hook.get("command")
+        plan = _plan(command, agent, kind)
+        if plan is None:
+            return False
+        managed, _, not_kept = plan
+        if managed and not not_kept:
+            return True
+        reason = "not_kept" if not_kept else "left"
+        found.append(Found(event, command, _hook_words(command)[0], reason, not_kept))
+        return False
+
+    return take
 
 
 def _option_name(text: str) -> str:
@@ -217,7 +241,7 @@ def _manage(
 
     A hook left as it is goes into `found`; `seen` gets (command as it was, its Found or
     None) for every faildex hook. Return the entries and whether a managed hook is in them."""
-    session = encoded is not None
+    kind = "tool" if encoded is None else "session-start"
 
     def canonical(kept: list[str]) -> str:
         return _command(program, agent, kept, encoded, refresh_every)
@@ -225,7 +249,7 @@ def _manage(
     plans = []
 
     def scan(hook: dict):
-        plan = _plan(hook.get("command"), agent, session)
+        plan = _plan(hook.get("command"), agent, kind)
         if plan is not None:
             plans.append(plan)
         return hook
@@ -241,7 +265,7 @@ def _manage(
 
     def visit(hook: dict):
         command = hook.get("command")
-        plan = _plan(command, agent, session)
+        plan = _plan(command, agent, kind)
         if plan is None:
             return hook
         managed, kept, not_kept = plan
@@ -313,28 +337,31 @@ def inventory(
         "codex": ("SessionStart", "PreToolUse"),
         "cursor": ("sessionStart", "beforeShellExecution"),
     }[agent]
-    out = []
-    for event in (current, before):
+
+    def entries_of(event: str) -> list:
         entries = hooks.get(event, [])
         if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
             raise ValueError("hook event must contain objects")
-        if event == current:
-            seen: list = []
-            encoded = None if agent == "claude" else "token"
-            _manage(copy.deepcopy(entries), agent, event, program, False, [], encoded, None, seen)
-            out += [(event, command, item) for command, item in seen]
-            continue
-        commands: list[str] = []
+        return copy.deepcopy(entries)
 
-        def scan(hook, commands=commands):
-            if _hook_words(hook.get("command")) is not None:
-                commands.append(hook["command"])
-            return hook
+    seen: list = []
+    encoded = None if agent == "claude" else "token"
+    _manage(entries_of(current), agent, current, program, False, [], encoded, None, seen)
+    out = [(current, command, item) for command, item in seen]
+    left: list[Found] = []
+    take = _taker(agent, "tool" if agent == "claude" else "pre-shell", before, left)
 
-        _walk(entries, scan)
-        for command in commands:
-            item = Found(event, command, _hook_words(command)[0], "old_event")
-            out.append((event, command, item))
+    def scan(hook: dict):
+        command = hook.get("command")
+        if _hook_words(command) is not None:
+            if take(hook):
+                item = Found(before, command, _hook_words(command)[0], "old_event")
+            else:
+                item = left[-1]
+            out.append((before, command, item))
+        return hook
+
+    _walk(entries_of(before), scan)
     return out
 
 
@@ -383,13 +410,9 @@ def configure(
             entries = hooks.get(event, [])
             if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
                 raise ValueError("hook event must contain objects")
-            if kind == "pre-shell":
-                # Before a shell command, any faildex hook goes, by whatever path it runs.
-                kept = _without(
-                    entries, lambda e: _ours(e) or _faildex_hook_command(e.get("command"))
-                )
-            elif remove:
-                kept = _without(entries, _ours)
+            if kind == "pre-shell" or remove:
+                # Only the faildex hooks link wrote go; any other stays, and is reported.
+                kept = _without(entries, _taker(agent, kind, event, left))
             else:
                 # Only shell-safe tokens: Windows hook runners use different shells.
                 encoded = base64.urlsafe_b64encode(str(rules).encode("utf-8")).decode("ascii")
@@ -494,16 +517,16 @@ def _groups(hooks: dict, event: str) -> list:
     return groups
 
 
-def _split(groups: list) -> tuple[list, list]:
-    """(the groups without faildex's hooks, the faildex hooks of each group as new groups)."""
+def _split(groups: list, take) -> tuple[list, list]:
+    """(the groups without the hooks `take` picks, those hooks of each group as new groups)."""
     kept, taken = [], []
     for group in groups:
         children = group.get("hooks", [])
-        ours = [child for child in children if _faildex_hook_command(child.get("command"))]
+        ours = [child for child in children if take(child)]
         if not ours:
             kept.append(group)
             continue
-        rest = [child for child in children if child not in ours]
+        rest = [child for child in children if not any(child is o for o in ours)]
         if rest:
             kept.append({**group, "hooks": rest})
         taken.append({**group, "hooks": ours})
@@ -527,10 +550,11 @@ def configure_claude(
     ("updated"), and a second copy goes. With `adopt`, a hand-written faildex hook is taken
     over the same way; with `refresh_every`, the managed hook gets `--refresh-every N`.
 
-    A faildex hook under PreToolUse (the earlier setting) never stays: it moves to
-    PostToolUseFailure with its command unchanged, or, when one is there already, is
-    just taken out; the other hooks of its group stay behind. A faildex hook link leaves as
-    it is (`found` gets it) means no hook is added beside it. Other keys, hooks and their order are
+    A faildex hook link wrote under PreToolUse (`_taker`) never stays: it moves to
+    PostToolUseFailure with its command unchanged, or, when a faildex hook is there already,
+    is just taken out; the other hooks of its group stay behind, hand-written faildex ones
+    included. Taking hooks out takes only the ones link wrote too. A faildex hook link
+    leaves as it is goes into `found`; one after a failure means no hook is added beside it. Other keys, hooks and their order are
     kept; the file is written only when it changes, after a backup, through a temporary
     file. A symlink, invalid JSON or an unexpected shape is left alone, with the reason.
     With `created` (faildex link made the file), a removal that leaves nothing else in
@@ -552,10 +576,11 @@ def configure_claude(
         data = copy.deepcopy(original)
         hooks = data.setdefault("hooks", {})
         post, pre = _groups(hooks, CLAUDE_EVENT), _groups(hooks, "PreToolUse")
-        post_kept, post_ours = _split(post)
-        pre_kept, pre_ours = _split(pre)
+        left: list[Found] = []
+        pre_kept, pre_ours = _split(pre, _taker("claude", "tool", "PreToolUse", left))
         status = "installed"
         if remove:
+            post_kept, post_ours = _split(post, _taker("claude", "tool", CLAUDE_EVENT, left))
             for event, kept, ours in (
                 (CLAUDE_EVENT, post_kept, post_ours),
                 ("PreToolUse", pre_kept, pre_ours),
@@ -569,27 +594,29 @@ def configure_claude(
             if (post_ours or pre_ours) and not hooks:
                 data.pop("hooks")  # it held only faildex's hook
         else:
+            post_has = bool(_split(post, lambda c: _faildex_hook_command(c.get("command")))[1])
             if pre_ours:  # faildex no longer runs before a Claude Code call
                 if pre_kept:
                     hooks["PreToolUse"] = pre_kept
                 else:
                     hooks.pop("PreToolUse", None)
-                if not post_ours:
+                if not post_has:
                     post = post + pre_ours
-            left: list[Found] = []
+            here: list[Found] = []
             post, managed = _manage(
-                post, "claude", CLAUDE_EVENT, program, adopt, left, refresh_every=refresh_every
+                post, "claude", CLAUDE_EVENT, program, adopt, here, refresh_every=refresh_every
             )
-            if not managed and not left:  # no faildex hook at all: add ours
+            if not managed and not here:  # no faildex hook after a failure: add ours
                 command = _command(program, "claude", [], refresh_every=refresh_every)
                 entry = {"type": "command", "command": command, "timeout": 5}
                 post = post + [{"matcher": "Bash", "hooks": [entry]}]
             else:
-                status = "moved" if pre_ours and not post_ours else "updated"
+                status = "moved" if pre_ours and not post_has else "updated"
             if post:
                 hooks[CLAUDE_EVENT] = post
-            if found is not None:
-                found.extend(left)
+            left = here + left
+        if found is not None:
+            found.extend(left)
         if not hooks and "hooks" not in original:
             data.pop("hooks")
         if data == original:

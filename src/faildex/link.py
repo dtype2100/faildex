@@ -328,18 +328,21 @@ def found_note(found, program: str) -> str:
     """The note on a faildex hook link leaves as it is (`agent_hooks.Found`)."""
     from faildex.i18n import t
 
-    where = program_note(found.program, program)
     if found.reason == "old_event":
         return t("link.note.old_event", event=found.event, command=found.command)
+    where = program_note(found.program, program)
     if found.reason == "not_kept":
         options = ", ".join(found.not_kept)
-        return t("link.note.not_kept", options=options, command=found.command) + where
-    if found.reason == "several":
-        return t("link.note.several", command=found.command) + where + t("link.note.several_tail")
-    head = t("link.note.unmanaged", command=found.command) + where
-    if found.reason == "conflict":
-        return head + t("link.note.conflict_tail")
-    return head + t("link.note.adopt")
+        note = t("link.note.not_kept", options=options, command=found.command) + where
+    elif found.reason == "several":
+        note = t("link.note.several", command=found.command) + where + t("link.note.several_tail")
+    else:
+        note = t("link.note.unmanaged", command=found.command) + where
+        if found.reason == "conflict":
+            note += t("link.note.conflict_tail")
+        elif found.reason == "hand":
+            note += t("link.note.adopt")
+    return f"{found.event}: {note}"
 
 
 def _left(agent: str, path: Path, found: list, program: str) -> list[Step]:
@@ -420,7 +423,10 @@ def link(
         _install_skill("Claude Code", home / ".claude" / "skills" / "faildex", dry_run, home)
     )
     if "claude" in off:
-        steps.append(_off(_claude_hook(home, True, dry_run, owned), CLAUDE_OFF))
+        found = []
+        step = _claude_hook(home, True, dry_run, owned, found=found)
+        steps.append(_off(step, CLAUDE_OFF))
+        steps += _left("Claude Code", step.where, found, program)
     else:
         found: list = []
         step = _claude_hook(home, False, dry_run, None, program, adopt, refresh_every, found)
@@ -505,8 +511,12 @@ def link(
         if (home / folder).is_dir() and not _symlink_path(home / folder, home):
             path = home / folder / "hooks.json"
             if agent.lower() in off:
-                status, note = configure(agent.lower(), path, rules, True, dry_run)
+                found = []
+                status, note = configure(
+                    agent.lower(), path, rules, True, dry_run, program, found=found
+                )
                 steps.append(_off(Step(agent, status, path, note, "hooks"), SESSION_OFF))
+                steps += _left(agent, path, found, program)
             else:
                 found = []
                 status, note = configure(
@@ -543,7 +553,11 @@ def link(
     return steps
 
 
-def unlink(rules: Path, home: Path | None = None, dry_run: bool = False) -> list[Step]:
+def unlink(
+    rules: Path, home: Path | None = None, dry_run: bool = False, program: str = "faildex"
+) -> list[Step]:
+    """Take out what `faildex link` put in; a faildex hook link did not write stays, with a
+    "not managed" step (`program` is the faildex those steps compare its program with)."""
     home = home or Path.home()
     rules = rules.expanduser().resolve()
     owned = _ownership(home)
@@ -553,8 +567,10 @@ def unlink(rules: Path, home: Path | None = None, dry_run: bool = False) -> list
     for agent, folder in (("Codex", ".codex"), ("Cursor", ".cursor")):
         path = home / folder / "hooks.json"
         if path.exists() and not _symlink_path(path.parent, home):
-            status, note = configure(agent.lower(), path, rules, True, dry_run)
+            found = []
+            status, note = configure(agent.lower(), path, rules, True, dry_run, found=found)
             steps.append(Step(agent, status, path, note, "hooks"))
+            steps += _left(agent, path, found, program)
 
     claude = _claude_md(home)
     line = f"@{rules}"
@@ -576,7 +592,10 @@ def unlink(rules: Path, home: Path | None = None, dry_run: bool = False) -> list
             claude.write_text(leftover, encoding="utf-8")
         steps.append(Step("Claude Code", "removed", claude, line))
 
-    steps.append(_claude_hook(home, True, dry_run, owned))
+    found = []
+    step = _claude_hook(home, True, dry_run, owned, found=found)
+    steps.append(step)
+    steps += _left("Claude Code", step.where, found, program)
     steps.append(
         _remove_skill("Claude Code", home / ".claude" / "skills" / "faildex", dry_run, home, owned)
     )

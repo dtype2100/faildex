@@ -105,10 +105,10 @@ def test_a_second_run_changes_nothing(home, tmp_path):
     assert _settings(home).read_bytes() == after and _backups(home) == backups
 
 
-def test_a_pre_tool_use_faildex_hook_moves_with_its_command(home, tmp_path):
+def test_a_link_pre_tool_use_hook_moves_with_its_command(home, tmp_path):
     mine = {
         "type": "command",
-        "command": "/opt/faildex/.venv/bin/faildex hook --store /data/store --log /data/hook.jsonl",
+        "command": "/opt/faildex/.venv/bin/faildex hook --agent claude --store /data/store",
         "timeout": 7,
     }
     _write(home, {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [OTHER, mine]}]}})
@@ -116,8 +116,27 @@ def test_a_pre_tool_use_faildex_hook_moves_with_its_command(home, tmp_path):
     assert step.status == "moved"
     data = json.loads(_settings(home).read_text())
     assert data["hooks"]["PreToolUse"] == [{"matcher": "Bash", "hooks": [OTHER]}]
-    assert data["hooks"]["PostToolUseFailure"] == [{"matcher": "Bash", "hooks": [mine]}]
+    moved = {**mine, "command": "faildex hook --agent claude --store /data/store"}
+    assert data["hooks"]["PostToolUseFailure"] == [{"matcher": "Bash", "hooks": [moved]}]
     assert len(_backups(home)) == 1
+
+
+def test_a_hand_written_pre_tool_use_hook_stays_where_it_is(home, tmp_path):
+    """Review r1: link moves or takes out only the faildex hooks it wrote (`--agent`)."""
+    mine = {
+        "type": "command",
+        "command": "/opt/faildex/.venv/bin/faildex hook --store /data/store --log /data/hook.jsonl",
+        "timeout": 7,
+    }
+    pre = [{"matcher": "Bash", "hooks": [OTHER, mine]}]
+    _write(home, {"hooks": {"PreToolUse": pre}})
+    steps = link(tmp_path / "rules.md", home)
+    assert _step(steps).status == "installed"
+    data = json.loads(_settings(home).read_text())
+    assert data["hooks"]["PreToolUse"] == pre
+    assert data["hooks"]["PostToolUseFailure"] == INSTALLED["hooks"]["PostToolUseFailure"]
+    (left,) = [s for s in steps if s.status == "not managed"]
+    assert left.note.startswith("PreToolUse: ") and mine["command"] in left.note
 
 
 def test_a_lone_pre_tool_use_faildex_hook_leaves_no_empty_event(home, tmp_path):
@@ -126,11 +145,13 @@ def test_a_lone_pre_tool_use_faildex_hook_leaves_no_empty_event(home, tmp_path):
     assert json.loads(_settings(home).read_text()) == INSTALLED
 
 
-def test_faildex_under_both_events_loses_only_the_pre_tool_use_one(home, tmp_path):
+def test_faildex_under_both_events_loses_only_the_pre_tool_use_link_hook(home, tmp_path):
     post = [{"matcher": "Bash", "hooks": [{"command": "faildex hook --log /l"}]}]
     both = {
         "hooks": {
-            "PreToolUse": [{"matcher": "Bash", "hooks": [OTHER, {"command": "faildex hook"}]}],
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [OTHER, {"command": "faildex hook --agent claude"}]}
+            ],
             "PostToolUseFailure": post,
         }
     }
@@ -144,6 +165,21 @@ def test_faildex_under_both_events_loses_only_the_pre_tool_use_one(home, tmp_pat
     }
     assert len(_backups(home)) == 1
     assert _link(home, tmp_path).status == "already"
+
+
+def test_hand_written_hooks_under_both_events_stay(home, tmp_path):
+    both = {
+        "hooks": {
+            "PreToolUse": [{"matcher": "Bash", "hooks": [OTHER, {"command": "faildex hook"}]}],
+            "PostToolUseFailure": [
+                {"matcher": "Bash", "hooks": [{"command": "faildex hook --log /l"}]}
+            ],
+        }
+    }
+    path = _write(home, both)
+    before = path.read_bytes()
+    assert _link(home, tmp_path).status == "already"
+    assert path.read_bytes() == before and _backups(home) == []
 
 
 def test_only_post_tool_use_failure_is_already(home, tmp_path):
@@ -162,7 +198,10 @@ def test_remove_takes_ours_out_of_both_events_and_drops_empty_ones(home, tmp_pat
             "model": "opus",
             "hooks": {
                 "PreToolUse": [
-                    {"matcher": "Bash", "hooks": [OTHER, {"command": "faildex hook --log x"}]}
+                    {
+                        "matcher": "Bash",
+                        "hooks": [OTHER, {"command": "faildex hook --agent claude --log x"}],
+                    }
                 ],
                 "PostToolUseFailure": [{"matcher": "Bash", "hooks": [dict(OURS)]}],
                 "Stop": [{"hooks": [OTHER]}],

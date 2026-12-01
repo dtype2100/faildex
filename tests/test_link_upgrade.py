@@ -451,3 +451,72 @@ def test_exact_copies_of_a_link_hook_become_one(env, capsys, agent):
     expected = _managed(agent, program, " --log /x/l").replace("AAAA", encoded)
     assert _faildex_commands(path, event) == [expected]
     assert _rows(out, agent) == []
+
+
+# Review r1: moving and taking out go through the same check as updating.
+
+BEFORE = {"claude": "PreToolUse", "codex": "PreToolUse", "cursor": "beforeShellExecution"}
+
+
+def _pre_entries(agent, commands):
+    if agent == "claude":
+        return [{"matcher": "Bash", "hooks": [_claude_entry(c) for c in commands]}]
+    if agent == "codex":
+        return [{"matcher": "Bash", "hooks": [_claude_entry(c)]} for c in commands]
+    return [{"command": c} for c in commands]
+
+
+def _pre_hooks(agent):
+    """(hand-written, link hook with an option link does not carry over, link hook) before
+    a shell command."""
+    if agent == "claude":
+        return (
+            f"{OLD} hook --store /x/pre",
+            f"{OLD} hook --agent claude --colour pre",
+            "faildex hook --agent claude",
+        )
+    return (
+        f"{OLD} hook --event pre-shell --log /x/l",
+        f"{OLD} hook --agent {agent} --event pre-shell --colour x",
+        f"faildex hook --agent {agent} --event pre-shell",
+    )
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "cursor"])
+def test_faildex_hooks_link_did_not_write_stay_before_a_shell_command(env, capsys, agent):
+    home, rules, program, _ = env
+    hand, odd, ours = _pre_hooks(agent)
+    path = _settings(home) if agent == "claude" else _hooks_file(home, agent)
+    _write(path, {"hooks": {BEFORE[agent]: _pre_entries(agent, [hand, odd, ours])}})
+
+    out = _link(capsys, rules)
+
+    assert _faildex_commands(path, BEFORE[agent]) == [hand, odd]  # the link hook went
+    rows = _rows(out, agent)
+    assert len(rows) == 2
+    assert any(hand in r and BEFORE[agent] in r for r in rows)
+    assert any(odd in r and "--colour" in r for r in rows)
+    if agent == "claude":  # the link hook moved after a failure, as before
+        assert _faildex_commands(path, "PostToolUseFailure") == [f"{program} hook --agent claude"]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "cursor"])
+@pytest.mark.parametrize("how", [["--remove"], ["--no-hooks"]])
+def test_remove_and_no_hooks_keep_hooks_link_did_not_write(env, capsys, agent, how):
+    home, rules, *_ = env
+    event_option = "" if agent == "claude" else " --event session-start"
+    hand = f"{OLD} hook{event_option} --store /x/s"
+    odd = _managed(agent, OLD, " --colour x")
+    path, event = _place(home, agent, [_managed(agent, OLD), hand, odd])
+    pre_hand, pre_odd, pre_ours = _pre_hooks(agent)
+    data = json.loads(path.read_text())
+    data["hooks"][BEFORE[agent]] = _pre_entries(agent, [pre_hand, pre_odd, pre_ours])
+    _write(path, data)
+
+    out = _link(capsys, rules, *how)
+
+    assert _faildex_commands(path, event) == [hand, odd]
+    assert _faildex_commands(path, BEFORE[agent]) == [pre_hand, pre_odd]
+    rows = _rows(out, agent)
+    for command in (hand, odd, pre_hand, pre_odd):
+        assert sum(command in r for r in rows) == 1, command
