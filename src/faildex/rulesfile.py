@@ -82,6 +82,20 @@ def stage(target: Path, data: bytes) -> str:
     return tmp
 
 
+def write(path: Path, data: bytes) -> None:
+    """Put `data` in a file through a temporary file beside it (`stage`), keeping the
+    file's permissions (a new file: `0o666 & ~umask`), its folder made when missing.
+    A reader sees the old file or the new one; on failure no temporary file is left."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = stage(path, data)
+    try:
+        _replace(tmp, path)
+    except BaseException:
+        _unlink(tmp)
+        raise
+
+
 def _unlink(tmp: str) -> None:
     try:
         os.unlink(tmp)

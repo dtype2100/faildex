@@ -75,7 +75,10 @@ def origin() -> str:
 
 
 def save(lang: str) -> Path:
-    """Write the language into the config file, keeping any other settings in it."""
+    """Write the language into the config file, keeping any other settings in it and the
+    file's permissions (`rulesfile.write`)."""
+    from faildex.rulesfile import write
+
     path = config_path()
     data: dict = {}
     if path.is_file():
@@ -84,10 +87,7 @@ def save(lang: str) -> Path:
             raise ValueError(f"{path} does not hold a JSON object")
         data = loaded
     data["lang"] = lang
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    write(path, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
     return path
 
 

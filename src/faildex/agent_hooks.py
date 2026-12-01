@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from faildex.rulesfile import write
+
 # A path made of these characters alone means the same to every shell a hook runner uses.
 _SHELL_SAFE = re.compile(r"[A-Za-z0-9_./+-]+")
 
@@ -329,22 +331,6 @@ def _manage(
     return _walk(entries, visit), bool(written)
 
 
-def _write(path: Path, body: bytes) -> None:
-    """Put `body` in a hooks file through a temporary file beside it, keeping the file's
-    permissions (a new file gets `0o666 & ~umask`; `rulesfile.stage`): a settings file
-    others may read stays readable to them."""
-    from faildex.index import _replace
-    from faildex.rulesfile import _unlink, stage
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = stage(path, body)
-    try:
-        _replace(tmp, path)
-    except BaseException:
-        _unlink(tmp)
-        raise
-
-
 def backups(path: Path) -> list[Path]:
     """The backups `faildex link` made of a hooks file (`<name>.faildex-backup-<ns>`),
     oldest first: regular files only, never a symlink, whatever it points at."""
@@ -502,7 +488,7 @@ def configure(
             return ("would remove" if remove else WOULD[status]), ""
         if path.exists():
             shutil.copy2(path, path.with_name(f"{path.name}.faildex-backup-{time.time_ns()}"))
-        _write(path, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
+        write(path, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
         note = (
             "review and trust new hooks in Codex /hooks" if agent == "codex" and not remove else ""
         )
@@ -745,7 +731,7 @@ def configure_claude(
         body = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         if path.exists():
             shutil.copy2(path, path.with_name(f"{path.name}.faildex-backup-{time.time_ns()}"))
-        _write(path, body)
+        write(path, body)
         if remove:
             return "removed", ""
         return (
