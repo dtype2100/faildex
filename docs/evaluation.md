@@ -219,7 +219,8 @@ was built, and what was not measured.
   itself, a glob that matched nothing or a word starting with `=` (zsh stops the
   line before any program runs): it is the same failure whatever the line runs,
   so it is counted across every command and told as `zsh`'s, as `faildex check`
-  counts and tells it.
+  counts and tells it, also on a line with no command template (`for`, `if`, `[`,
+  a first word starting with `=`).
 - **Other sessions only.** The session the hook runs in and its subagents
   (`<session>/agent-*`) are left out of the session count, the call count and the
   recoveries, so a failure a refresh has just stored is no precedent for itself

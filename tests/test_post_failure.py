@@ -606,3 +606,28 @@ def test_a_shell_error_leaves_out_the_hooks_own_session(shell_seeded):
     assert _said(
         respond(_failed("cat ./logs/*.log", GLOB_NOW, "someone-else"), shell_seeded, min_sessions=3)
     )
+
+
+SHELL_SYNTAX = {
+    "for loop": ('for f in ./logs/*.log; do echo "$f"; done', GLOB_NOW),
+    "if": ("if ls ./logs/*.log; then echo y; fi", GLOB_NOW),
+    "test bracket": ('[ "$a" == b ]', "(eval):1: = not found"),
+    "first word starts with =": ("===== hello", "(eval):1: ==== not found"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SHELL_SYNTAX))
+def test_a_shell_error_on_a_line_with_no_command_template_is_told(shell_seeded, case):
+    """`for`, `if`, `[` and a first word starting with `=` give no command template, but
+    the shell's own error is still the shell's, counted across every command."""
+    command, error = SHELL_SYNTAX[case]
+    data = _said(respond(_failed(command, error, "someone-else"), shell_seeded))
+    assert data["systemMessage"].startswith("faildex: `zsh` failed with ")
+
+
+def test_another_error_on_a_line_with_no_command_template_stays_silent(shell_seeded):
+    line = "for f in a b; do qa2-nothing; done"
+    assert (
+        respond(_failed(line, "zsh: command not found: qa2-nothing", "someone-else"), shell_seeded)
+        == ""
+    )

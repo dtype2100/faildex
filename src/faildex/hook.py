@@ -174,6 +174,7 @@ def _failed_call(payload: dict):
     """The store's record of the failed Bash call a PostToolUseFailure payload reports,
     with a failure key and a command; None for anything to stay silent about."""
     from faildex.adapters.claude_code import failed_call
+    from faildex.normalize import shell_sig
 
     if _shell_command(payload) is None:
         return None
@@ -184,7 +185,11 @@ def _failed_call(payload: dict):
     record = failed_call(
         payload["tool_input"]["command"], error, session if isinstance(session, str) else ""
     )
-    if record.command is None or record.failure is None or record.exit_code in STOPPED:
+    if record.failure is None or record.exit_code in STOPPED:
+        return None
+    if record.command is None and not shell_sig(record.failure[0]):
+        # No command template (`for`, `if`, `[`, a first word starting with `=`): only an
+        # error of the shell itself, counted whatever the command, can be looked up.
         return None
     return record
 
