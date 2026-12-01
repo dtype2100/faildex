@@ -294,3 +294,17 @@ def select(rows: dict, hints: dict, rules: str, latest) -> Picks:
         sessions.setdefault(shell_sig(row["sig"]) or row["sig"], set()).add(row["session"])
     not_template = sum(1 for sig, seen in sessions.items() if len(seen) >= 2 and sig not in claims)
     return Picks(picked, dict(excluded), conflicts, not_template)
+
+
+_FAILED = """
+MATCH (e:ErrorSig)<-[:FAILED_WITH]-(f:Call)<-[:HAS_CALL]-(s:Session)
+RETURN f.id AS call, e.sig AS sig, s.id AS session, f.source_path AS path, f.source_line AS line
+"""
+_TIMES = "MATCH (c:Call) WHERE c.ts IS NOT NULL RETURN c.ts AS ts"
+
+
+def from_store(db, hints: dict, rules: str) -> Picks:
+    """`select` over a store: its failed calls, its newest call's time, and its hints."""
+    rows = {row["call"]: row for row in db.execute(_FAILED)}
+    times = [when for when in (moment(row["ts"]) for row in db.execute(_TIMES)) if when]
+    return select(rows, hints, rules, max(times) if times else None)

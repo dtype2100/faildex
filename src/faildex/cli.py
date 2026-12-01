@@ -102,8 +102,93 @@ def _store_overview(db, store_path: Path) -> tuple[str, bool, int, int]:
     return t("rules.label.store", path=_display_store_path(store_path)), False, sessions, failed
 
 
+def _check_rules_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Usage errors of `faildex rules` (exit code 2), before anything is read."""
+    if args.auto and args.to is None:
+        parser.error(t("err.auto_needs_to"))
+    if args.auto and args.approve:
+        parser.error(t("err.auto_numbers"))
+    if not args.auto and args.approve == []:
+        parser.error(t("err.approve_numbers"))
+    if args.expect is not None and not (args.auto and args.approve is not None):
+        parser.error(t("err.expect_needs_auto"))
+    if args.to is None:
+        args.to = Path("faildex-rules.md")
+
+
+def _auto_rules(args: argparse.Namespace) -> int:
+    """`faildex rules --auto`: the rules faildex can write an exact Fix for, picked by
+    `autorule.select` from the store and its hints; nothing is written."""
+    import sys
+
+    from faildex import hints, index
+    from faildex.autorule import REASONS, from_store
+    from faildex.insight import safe_console_text
+
+    store_suffix = f" --store {_shell_path(args.store)}" if args.store_given else ""
+    need_ingest = t("err.auto_need_ingest", command=f"faildex ingest{store_suffix}")
+    found = hints.usable(args.store)
+    if found is None:
+        print(t("err.prefix", message=need_ingest))
+        return 1
+    fingerprint = index.fingerprint(args.store)
+    target = Path(args.to).resolve()
+    rules = target.read_bytes().decode("utf-8", errors="replace") if target.is_file() else ""
+    db = _open(args)
+    if db is None:
+        return 1
+    try:
+        picks = from_store(db, found, rules)
+        label = _store_overview(db, args.store)[0]
+    finally:
+        db.close()
+    if index.fingerprint(args.store) != fingerprint:
+        print(t("err.prefix", message=need_ingest))  # an ingest came in while reading
+        return 1
+
+    from faildex.autorule import MAX_PICKS, MIN_CONVERSATIONS, RECENT_DAYS
+
+    lines = []
+    if picks.picked:
+        lines.append(t("auto.head", label=label, count=len(picks.picked), id=picks.list_id))
+    else:
+        lines.append(t("auto.none", label=label))
+    for number, unit in enumerate(picks.picked, start=1):
+        counts = t("auto.counts", sessions=len(unit.conversations), calls=unit.calls)
+        lines.append("")
+        lines.append(f"{number}. `{unit.tool}` fails with `{unit.sig}` — {counts}")
+        lines.append(f"   {t('auto.fix')} {unit.fix()}")
+    reasons = [
+        t(
+            f"auto.reason.{name}",
+            count=picks.excluded[name],
+            days=RECENT_DAYS,
+            sessions=MIN_CONVERSATIONS,
+            cap=MAX_PICKS,
+        )
+        for name in REASONS
+        if picks.excluded[name]
+    ]
+    reasons.append(t("auto.not_template", count=picks.not_template))
+    lines.append("")
+    lines.append(t("auto.left_out", reasons=", ".join(reasons)))
+    if picks.conflicts:
+        lines.append(t("auto.conflicts", sigs="; ".join(f"`{sig}`" for sig in picks.conflicts)))
+    if picks.picked:
+        command = (
+            f"faildex rules --auto --approve --expect {picks.list_id}{store_suffix}"
+            f" --to {_shell_path(args.to)}"
+        )
+        lines.append(t("auto.write", count=len(picks.picked), command=command))
+    print(safe_console_text("\n".join(lines), sys.stdout))
+    return 0
+
+
 def _rules(args: argparse.Namespace) -> int:
     import sys
+
+    if args.auto:
+        return _auto_rules(args)
 
     from faildex.insight import approve, proposals, render, safe_console_text, use_color
     from faildex.store import PRIVATE_STORE
@@ -748,8 +833,10 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     evaluate.set_defaults(run=_eval)
 
     rules = add("rules")
-    rules.add_argument("--approve", type=int, nargs="+", metavar="N", help=t("opt.rules.approve"))
-    rules.add_argument("--to", type=_path, default=Path("faildex-rules.md"), help=t("opt.rules.to"))
+    rules.add_argument("--approve", type=int, nargs="*", metavar="N", help=t("opt.rules.approve"))
+    rules.add_argument("--auto", action="store_true", help=t("opt.rules.auto"))
+    rules.add_argument("--expect", metavar="ID", help=t("opt.rules.expect"))
+    rules.add_argument("--to", type=_path, default=None, help=t("opt.rules.to"))
     rules.add_argument("--evidence", action="store_true", help=t("opt.rules.evidence"))
     rules.set_defaults(run=_rules)
 
@@ -936,6 +1023,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.command:
         parser.print_help()
         return 0
+    if args.command == "rules":
+        _check_rules_options(args, commands["rules"])
     args.lang_option = option
     args.store_given = getattr(args, "store", None) is not None
     if getattr(args, "store", "set") is None and args.command != "hook":
