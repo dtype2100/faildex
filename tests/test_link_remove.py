@@ -43,7 +43,7 @@ def _run(capsys, *options) -> str:
 
 
 def _backups(home: Path) -> set[str]:
-    return {str(p.relative_to(home)) for p in home.rglob("*") if ".faildex-backup-" in p.name}
+    return {p.relative_to(home).as_posix() for p in home.rglob("*") if ".faildex-backup-" in p.name}
 
 
 def test_remove_leaves_the_settings_files_and_every_backup_and_says_so(home, tmp_path, capsys):
