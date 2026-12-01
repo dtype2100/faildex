@@ -46,24 +46,106 @@ LINES = [
     "cd web",
     "Get-ChildItem -Recurse",
     "git diff\ngit status",
+    # review S4 (Codex, agy)
+    "git -C project status",
+    "sudo --user root git status",
+    "sudo -u root -- git status",
+    'FOO="a b" git status',
+    "FOO='a b' BAR=$(pwd) git status",
+    "env -u HOME git status",
+    "env -C /tmp git status",
+    "stdbuf -o 0 git status",
+    "stdbuf -oL git status",
+    "nice -n 5 git status",
+    "timeout -s KILL 5 git status",
+    "export A=1 && git status",
+    "ls |& grep x",
+    "(cd x && git status)",
+    "{ git status; }",
+    "git status # look first",
+    "echo hi && git status",
+    "echo hi",
+    "true",
+    "npm run build",
+    "uv run pytest -q",
+    "python -m pytest -x",
+    "python3 app.py",
+    "git status | tee log.txt",
+    "rg foo | wc -l",
+    "cat <<EOF\nx\nEOF\ngit status",
+    "git commit -m 'fix: a; b && c'",
+    'echo "a && b" ; git push',
+    "/usr/bin/git status",
+    "git.exe status",
+    "README.md",
+    "if true; then git status; fi",
 ]
 
 
-def test_the_notice_demo_reads_a_line_as_the_cli_does(public_copy):
-    """A16: the page looked up only the first word ('cd', 'sudo', 'FOO=1')."""
-    db = open_store(public_copy)
-    try:
-        known = sorted(r["t"] for r in db.execute("MATCH (k:Command) RETURN k.template AS t"))
-    finally:
-        db.close()
+def test_the_notice_demo_reads_a_line_as_the_cli_does():
+    """A16 and review S4: the page reads a line as normalize.command_templates does."""
     shown = _node(
-        "console.log(JSON.stringify(input.lines.map((l) => g.lineTemplates(l, input.known))));",
-        {"lines": LINES, "known": known},
+        "console.log(JSON.stringify(input.map((l) => g.lineTemplates(l))));", LINES
     )
     for line, js in zip(LINES, shown):
-        expected = [t for t in command_templates(line) if t in known]
-        assert [t for t in js if t in known] == expected, line
-    assert shown[LINES.index("cd x && git status")][0] == "git status"
+        assert js == command_templates(line), line
+
+
+def test_the_notice_demo_gives_the_hook_s_notice_for_a_line(public_copy):
+    """Review S4: not only the templates, the notice itself. For each line the page shows
+    the notice of the first command of the line with a recurring failure, as the hook
+    words it (from a session not in the store); a line with none gets none."""
+    from types import SimpleNamespace
+
+    from faildex.hook import _post_warning
+    from faildex.insight import failures
+
+    site = SITE
+    if not shutil.which("node") or not (site / "vendor" / "relate_bg.wasm").is_file():
+        pytest.skip("run `make site` first (needs Node)")
+    if not (site / "data.json").is_file():
+        pytest.skip("run `make site` first")
+    db = open_store(public_copy)
+    try:
+        def said(command):
+            out = {}
+            for sig, item in failures(db, command).items():
+                record = SimpleNamespace(command=command, failure=(sig, item.kind), compound=False,
+                                         session_id="demo", session_key="claude-code:demo")
+                found = _post_warning(db, record, 2)
+                if found:
+                    out[sig] = found[1]
+            return out
+
+        expected = {}
+        for line in LINES:
+            looked = command_templates(line)
+            speaking = next((c for c in looked if said(c)), looked[0] if looked else None)
+            expected[line] = {"template": speaking, "notices": said(speaking) if speaking else {}}
+    finally:
+        db.close()
+    out = subprocess.run(["node", str(site / "check.mjs"), "--lines", *LINES],
+                         capture_output=True, text=True, check=True, timeout=300)
+    shown = json.loads(out.stdout)["lines"]
+    for line in LINES:
+        got = shown[line]
+        assert got["template"] == expected[line]["template"], line
+        assert {n["known_failure"]: n["notice"] for n in got["notices"]} == expected[line]["notices"], line
+    assert sum(1 for v in expected.values() if v["notices"]) >= 10
+
+
+def test_check_mjs_reads_the_cli_s_command_counts(public_copy):
+    """Review S4: site/check.mjs also reports export-web's failure_commands."""
+    if not shutil.which("node") or not (SITE / "vendor" / "relate_bg.wasm").is_file():
+        pytest.skip("run `make site` first (needs Node)")
+    db = open_store(public_copy)
+    try:
+        data = export(db)
+    finally:
+        db.close()
+    out = subprocess.run(["node", str(SITE / "check.mjs")], capture_output=True, text=True,
+                         check=True, timeout=300)
+    assert json.loads(out.stdout)["failure_commands"] == data["failure_commands"]
 
 
 def test_query_values_that_are_objects_are_shown_as_json():

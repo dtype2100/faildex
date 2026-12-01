@@ -397,7 +397,7 @@
 
 <script type="module">
 import init, { RelateDb } from "./vendor/relate.js";
-import { load, run, evaluate, notices, shellSig, Q, lineTemplates, cellText, commandLabel } from "./graph.js";
+import { load, run, evaluate, notices, shellSig, Q, lineNotices, cellText, commandLabel } from "./graph.js";
 import { LANGS, applyStatic, lang, switchTo, t } from "./i18n.js";
 
 applyStatic();
@@ -807,10 +807,8 @@ async function main() {
     const line = $("cmd").value;
     // Every command of the line, as the CLI reads it (`cd x && git status` is `git status`);
     // the first one with a known failure speaks, as `faildex check` lists them.
-    const looked = lineTemplates(line, templates);
+    const { looked, template, notices: known } = lineNotices(db, run, line);
     if (!looked.length) { $("term").innerHTML = `<span class="dim">${t("check.type")}</span>`; $("check-note").textContent = ""; return; }
-    const template = looked.find((c) => notices(db, run, c).length) || looked[0];
-    const known = notices(db, run, template);
     const shown = esc(line.trim() || template);
     if (!known.length) {
       const all = looked.join(", ");

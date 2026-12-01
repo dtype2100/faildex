@@ -238,69 +238,270 @@ export function notices(db, run, command, minSessions = 2) {
 }
 
 // ---- reading a command line the way the CLI does (normalize.command_templates), for the
-// notice demo: every simple command of a line, so `cd x && git status` and `sudo git status`
-// are looked up as `git status`. A lighter reading than the CLI's; tests keep them equal on
-// the lines the page offers and the common shapes.
-const WRAPPERS = new Set(["command", "env", "nice", "nohup", "setsid", "stdbuf", "sudo", "time", "timeout"]);
-const WITH_VALUE = { sudo: new Set(["-u", "-g", "-h", "-p", "-C"]), nice: new Set(["-n"]), timeout: new Set(["-s", "-k"]) };
+// notice demo: every program a line runs, so `cd x && git status`, `sudo --user root git
+// status` and `git -C project status` are all looked up as `git status`. A port of the
+// CLI's rules (quotes, wrappers and their option values, subcommands, pipes); tests
+// compare it with normalize.command_templates and the notice with the hook's.
+const SUBCOMMANDS = Object.fromEntries(Object.entries({
+  git: "add am apply bisect blame branch checkout cherry-pick clean clone commit config describe diff fetch grep init lfs log ls-files ls-remote merge mv pull push rebase reflog remote reset restore rev-parse revert rm show stash status submodule switch tag worktree",
+  gh: "api auth gist issue pr release repo run search secret workflow",
+  uv: "add build init lock pip publish python remove run sync tool venv",
+  npm: "add audit build ci exec init install link publish remove run start test update",
+  pnpm: "add audit build exec init install link publish remove run start test update",
+  yarn: "add audit build exec init install link publish remove run start test upgrade",
+  docker: "build compose exec images logs ps pull push rm rmi run start stop",
+  cargo: "add bench build check clippy doc fmt install run test update",
+  kubectl: "apply delete describe exec get logs rollout",
+  brew: "info install list search uninstall update upgrade",
+  pip: "download freeze install list show uninstall",
+  pip3: "download freeze install list show uninstall",
+  go: "build fmt get install mod run test vet",
+  poetry: "add install lock run update",
+  conda: "activate create env install list",
+  dotnet: "add build new publish restore run test",
+  apt: "install remove update upgrade",
+  "apt-get": "install remove update upgrade",
+  systemctl: "daemon-reload disable enable is-active restart start status stop",
+  hf: "auth download repo upload",
+}).map(([tool, names]) => [tool, new Set(names.split(" "))]));
+const RUNNERS = new Set(["pytest", "ruff", "python", "python3", "mypy", "pyright", "black", "isort", "pre-commit", "faildex"]);
+const MODULES = new Set(["pytest", "venv", "pip", "unittest", "http.server", "json.tool", "build", "ruff", "mypy"]);
+const SKIP_PROGRAMS = new Set(["cd", "export", "set", "source", "pushd", "popd", "true", "echo"]);
+const OUTPUT_ONLY = new Set(["echo", "true"]);
+const WRAPPERS = new Set(["sudo", "time", "env", "nohup", "command", "timeout", "setsid", "nice", "stdbuf"]);
+const WRAPPER_VALUE_FLAGS = {
+  sudo: new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-T", "-R", "--user", "--group", "--close-from", "--host", "--prompt", "--role", "--type", "--other-user", "--chdir", "--command-timeout", "--chroot"]),
+  time: new Set(["-o", "-f", "--output", "--format"]),
+  env: new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
+  timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+  nice: new Set(["-n", "--adjustment"]),
+  stdbuf: new Set(["-i", "-o", "-e", "--input", "--output", "--error"]),
+};
+const KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "function", "foreach", "try", "catch", "finally", "break", "continue", "return", "declare", "local", "read", "mapfile", "exit", "false", "import", "from", "param", "switch"]);
+const VALUE_FLAGS = new Set(["-C", "-c", "-n", "-H", "--namespace", "--context", "--git-dir", "--work-tree"]);
+const COMMAND_NAME = /^[A-Za-z_](?:[\w.\-]*[A-Za-z0-9_])?$/;
+const DATA_FILE = /\.(md|txt|json|ya?ml|toml|cs|cpp|c|h|js|ts|html|css|csv|log|xml)$/i;
+const WRAPPER_ARG = /^(-.*|\d+(\.\d+)?[smhd]?)$/;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const REDIRECT = /[<>|]/;
 
-function splitTopLevel(line) {
-  // Pipelines of a line, each a list of commands, split at unquoted && || ; & | and newlines.
-  const pipelines = [[]];
-  let word = "", quote = null;
-  const cut = (newPipeline) => {
-    pipelines[pipelines.length - 1].push(word);
-    word = "";
-    if (newPipeline) pipelines.push([]);
-  };
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i], next = line[i + 1];
-    if (quote) { if (ch === quote) quote = null; word += ch; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; word += ch; continue; }
-    if (ch === "\\") { word += ch + (next ?? ""); i++; continue; }
-    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) { cut(true); i++; continue; }
-    if (ch === ";" || ch === "\n") { cut(true); continue; }
-    if (ch === "|" && next !== "&") { cut(false); continue; }
-    if (ch === "&" && next !== ">" && line[i - 1] !== ">" && line[i - 1] !== "<") { cut(true); continue; }
-    word += ch;
+function shlexSplit(text) {
+  // Python's shlex.split (POSIX): quotes group, a backslash escapes outside quotes and
+  // only \ and " inside double quotes; unbalanced quotes fall back to plain words.
+  const out = [];
+  let word = null, quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote === "'") { if (ch === "'") quote = null; else word += ch; continue; }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && (text[i + 1] === '"' || text[i + 1] === "\\")) word += text[++i];
+      else word += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) { if (word !== null) { out.push(word); word = null; } continue; }
+    if (word === null) word = "";
+    if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === "\\") { if (i + 1 < text.length) word += text[++i]; }
+    else word += ch;
   }
-  cut(false);
-  return pipelines.map((p) => p.map((c) => c.trim().replace(/^[({]\s*/, "").replace(/\s*[)}]$/, "").trim()).filter(Boolean)).filter((p) => p.length);
+  if (quote) return text.split(/\s+/).filter(Boolean);
+  if (word !== null) out.push(word);
+  return out;
 }
 
-function program(command) {
-  // The command with leading assignments and wrapper words (and their options) taken off.
-  const words = command.split(/\s+/).filter(Boolean);
-  let i = 0;
-  while (i < words.length) {
-    if (ASSIGNMENT.test(words[i])) { i++; continue; }
-    const wrapper = words[i];
-    if (!WRAPPERS.has(wrapper)) break;
-    i++;
-    while (i < words.length) {
-      const w = words[i];
-      if (WITH_VALUE[wrapper]?.has(w)) { i += 2; continue; }
-      if (w.startsWith("-") || ASSIGNMENT.test(w)) { i++; continue; }
-      if (wrapper === "timeout" && /^\d+(\.\d+)?[smhd]?$/.test(w)) { i++; continue; }
-      break;
+function segmentsOf(command) {
+  // normalize._segments: split at ; && || and newlines outside quotes, $( ), ( ) and { }.
+  const parts = [];
+  let current = "", depth = 0, quote = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"') { current += ch + (command[i + 1] ?? ""); i++; continue; }
+      if (ch === quote) quote = null;
+      current += ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length && command[i + 1] !== "\n") { current += ch + command[i + 1]; i++; continue; }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      if (!(ch === "'" && i && /[A-Za-z0-9]/.test(command[i - 1]))) quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/.test(command[i - 1]))) {
+      const end = command.indexOf("\n", i);
+      if (end < 0) break;
+      current += " ";
+      i = end - 1;
+      continue;
+    }
+    if (ch === "(" || ch === "{") depth++;
+    else if (ch === ")" || ch === "}") depth = Math.max(0, depth - 1);
+    else if (depth === 0) {
+      const two = command.slice(i, i + 2);
+      const width = two === "&&" || two === "||" ? 2 : ch === ";" || ch === "\n" ? 1 : 0;
+      if (width) { parts.push(current); current = ""; i += width - 1; continue; }
+    }
+    current += ch;
+  }
+  parts.push(current);
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+function stripAssignments(segment) {
+  // normalize._strip_assignments: leading NAME=value words, a value quoted or a $( ).
+  let pos = 0;
+  const n = segment.length;
+  while (pos < n) {
+    const m = ASSIGNMENT.exec(segment.slice(pos));
+    if (!m) break;
+    let i = pos + m[0].length, depth = 0, quote = null;
+    while (i < n) {
+      const ch = segment[i];
+      if (quote) { if (ch === quote) quote = null; }
+      else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
+      else if (ch === "(") depth++;
+      else if (ch === ")") depth = Math.max(0, depth - 1);
+      else if (/\s/.test(ch) && depth === 0) break;
+      i++;
+    }
+    while (i < n && /\s/.test(segment[i])) i++;
+    pos = i;
+  }
+  return segment.slice(pos);
+}
+
+function peelGroup(segment) {
+  let lo = 0, hi = segment.length;
+  while (hi - lo >= 2 && !segment.startsWith("((", lo)) {
+    const pair = segment[lo] + segment[hi - 1];
+    if (pair !== "()" && pair !== "{}") break;
+    const inner = segment.slice(lo + 1, hi - 1);
+    if ([";", "\n", "&&", "||"].some((sep) => inner.includes(sep))) break;
+    lo++; hi--;
+    while (lo < hi && /\s/.test(segment[lo])) lo++;
+    while (hi > lo && /\s/.test(segment[hi - 1])) hi--;
+  }
+  return segment.slice(lo, hi);
+}
+
+function commandsOf(command) {
+  // normalize._commands: the simple commands, with ( ... ) and { ...; } groups opened up.
+  const out = [];
+  const stack = [[true, command]];
+  while (stack.length) {
+    const [isChunk, item] = stack.pop();
+    if (!isChunk) { out.push(item); continue; }
+    const children = [];
+    for (let segment of segmentsOf(item)) {
+      segment = peelGroup(stripAssignments(segment));
+      if (!segment) continue;
+      const ends = segment[0] + segment[segment.length - 1];
+      const grouped = (ends === "()" || ends === "{}") && !segment.startsWith("((");
+      children.push(grouped ? [true, segment.slice(1, -1)] : [false, segment]);
+    }
+    stack.push(...children.reverse());
+  }
+  return out;
+}
+
+const programOf = (token) => {
+  const name = token.split(/[\\/]/).pop();
+  return name.toLowerCase().endsWith(".exe") ? name.slice(0, -4) : name;
+};
+
+function positional(tokens) {
+  const out = [];
+  let skip = false;
+  for (const token of tokens) {
+    if (skip) skip = false;
+    else if (VALUE_FLAGS.has(token)) skip = true;
+    else if (!token.startsWith("-") && !REDIRECT.test(token)) out.push(token);
+  }
+  return out;
+}
+
+function segmentTemplate(segment) {
+  // normalize._segment_template: [template, skipped setup program].
+  let tokens = shlexSplit(segment).filter((t) => !ASSIGNMENT.test(t));
+  while (tokens.length && WRAPPERS.has(programOf(tokens[0]))) {
+    const takesValue = WRAPPER_VALUE_FLAGS[programOf(tokens[0])] || new Set();
+    tokens = tokens.slice(1);
+    while (tokens.length) {
+      if (takesValue.has(tokens[0])) tokens = tokens.slice(2);
+      else if (WRAPPER_ARG.test(tokens[0]) || ASSIGNMENT.test(tokens[0])) tokens = tokens.slice(1);
+      else break;
     }
   }
-  return words.slice(i).join(" ");
+  if (!tokens.length || tokens[0].startsWith("#") || tokens[0].startsWith("$") || tokens[1] === "()"
+      || (tokens[1] === "(" && tokens[2] === ")") || tokens[0] === "function") return [null, null];
+  const program = programOf(tokens[0]);
+  if (!COMMAND_NAME.test(program) || DATA_FILE.test(program) || KEYWORDS.has(program)) return [null, null];
+  if (SKIP_PROGRAMS.has(program)) return [null, program];
+  const args = positional(tokens.slice(1));
+  if (["python", "python3", "py"].includes(program) && tokens.includes("-m")) {
+    const module = tokens[tokens.indexOf("-m") + 1] || "";
+    return [`${program} -m ${MODULES.has(module) ? module : ""}`.trim(), null];
+  }
+  if (program === "uv" && args[0] === "run" && args.length > 1) {
+    const inner = programOf(args[1]);
+    return [RUNNERS.has(inner) ? `uv run ${inner}` : "uv run", null];
+  }
+  const sub = args.find((a) => SUBCOMMANDS[program]?.has(a));
+  return [sub ? `${program} ${sub}` : program, null];
 }
 
-export function lineTemplates(line, known) {
-  const pipelines = splitTopLevel(String(line || ""));
-  const firsts = [], rest = [];
-  for (const p of pipelines) p.forEach((c, i) => (i === 0 ? firsts : rest).push(program(c)));
-  const templateOf = (s) => {
-    let best = null;
-    for (const t of known) if ((s === t || s.startsWith(`${t} `)) && (!best || t.length > best.length)) best = t;
-    return best || s.split(" ")[0] || "";
-  };
-  let found = [...firsts, ...rest].filter(Boolean).map(templateOf).filter(Boolean);
-  if (found.some((t) => t !== "cd")) found = found.filter((t) => t !== "cd");
-  return found.filter((t, i) => found.indexOf(t) === i);
+function pipeParts(segment) {
+  const parts = [];
+  let start = 0, depth = 0, quote = null;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (quote) { if (ch === "\\" && quote === '"') i++; else if (ch === quote) quote = null; continue; }
+    if (ch === "\\") { i++; continue; }
+    if (ch === "'" || ch === '"' || ch === "`") { if (!(ch === "'" && i && /[A-Za-z0-9]/.test(segment[i - 1]))) quote = ch; continue; }
+    if (ch === "(" || ch === "{") depth++;
+    else if (ch === ")" || ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === "|" && depth === 0) {
+      if (segment[i + 1] === "|") { i++; continue; }
+      if (i && (segment[i - 1] === "|" || segment[i - 1] === ">")) continue;
+      parts.push(segment.slice(start, i));
+      start = i + (segment[i + 1] === "&" ? 2 : 1);
+      i = start - 1;
+    }
+  }
+  parts.push(segment.slice(start));
+  return parts.map((p) => p.trim());
+}
+
+export function lineTemplates(line) {
+  const command = String(line || "");
+  if (command.includes("<<")) return []; // a heredoc line is not read, as the CLI does not
+  const found = [], piped = [];
+  let fallback = null;
+  for (const segment of commandsOf(command.replace(/^[ \t]*#.*$/gm, ""))) {
+    const [template, skipped] = segmentTemplate(segment);
+    if (template) found.push(template);
+    else if (skipped && (fallback === null || (OUTPUT_ONLY.has(skipped) && !OUTPUT_ONLY.has(fallback)))) fallback = skipped;
+    if (segment.includes("|")) {
+      for (const part of pipeParts(segment).slice(1)) {
+        for (const sub of commandsOf(part)) {
+          const [t, s] = segmentTemplate(sub);
+          if (t || OUTPUT_ONLY.has(s)) piped.push(t || s);
+        }
+      }
+    }
+  }
+  const all = [...found, ...piped.filter((t) => !OUTPUT_ONLY.has(t))];
+  const unique = all.filter((t, i) => all.indexOf(t) === i);
+  return unique.length ? unique : fallback ? [fallback] : [];
+}
+
+// The notice the page shows for a line: the first of its commands with a known failure
+// (as `faildex check` lists them), else silence for the first.
+export function lineNotices(db, run, line) {
+  const looked = lineTemplates(line);
+  const template = looked.find((c) => notices(db, run, c).length) || looked[0] || null;
+  return { looked, template, notices: template ? notices(db, run, template) : [] };
 }
 
 // ---- query console values: a node, path or map as JSON, a list item by item.
