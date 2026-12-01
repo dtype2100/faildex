@@ -684,6 +684,8 @@ def _ingest_logs(args: argparse.Namespace) -> int:
 
     # Written on a copy and swapped in, then the hook's index: store first, index second,
     # both before the write lock is let go, so no other ingest can come in between.
+    import relate
+
     try:
         swapped = write_store(args.store, write, after=publish)
     except NotAStore:
@@ -691,6 +693,11 @@ def _ingest_logs(args: argparse.Namespace) -> int:
         return 1
     except RecoveryFailed as err:
         print(t("err.prefix", message=t("err.recovery_failed", where=where, aside=err)))
+        return 1
+    except (OSError, relate.OperationalError) as err:
+        # A read-only store or folder: one line, and the store as it was.
+        reason = getattr(err, "strerror", None) or err
+        print(t("err.prefix", message=t("err.store_unwritable", where=where, reason=reason)))
         return 1
     if not swapped:
         print(t("err.prefix", message=t("err.store_busy", where=where)))
