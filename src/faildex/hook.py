@@ -231,8 +231,6 @@ def _precedent(source, record, min_sessions: int):
             item = source.shell_failure(shell)
         else:
             item = failures(source).get(shell)
-        if item is not None:
-            item.commands = Counter({"zsh": item.calls})
     else:
         if hasattr(source, "command_failures"):
             _, items = source.command_failures(record.command)
@@ -257,6 +255,8 @@ def _precedent(source, record, min_sessions: int):
         item,
         sessions=others,
         calls=item.calls - mine,
+        # A shell error is told as zsh's, with the calls left after the own session's.
+        commands=Counter({"zsh": item.calls - mine}) if shell else item.commands,
         fixes=fixes,
         recovered=sum(fixes.values()),
         runs=0,

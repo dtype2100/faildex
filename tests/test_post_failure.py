@@ -631,3 +631,14 @@ def test_another_error_on_a_line_with_no_command_template_stays_silent(shell_see
         respond(_failed(line, "zsh: command not found: qa2-nothing", "someone-else"), shell_seeded)
         == ""
     )
+
+
+def test_a_pooled_shell_failure_counts_its_command_without_the_hooks_own_session(shell_seeded):
+    """`me` had the glob error once: from `me`, two calls remain, and the command count
+    the words are made of says two as well."""
+    from faildex.adapters.claude_code import failed_call
+    from faildex.hook import _precedent
+
+    record = failed_call("cat ./logs/*.log", f"Exit code 1\n{GLOB_NOW}", SESSION)
+    item = _precedent(index.load(shell_seeded), record, 1)
+    assert item.calls == 2 and dict(item.commands) == {"zsh": 2}
