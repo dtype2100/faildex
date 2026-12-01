@@ -287,8 +287,15 @@ def unit_for(found: list[Unit], sig: str) -> Unit | None:
 
 
 def own_keys(found: list[Unit], unit: Unit) -> set[str]:
-    """The keys of a unit that no other unit has: the keys its rule can be written for."""
-    return {sig for sig in unit.sigs if sum(sig in other.sigs for other in found) == 1}
+    """The keys of a unit that no other unit has and whose rule fits MAX_RULE_BYTES: the
+    keys its rule can be written for (`unit_for`). A key whose rule is too long gets the
+    plain rule, so it never counts as written by the unit's rule for another key."""
+    return {
+        sig
+        for sig in unit.sigs
+        if sum(sig in other.sigs for other in found) == 1
+        and rule_bytes(unit, sig) <= MAX_RULE_BYTES
+    }
 
 
 def rule_bytes(unit: Unit, sig: str | None = None) -> int:

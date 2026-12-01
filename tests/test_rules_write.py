@@ -579,6 +579,73 @@ def test_manual_approve_together_or_apart_gives_the_same_rules(tmp_path, capsys)
     assert results[0] == results[1] == results[2]
 
 
+def _length_boundary_store(tmp_path):
+    """One unit, two keys: A (two sessions) at the root, B (ten sessions) at the unknown
+    field itself. The listed names fit A's template rule in 599 bytes; B's sessions and
+    calls take two digits each, so its template rule is 601 bytes and B gets the plain
+    rule."""
+    names = [f"{'n' * 20}{i:02d}" for i in range(15)]
+    names[0] += "x" * 17
+    listed = ", ".join(f"`{name}`" for name in names)
+    rest = f"unknown field `abcdef`, expected one of {listed}"
+    logs = tmp_path / "logs"
+    for name in ("a1", "a2"):
+        error = f"invalid arguments for navigate: (root): {rest}"
+        claude(logs / f"{name}.jsonl", name, [tool("navigate", error)], day="2026-11-20")
+    for n in range(10):
+        error = f"invalid arguments for navigate: abcdef: {rest}"
+        claude(logs / f"b{n}.jsonl", f"b{n}", [tool("navigate", error)], day="2026-11-20")
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store), "--claude", str(logs)]) == 0
+    return store
+
+
+def test_a_key_over_600_bytes_is_left_out_of_its_units_keys(tmp_path, capsys):
+    """Approving A and B in any order, together or apart, writes A's template rule and
+    B's plain rule: B, whose template rule is too long, never counts as written by A's."""
+    from faildex import hints, index
+    from faildex.autorule import own_keys, rule_bytes, store_rows, units
+    from faildex.store import open_store
+
+    store = _length_boundary_store(tmp_path)
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    a = _number(listing, "navigate: (root): unknown field")
+    b = _number(listing, "navigate: abcdef: unknown field")
+    db = open_store(store)
+    try:
+        found = units(store_rows(db)[0], hints.usable(store, index.fingerprint(store)))
+    finally:
+        db.close()
+    (unit,) = found
+    a_key, b_key = sorted(unit.sigs, key=lambda sig: unit.sigs[sig])
+    assert (rule_bytes(unit, a_key), rule_bytes(unit, b_key)) == (599, 601)
+
+    results = {}
+    for name, batches in (
+        ("together a-b", [[a, b]]),
+        ("together b-a", [[b, a]]),
+        ("apart a-b", [[a], [b]]),
+        ("apart b-a", [[b], [a]]),
+    ):
+        to = tmp_path / f"{name}.md"
+        for numbers in batches:
+            argv = ("rules", "--approve", *numbers, "--store", str(store), "--to", str(to))
+            assert _run(capsys, *argv)[0] == 0
+        results[name] = _rules_of(to)
+    kinds = {
+        name: sorted(
+            ("A template" if rule == f"- {unit.rule(sig=a_key)}" else "A other")
+            if a_key in rule
+            else ("B plain" if b_key in rule and "no recovery on record yet" in rule else "B other")
+            for rule in rules
+        )
+        for name, rules in results.items()
+    }
+    assert kinds == {name: ["A template", "B plain"] for name in results}
+    assert len(set(map(tuple, results.values()))) == 1
+    assert own_keys(found, unit) == {a_key}
+
+
 # --- left from review r1 (review r2) ------------------------------------------------
 
 APPROVER = textwrap.dedent(
