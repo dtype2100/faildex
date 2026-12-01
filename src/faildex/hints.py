@@ -59,13 +59,22 @@ def load(store: Path) -> dict | None:
     return data
 
 
-def usable(store: Path) -> dict | None:
-    """The hints of the store as it is now, or None when they cannot be trusted: no file,
-    a file an ingest left incomplete, or one made for another state of the store."""
-    from faildex.index import fingerprint
+def usable(store: Path, fingerprint: str | None) -> dict | None:
+    """The hints of the store whose fingerprint was `fingerprint`, or None when they cannot
+    be trusted: no file, a file an ingest left incomplete, or one made for another state
+    of the store.
 
+    The caller reads the fingerprint first, then this, then the store, then the
+    fingerprint again: if it is still the same, hints and store are of one generation.
+    Reading the fingerprint only after the hints would let an ingest swap the store in
+    between and pair old hints with a new store."""
     data = load(store)
-    if data is None or not data["complete"] or data["store_fp"] != fingerprint(store):
+    if (
+        data is None
+        or fingerprint is None
+        or not data["complete"]
+        or data["store_fp"] != fingerprint
+    ):
         return None
     return data["hints"]
 

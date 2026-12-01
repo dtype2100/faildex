@@ -200,7 +200,7 @@ def test_full_ingest_rebuilds_and_partial_ingest_carries_over(tmp_path):
     data = _file(store)
     assert data["complete"] is True and data["store_fp"] == index.fingerprint(store)
     assert list(data["hints"]) == ["claude-code:a:0"]
-    assert hints.usable(store) == data["hints"]
+    assert hints.usable(store, index.fingerprint(store)) == data["hints"]
 
     # A named source adds to the store and to the hints.
     extra = tmp_path / "extra"
@@ -225,12 +225,12 @@ def test_partial_ingest_over_hints_for_another_store_is_incomplete(tmp_path):
     assert _file(store)["complete"] is True
     path = hints.beside(store)
     path.write_text(json.dumps({**_file(store), "store_fp": "0" * 64}), encoding="utf-8")
-    assert hints.usable(store) is None
+    assert hints.usable(store, index.fingerprint(store)) is None
     claude(logs / "b.jsonl", "b", [bash("ls *.md", GLOB)])
     assert _ingest(store, logs) == 0
     data = _file(store)
     assert data["complete"] is False and data["store_fp"] == index.fingerprint(store)
-    assert hints.usable(store) is None
+    assert hints.usable(store, index.fingerprint(store)) is None
 
 
 def test_hints_that_fail_to_publish_leave_the_next_partial_ingest_incomplete(
@@ -252,7 +252,9 @@ def test_hints_that_fail_to_publish_leave_the_next_partial_ingest_incomplete(
         patch.setattr(hints, "write", broken)
         assert _ingest(store, logs) == 0
     assert "disk full" in capsys.readouterr().out
-    assert hints.usable(store) is None  # the file is for the store before this ingest
+    assert (
+        hints.usable(store, index.fingerprint(store)) is None
+    )  # the file is for the store before this ingest
 
     claude(logs / "c.jsonl", "c", [bash("ls *.txt", GLOB)])
     assert _ingest(store, logs) == 0
@@ -261,7 +263,7 @@ def test_hints_that_fail_to_publish_leave_the_next_partial_ingest_incomplete(
     # A full ingest makes them whole again.
     assert main(["ingest", "--store", str(store)]) == 0
     assert _file(store)["complete"] is True
-    assert hints.usable(store) is not None
+    assert hints.usable(store, index.fingerprint(store)) is not None
 
 
 @pytest.mark.parametrize(
@@ -287,7 +289,7 @@ def test_a_damaged_hints_file_is_not_used(tmp_path, spoil):
     store = tmp_path / "store"
     assert _ingest(store, logs) == 0
     spoil(hints.beside(store))
-    assert hints.load(store) is None and hints.usable(store) is None
+    assert hints.load(store) is None and hints.usable(store, index.fingerprint(store)) is None
     claude(logs / "b.jsonl", "b", [bash("ls *.md", GLOB)])
     assert _ingest(store, logs) == 0
     assert _file(store)["complete"] is False

@@ -120,6 +120,13 @@ def _check_rules_options(args: argparse.Namespace, parser: argparse.ArgumentPars
         args.to = Path("faildex-rules.md")
 
 
+def _need_ingest(args: argparse.Namespace) -> str:
+    """The message that asks for a full ingest of this store."""
+    store_suffix = f" --store {_shell_path(args.store)}" if args.store_given else ""
+    message = t("err.auto_need_ingest", command=f"faildex ingest{store_suffix}")
+    return t("err.prefix", message=message)
+
+
 def _auto_rules(args: argparse.Namespace) -> int:
     """`faildex rules --auto`: the rules faildex can write an exact Fix for, picked by
     `autorule.select` from the store and its hints; nothing is written."""
@@ -130,12 +137,13 @@ def _auto_rules(args: argparse.Namespace) -> int:
     from faildex.insight import safe_console_text
 
     store_suffix = f" --store {_shell_path(args.store)}" if args.store_given else ""
-    need_ingest = t("err.auto_need_ingest", command=f"faildex ingest{store_suffix}")
-    found = hints.usable(args.store)
-    if found is None:
-        print(t("err.prefix", message=need_ingest))
-        return 1
+    # One generation: the fingerprint, then the hints made for it, then the store, then
+    # the fingerprint again (`hints.usable`).
     fingerprint = index.fingerprint(args.store)
+    found = hints.usable(args.store, fingerprint)
+    if found is None:
+        print(_need_ingest(args))
+        return 1
     db = _open(args)
     if db is None:
         return 1
@@ -145,7 +153,7 @@ def _auto_rules(args: argparse.Namespace) -> int:
     finally:
         db.close()
     if index.fingerprint(args.store) != fingerprint:
-        print(t("err.prefix", message=need_ingest))  # an ingest came in while reading
+        print(_need_ingest(args))  # an ingest came in while reading
         return 1
     if args.approve is not None:
         return _auto_approve(args, rows, found, latest)
@@ -191,16 +199,22 @@ def _auto_rules(args: argparse.Namespace) -> int:
     return 0
 
 
-def _approve(args: argparse.Namespace, db, items: list) -> int:
+def _approve(args: argparse.Namespace, db, items: list, fingerprint: str | None) -> int:
     """`faildex rules --approve N...`: the chosen proposals, each as the exact template rule
-    when the store's hints give its key exactly one unit (`autorule.unit_for`)."""
-    from faildex import hints
+    when the store's hints give its key exactly one unit (`autorule.unit_for`).
+
+    `fingerprint` is the store's, read before the store was opened: hints and proposals
+    must come from that one generation of the store, or nothing is written."""
+    from faildex import hints, index
     from faildex.autorule import store_rows, units
     from faildex.insight import approve
     from faildex.rulesfile import Changed
 
-    found = hints.usable(args.store)
+    found = hints.usable(args.store, fingerprint)
     found_units = units(store_rows(db)[0], found) if found else None
+    if index.fingerprint(args.store) != fingerprint:
+        print(_need_ingest(args))  # an ingest came in while reading
+        return 1
     try:
         added = approve(items, args.approve, args.to, found_units)
     except Changed:
@@ -285,9 +299,11 @@ def _rules(args: argparse.Namespace) -> int:
     if args.auto:
         return _auto_rules(args)
 
+    from faildex import index
     from faildex.insight import proposals, render, safe_console_text, use_color
     from faildex.store import PRIVATE_STORE
 
+    fingerprint = index.fingerprint(args.store) if args.approve else None
     db = _open(args)
     if db is None:
         return 1
@@ -295,7 +311,7 @@ def _rules(args: argparse.Namespace) -> int:
         all_items = proposals(db, args.min_sessions)
         items = all_items[: args.top]
         if args.approve:
-            return _approve(args, db, items)
+            return _approve(args, db, items, fingerprint)
         label, is_public, sessions, failed = _store_overview(db, args.store)
     finally:
         db.close()

@@ -149,3 +149,26 @@ def test_preview_in_korean_keeps_the_rule_text_english(store, tmp_path, capsys):
 
 def test_hints_fingerprint_is_the_store_fingerprint(store):
     assert json.loads(hints.beside(store).read_text())["store_fp"] == index.fingerprint(store)
+
+
+def _swap_after_first_fingerprint(monkeypatch):
+    """The store's fingerprint as read before the hints are checked, then as if an ingest
+    swapped in a new store right after that check."""
+    real = index.fingerprint
+    calls = []
+
+    def fingerprint(store):
+        calls.append(store)
+        return real(store) if len(calls) == 1 else "0" * 64
+
+    monkeypatch.setattr(index, "fingerprint", fingerprint)
+
+
+@pytest.mark.parametrize("approve", [False, True])
+def test_hints_of_one_store_never_mix_with_another(store, tmp_path, capsys, monkeypatch, approve):
+    to = tmp_path / "rules.md"
+    _swap_after_first_fingerprint(monkeypatch)
+    extra = ["--approve"] if approve else []
+    code, out = _preview(store, to, capsys, *extra)
+    assert code == 1 and "full `faildex ingest" in out
+    assert "fails with" not in out and not to.exists()

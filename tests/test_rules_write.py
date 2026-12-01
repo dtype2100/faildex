@@ -283,3 +283,22 @@ def test_manual_approve_skips_a_rule_the_file_has_in_another_case(tmp_path, caps
     glob = _number(listing, "no matches found")
     code, out = _run(capsys, "rules", "--approve", glob, "--store", str(store), "--to", str(to))
     assert code == 0 and "added 0 rule(s)" in out
+
+
+def test_manual_approve_never_mixes_hints_of_another_store(tmp_path, capsys, monkeypatch):
+    from faildex import index
+
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    ref = _number(listing, "act failed: unknown ref")
+    real = index.fingerprint
+    calls = []
+
+    def fingerprint(path):
+        calls.append(path)
+        return real(path) if len(calls) == 1 else "0" * 64
+
+    monkeypatch.setattr(index, "fingerprint", fingerprint)
+    code, out = _run(capsys, "rules", "--approve", ref, "--store", str(store), "--to", str(to))
+    assert code == 1 and "full `faildex ingest" in out
+    assert not to.exists()
