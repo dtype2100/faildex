@@ -300,3 +300,38 @@ def test_the_committed_public_store_is_replaced_and_keeps_no_mark_in_git(data_di
     build.build_store(data_dir, out)
     gitignore = (Path(__file__).resolve().parents[1] / ".gitignore").read_text(encoding="utf-8")
     assert ".faildex-store" in gitignore
+
+
+def test_build_store_counts_and_sizes_its_store_inside_the_lock(data_dir, tmp_path, monkeypatch):
+    """Review S3: the counts were read after the lock was let go, racing the next build."""
+    from contextlib import contextmanager
+
+    from faildex import locks
+
+    state = {"held": False, "checked": []}
+    real = locks.held_saying
+
+    @contextmanager
+    def watched(path, waiting):
+        with real(path, waiting) as got:
+            state["held"] = True
+            try:
+                yield got
+            finally:
+                state["held"] = False
+
+    def counted(db):
+        state["checked"].append(("counts", state["held"]))
+        return real_counts(db)
+
+    def sized(path):
+        state["checked"].append(("size", state["held"]))
+        return real_size(path)
+
+    real_counts, real_size = build.counts, build._size
+    monkeypatch.setattr(locks, "held_saying", watched)
+    monkeypatch.setattr(build, "counts", counted)
+    monkeypatch.setattr(build, "_size", sized)
+    result = build.build_store(data_dir, tmp_path / "store")
+    assert result["counts"]["Source"] == 2
+    assert state["checked"] and all(held for _, held in state["checked"]), state["checked"]

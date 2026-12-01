@@ -136,7 +136,7 @@ def build_store(data_dir: Path, out: Path) -> dict:
         token = secrets.token_hex(8)
         work = out.parent / f".{out.name}.building-{token}"
         try:
-            _build_into(data_dir, work)
+            found = _build_into(data_dir, work)  # counted on the new store, still ours
         except BaseException:
             shutil.rmtree(work, ignore_errors=True)
             raise
@@ -145,22 +145,18 @@ def build_store(data_dir: Path, out: Path) -> dict:
             out.rename(old)
         work.rename(out)
         shutil.rmtree(old, ignore_errors=True)
-    from faildex.store import open_store
-
-    db = open_store(out)
-    try:
-        found = counts(db)
-    finally:
-        db.close()
+        # Measured before the lock is let go: the next writer may be swapping right after.
+        size = _size(out)
     return {
         "counts": found,
-        "bytes": _size(out),
+        "bytes": size,
         "seconds": time.monotonic() - started,
         "peak_rss_mb": _peak_rss_mb(),
     }
 
 
-def _build_into(data_dir: Path, out: Path) -> None:
+def _build_into(data_dir: Path, out: Path) -> dict[str, int]:
+    """Build the store at `out` and return its counts, read before it is closed."""
     db = relate.connect(str(out))
     try:
         for source in SOURCES:
@@ -186,11 +182,13 @@ def _build_into(data_dir: Path, out: Path) -> None:
                 db.execute(_FROM, {"rows": rows[i : i + BATCH]})
         db.commit()
         db.flush()
+        found = counts(db)
     finally:
         db.close()
     from faildex.store import mark_store
 
     mark_store(out)
+    return found
 
 
 def report(result: dict, out: Path) -> str:
