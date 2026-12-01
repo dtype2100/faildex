@@ -18,8 +18,14 @@ read-only or unreadable file or folder, text that is not UTF-8) is skipped with 
 too, and the other agents are still linked; when `~/.faildex-link.json` cannot be
 written, link says so, since `--remove` then does not know what that run made. Repeating the command does not add duplicate entries. `faildex link
 --remove` takes out faildex's entries (the hooks link wrote, the `CLAUDE.md` import line,
-with the line end link added before it) and faildex's own copies (the skills and the
-Antigravity plugin, while they are still faildex's). It deletes no settings file and no
+with the line end link added before it) and faildex's own copies, only while they are
+what faildex wrote: a skill or the Antigravity rules copy byte for byte (the rules copy
+also by the SHA-256 link recorded when it wrote it), `plugin.json` exactly as link writes
+it. `mcp_config.json` loses only faildex's server entry and goes only when nothing else
+is in it; link keeps your other servers there too. A copy you changed stays and is
+listed (`left`, "changed since faildex wrote it"). The plugin's `plugin.json` goes last,
+only when nothing else of the plugin stays, so a removal that left something behind can
+be run again. A skill an earlier faildex wrote with other text stays as well. It deletes no settings file and no
 backup: `settings.json`, `hooks.json` and `CLAUDE.md` stay, even when link made them and
 nothing else is left in them, and so does every `*.faildex-backup-*`. It lists what is
 left (`left`, `backups kept`) so you can delete what you do not need. On Windows the

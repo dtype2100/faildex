@@ -142,6 +142,10 @@ LEFT_EMPTY = "no faildex hooks remain; delete it if you do not need it"
 CLAUDE_MD_EMPTY = "CLAUDE.md is empty now; delete it if you do not need it"
 BACKUP_UNDELETABLE = "could not delete this old backup; kept"
 PLUGIN_REMOVE_UNSAFE = "could not remove this Antigravity plugin file; left alone"
+CHANGED = "changed since faildex wrote it; left alone"
+MCP_OTHERS = "other MCP servers remain; left"
+MANIFEST_KEPT = "kept while other plugin files remain, so --remove can run again"
+MCP_INVALID = "mcp_config.json is not a valid JSON object; left alone"
 
 
 def _read_only(path: Path) -> bool:
@@ -232,6 +236,11 @@ def _ownership(home: Path) -> dict[str, list[str]] | None:
     kept = data.get("backups", {})
     if not isinstance(kept, dict) or any(rel not in HOOK_FILES for rel in kept):
         raise ValueError("invalid faildex link ownership file")
+    copies = data.get("copies", {})
+    if not isinstance(copies, dict) or any(
+        rel not in files or not isinstance(value, str) for rel, value in copies.items()
+    ):
+        raise ValueError("invalid faildex link ownership file")
     # Former settings files are not link's to delete; each backup record is checked
     # entry by entry when pruning, and one that does not hold is simply not used.
     data["files"] = [name for name in data["files"] if name in files]
@@ -258,7 +267,7 @@ def _install_skill(agent: str, folder: Path, dry_run: bool, home: Path) -> Step:
     status = "updated" if dest.exists() else "installed"
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8")
+        dest.write_bytes(text.encode("utf-8"))  # byte for byte what --remove looks for
     except OSError:
         return Step(agent, "skipped", dest, SKILL_UNSAFE, "skill")
     return Step(agent, status, dest, what="skill")
@@ -287,6 +296,12 @@ def _remove_skill(
         or not _is_faildex_skill(dest)
     ):
         return Step(agent, "skipped", dest, "not installed by faildex; left alone", "skill")
+    try:
+        same = dest.read_bytes() in _skill_bytes()
+    except OSError:
+        same = False
+    if not same:  # the user's edits, or another faildex's text: never deleted
+        return Step(agent, "left", dest, CHANGED, "skill")
     if dry_run:
         return Step(agent, "would remove", dest, what="skill")
     try:
@@ -301,16 +316,7 @@ def _write_manifest(plugin: Path, rules: Path) -> None:
     if (plugin / "plugin.json").exists():
         return
     (plugin / "plugin.json").write_text(
-        json.dumps(
-            {
-                "name": PLUGIN,
-                "version": "1.1.0",
-                "description": f"faildex for Antigravity: approved rules (in {rules}) and the faildex skill.",
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+        json.dumps(_manifest(rules), indent=2) + "\n", encoding="utf-8"
     )
 
 
@@ -320,23 +326,59 @@ def _install_mcp(plugin: Path, program: str, dry_run: bool, home: Path) -> Step:
     if _symlink_path(dest, home):
         return Step("Antigravity", "skipped", dest, "a symlink is there; left alone", "mcp")
     server = {"command": program, "args": ["mcp"]}
-    text = json.dumps({"mcpServers": {"faildex": server}}, indent=2) + "\n"
+    data: dict = {"mcpServers": {}}
     try:
-        if dest.exists() and dest.read_text(encoding="utf-8") == text:
-            return Step("Antigravity", "already", dest, what="mcp")
+        if dest.exists():
+            data = json.loads(dest.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return Step("Antigravity", "skipped", dest, PLUGIN_UNSAFE, "mcp")
+    except ValueError:
+        return Step("Antigravity", "skipped", dest, MCP_INVALID, "mcp")
+    if not isinstance(data, dict) or not isinstance(data.get("mcpServers", {}), dict):
+        return Step("Antigravity", "skipped", dest, MCP_INVALID, "mcp")
+    servers = data.setdefault("mcpServers", {})
+    if servers.get("faildex") == server:
+        return Step("Antigravity", "already", dest, what="mcp")
     if dry_run:
         return Step(
             "Antigravity", "would update" if dest.exists() else "would install", dest, what="mcp"
         )
     status = "updated" if dest.exists() else "installed"
+    servers["faildex"] = server  # the user's other servers stay
     try:
         plugin.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8")
+        dest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except OSError:
         return Step("Antigravity", "skipped", dest, PLUGIN_UNSAFE, "mcp")
     return Step("Antigravity", status, dest, what="mcp")
+
+
+def _remove_mcp(dest: Path, home: Path, owned: dict) -> Step | None:
+    """faildex's server out of the plugin's mcp_config.json: the file goes only when it held
+    nothing else; with other servers it stays without faildex's ("left"). A faildex entry
+    the user changed, or a file that is not valid JSON, is left alone. None when gone."""
+    try:
+        data = json.loads(dest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return Step("Antigravity", "left", dest, MCP_INVALID, "mcp")
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        return Step("Antigravity", "left", dest, MCP_INVALID, "mcp")
+    if "faildex" in servers and not _faildex_server(servers["faildex"]):
+        return Step("Antigravity", "left", dest, CHANGED, "mcp")
+    if set(data) == {"mcpServers"} and set(servers) <= {"faildex"}:
+        try:
+            _remove_file(dest, home, owned)
+        except OSError:
+            return Step("Antigravity", "skipped", dest, PLUGIN_REMOVE_UNSAFE, "mcp")
+        return None if not dest.exists() else Step("Antigravity", "left", dest, CHANGED, "mcp")
+    if "faildex" in servers:
+        del servers["faildex"]
+        try:
+            dest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            return Step("Antigravity", "skipped", dest, PLUGIN_REMOVE_UNSAFE, "mcp")
+    return Step("Antigravity", "left", dest, MCP_OTHERS, "mcp")
 
 
 def _off(step: Step, note: str) -> Step:
@@ -346,6 +388,87 @@ def _off(step: Step, note: str) -> Step:
     if step.status == "skipped":
         return step
     return Step(step.agent, "off", step.where, note, step.what)
+
+
+def _skill_bytes() -> list[bytes]:
+    """What `_install_skill` writes, byte for byte: LF line ends, and the system's line ends
+    an earlier faildex wrote with text mode (CRLF on Windows)."""
+    text = skill_source().read_text(encoding="utf-8")
+    return list(
+        dict.fromkeys([text.encode("utf-8"), text.replace("\n", os.linesep).encode("utf-8")])
+    )
+
+
+def _copy_bytes(rules: Path) -> list[bytes]:
+    """What link writes as the Antigravity rules copy of `rules` (see `_skill_bytes`)."""
+    try:
+        text = COPY.format(rules) + rules.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    return list(
+        dict.fromkeys([text.encode("utf-8"), text.replace("\n", os.linesep).encode("utf-8")])
+    )
+
+
+def _digest(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def _copy_is_ours(
+    target: Path, rules: Path, owned: dict | None, home: Path, of_rules: bool = False
+) -> bool:
+    """Whether the regular file at `target` is faildex's rules copy as link wrote it: the
+    SHA-256 link recorded when it wrote it, or byte for byte the copy of `rules`. A copy
+    someone changed, or any other file, is not."""
+    try:
+        data = target.read_bytes()
+    except OSError:
+        return False
+    rel = target.relative_to(home).as_posix()
+    if of_rules and not data.startswith(COPY.format(rules).encode("utf-8")):
+        return False  # a copy of another rules file: link does not swap it for this one
+    return (owned or {}).get("copies", {}).get(rel) == _digest(data) or data in _copy_bytes(rules)
+
+
+def _faildex_server(value) -> bool:
+    """Whether an mcpServers entry is the one link writes: `<faildex> mcp`."""
+    return (
+        isinstance(value, dict)
+        and set(value) == {"command", "args"}
+        and isinstance(value["command"], str)
+        and value["args"] == ["mcp"]
+    )
+
+
+def _manifest(rules: Path) -> dict:
+    return {
+        "name": PLUGIN,
+        "version": "1.1.0",
+        "description": f"faildex for Antigravity: approved rules (in {rules}) and the faildex skill.",
+    }
+
+
+_MANIFEST_DESCRIPTION = re.compile(
+    r"faildex for Antigravity: approved rules \(in .+\) and the faildex skill\."
+)
+
+
+def _manifest_is_ours(path: Path) -> bool:
+    """Whether plugin.json holds exactly what link writes (for any rules file)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(data, dict)
+        and set(data) == {"name", "version", "description"}
+        and data["name"] == PLUGIN
+        and data["version"] == "1.1.0"
+        and isinstance(data["description"], str)
+        and bool(_MANIFEST_DESCRIPTION.fullmatch(data["description"]))
+    )
 
 
 def _is_copy(target: Path, rules: Path) -> bool:
@@ -488,6 +611,7 @@ def link(
     made: dict[str, list[str]] = {}  # hooks file -> backups link made of it in this run
     # The line end link put before its import line in a CLAUDE.md that had none at its end.
     joined = (owned or {}).get("joined")
+    copies = dict((owned or {}).get("copies", {}))  # rules copy -> SHA-256 of what link wrote
     if not rules.exists() and not dry_run:
         rules.parent.mkdir(parents=True, exist_ok=True)
         rules.write_text(HEADER, encoding="utf-8")
@@ -577,7 +701,11 @@ def link(
         steps.append(Step("Antigravity", "already", target, f"-> {rules}"))
     elif target.is_symlink() and not target_owned:
         steps.append(Step("Antigravity", "skipped", target, "a symlink is there; left alone"))
-    elif not target.is_symlink() and target.exists() and not _is_copy(target, rules):
+    elif (
+        not target.is_symlink()
+        and target.exists()
+        and not _copy_is_ours(target, rules, owned, home, of_rules=True)
+    ):
         steps.append(
             Step("Antigravity", "skipped", target, "a regular file is there; not replaced")
         )
@@ -598,9 +726,9 @@ def link(
                 except OSError:
                     copied = True
             if copied:
-                target.write_text(
-                    COPY.format(rules) + rules.read_text(encoding="utf-8"), encoding="utf-8"
-                )
+                data = (COPY.format(rules) + rules.read_text(encoding="utf-8")).encode("utf-8")
+                target.write_bytes(data)
+                copies[target_rel] = _digest(data)
                 steps.append(
                     Step(
                         "Antigravity",
@@ -678,6 +806,9 @@ def link(
     if not dry_run:
         record, failed = _record(home, owned, files, dirs, before, made)
         steps += failed
+        kept = {rel: h for rel, h in copies.items() if rel in record["files"]}
+        if kept:
+            record["copies"] = kept
         if joined and joined["line"] == line:
             record["joined"] = joined
         if off:
@@ -733,7 +864,7 @@ def unlink(
             status, note = configure(agent.lower(), path, rules, True, dry_run, found=found)
             steps.append(Step(agent, status, path, note, "hooks"))
             steps += _left(agent, path, found, program)
-            if not dry_run:
+            if not dry_run and status != "skipped" and not path.is_symlink():
                 steps += _what_is_left(agent, path)
 
     claude = _claude_md(home)
@@ -779,7 +910,7 @@ def unlink(
     step = _claude_hook(home, True, dry_run, owned, found=found)
     steps.append(step)
     steps += _left("Claude Code", step.where, found, program)
-    if not dry_run:
+    if not dry_run and step.status != "skipped" and not step.where.is_symlink():
         steps += _what_is_left("Claude Code", step.where)
     steps.append(
         _remove_skill("Claude Code", home / ".claude" / "skills" / "faildex", dry_run, home, owned)
@@ -801,30 +932,43 @@ def unlink(
     else:
         target = plugin / "rules" / "AGENTS.md"
         target_rel = target.relative_to(home).as_posix()
-        missed = []  # plugin files that could not be removed: each is a step of its own
-
-        def remove(path: Path) -> None:
-            try:
-                _remove_file(path, home, owned)
-            except OSError:
-                missed.append(Step("Antigravity", "skipped", path, PLUGIN_REMOVE_UNSAFE))
-
-        if not _symlink_path(target.parent, home) and (
-            (target.is_symlink() and target_rel in owned["files"])
-            or (not target.is_symlink() and _is_copy(target, rules))
-        ):
-            remove(target)
+        left = []  # plugin files that stay (changed by the user, or could not go)
+        if _there(target) and not _symlink_path(target.parent, home):
+            if (target.is_symlink() and target_rel in owned["files"]) or (
+                not target.is_symlink() and _copy_is_ours(target, rules, owned, home)
+            ):
+                try:
+                    _remove_file(target, home, owned)
+                except OSError:
+                    left.append(Step("Antigravity", "skipped", target, PLUGIN_REMOVE_UNSAFE))
+            if _there(target) and not left:
+                left.append(Step("Antigravity", "left", target, CHANGED))
         skill = _remove_skill("Antigravity", plugin / "skills" / "faildex", False, home, owned)
         steps.append(skill)
+        if skill.status in ("skipped", "left"):
+            left.append(skill)
         mcp = plugin / MCP_CONFIG
         if mcp.exists() and not mcp.is_symlink():
-            remove(mcp)
+            step = _remove_mcp(mcp, home, owned)
+            if step is not None:
+                left.append(step)
+        steps += [step for step in left if step is not skill]
+        # The manifest goes last, and only when nothing else of the plugin stays: while it
+        # is there, a later --remove still knows the plugin for faildex's.
         manifest = plugin / "plugin.json"
         if not _symlink_path(manifest, home):
-            remove(manifest)
-        steps += missed
-        if not missed and skill.status != "skipped":
-            steps.append(Step("Antigravity", "removed", plugin, "rules, skill and MCP server"))
+            if left:
+                steps.append(Step("Antigravity", "left", manifest, MANIFEST_KEPT))
+            elif not _manifest_is_ours(manifest):
+                steps.append(Step("Antigravity", "left", manifest, CHANGED))
+            else:
+                try:
+                    _remove_file(manifest, home, owned)
+                    steps.append(
+                        Step("Antigravity", "removed", plugin, "rules, skill and MCP server")
+                    )
+                except OSError:
+                    steps.append(Step("Antigravity", "skipped", manifest, PLUGIN_REMOVE_UNSAFE))
     if not dry_run and owned is not None:
         for name in sorted(owned["dirs"], key=lambda name: len(Path(name).parts), reverse=True):
             folder = home / name
@@ -872,7 +1016,7 @@ def _keep_skipped(home: Path, owned: dict, steps: list[Step]) -> None:
             rel = step.where.relative_to(home).as_posix()
         except ValueError:
             continue
-        if step.status == "skipped" and rel in owned["files"] and _there(home / rel):
+        if step.status in ("skipped", "left") and rel in owned["files"] and _there(home / rel):
             skipped.add(rel)
     if _read_only(state):
         steps.append(Step("faildex", "skipped", state, RECORD_UNSAFE, "record"))
@@ -891,6 +1035,9 @@ def _keep_skipped(home: Path, owned: dict, steps: list[Step]) -> None:
             if (home / d).is_dir() and any(f.startswith(f"{d}/") for f in skipped)
         ),
     }
+    copies = {rel: h for rel, h in owned.get("copies", {}).items() if rel in skipped}
+    if copies:
+        record["copies"] = copies
     if joined:
         record["joined"] = joined
     try:

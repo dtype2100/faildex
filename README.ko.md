@@ -152,7 +152,7 @@ faildex report --split 2026-11-17
 faildex link --remove
 ```
 
-- 이 명령은 faildex 항목(가져오기 줄, 훅)과 faildex 자신의 복사본(스킬, Antigravity 플러그인)만 지웁니다. 설정 파일(`CLAUDE.md`, `settings.json`, `hooks.json`)과 모든 백업은 link가 만든 것이라도 남기고, 무엇이 남았는지 알려 주므로 필요 없으면 직접 지우세요. `~/faildex-rules.md`도 남습니다.
+- 이 명령은 faildex 항목(가져오기 줄, 훅)과 faildex 자신의 복사본(스킬, Antigravity 플러그인)만, 그것도 faildex가 쓴 내용과 바이트가 같을 때만 지웁니다. 고친 복사본은 남기고, `mcp_config.json`에서는 faildex 서버 항목만 뺍니다. 설정 파일(`CLAUDE.md`, `settings.json`, `hooks.json`)과 모든 백업은 link가 만든 것이라도 남기고, 무엇이 남았는지 알려 주므로 필요 없으면 직접 지우세요. `~/faildex-rules.md`도 남습니다.
 - `~/.claude/settings.json`의 `PostToolUseFailure`와 `PreToolUse`에서 `faildex link`가 쓴 faildex 훅도 빼고, 다른 훅과 설정은 그대로 둡니다. 직접 쓴 `faildex hook`은 남고(`관리 밖`으로 보여 줌), 프로젝트의 `.claude/settings.json`에 넣은 것도 남습니다.
 - `~/.faildex`를 지우면 개인 스토어와 저장된 언어가 사라지고, `--store` 없이 실행한 명령은 `FAILDEX_STORE`나 `./store`가 없으면 공개 데모 스토어를 씁니다.
 

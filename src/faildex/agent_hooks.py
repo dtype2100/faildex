@@ -396,10 +396,13 @@ def prune_backups(
     identity, is dropped and its file never touched. A backup that cannot be deleted
     stays recorded, and its name is returned."""
     pattern = re.compile(re.escape(path.name) + r"\.faildex-backup-([0-9]+)")
-    found = []
+    found, seen = [], set()
     for entry in recorded:
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
             continue
+        if entry["name"] in seen:
+            continue  # the same backup recorded twice counts once
+        seen.add(entry["name"])
         match = pattern.fullmatch(entry["name"])
         identity = {key: entry.get(key) for key in IDENTITY}
         if not match or any(type(v) is not int for v in identity.values()) or not identity["ino"]:
