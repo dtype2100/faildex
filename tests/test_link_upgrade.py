@@ -611,3 +611,19 @@ def test_check_says_when_a_hook_runs_another_faildex(env, capsys, tmp_path):
     out = _link(capsys, rules, "--check")
     (row,) = [line for line in out.splitlines() if "settings.json" in line and "managed" in line]
     assert f"it runs {other}, not this faildex" in row
+
+
+def test_check_speaks_korean_when_asked(env, capsys, tmp_path):
+    from faildex.link import COPY
+
+    home, rules, *_ = env
+    _settings(home).write_text("{ not json\n")
+    plugin = home / ".gemini" / "config" / "plugins" / "faildex-rules"
+    (plugin / "rules").mkdir(parents=True)
+    (plugin / "plugin.json").write_text('{"name": "faildex-rules"}\n')
+    (plugin / "rules" / "AGENTS.md").write_text(COPY.format(rules.resolve()) + "# rules\n")
+    capsys.readouterr()
+    assert main(["--lang", "ko", "link", "--rules", str(rules), "--check"]) == 0
+    out = capsys.readouterr().out
+    assert "could not read it as hooks" not in out and "rules copy" not in out
+    assert "훅 파일로 읽을 수 없습니다" in out and "규칙 사본" in out

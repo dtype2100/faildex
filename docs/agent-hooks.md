@@ -4,12 +4,25 @@ Run `faildex link` after installing faildex. For Claude Code it adds the hook th
 speaks right after a failed shell call (`PostToolUseFailure`; see the README). For
 Codex and Cursor it adds one user hook that loads the approved rules when a session
 starts. It installs no hook that runs before a shell command, for any agent, and
-takes out the faildex ones that earlier versions installed or that were added by
-hand (Claude Code and Codex `PreToolUse`, Cursor `beforeShellExecution`). It keeps
-other integrations and makes a timestamped `*.faildex-backup-*` copy before changing
-an existing file. Invalid JSON and symlinked hook configurations are skipped with a
-message. Repeating the command does not add duplicate entries. `faildex link
---remove` removes faildex entries while preserving other hooks and the backups.
+takes out the faildex ones that earlier versions installed (Codex `PreToolUse`, Cursor
+`beforeShellExecution`). It keeps other integrations and makes a timestamped
+`<file>.faildex-backup-<number>` copy before changing an existing file, keeping the
+newest three of its own backups of each file (other files, and symlinks named like a
+backup, are left alone). Invalid JSON and symlinked hook configurations are skipped with
+a message. Repeating the command does not add duplicate entries. `faildex link
+--remove` removes the faildex entries link wrote while preserving other hooks.
+
+Which faildex hooks are link's: every hook an earlier `faildex link` wrote has `--agent`
+right after `hook`. Such a hook with no options other than `--store`, `--log` and
+`--refresh-every` is link's to update, move or take out; link rewrites it to start this
+faildex in the current form, those options kept as written, and drops only an exact copy
+of it. Any other faildex hook is left where it is, in every case (`link`, `--no-hooks`,
+`--remove`), and listed as `not managed` with the reason: written by hand, an option
+link does not carry over, or a second link hook with other options (both run; keep one
+by hand). `faildex link --adopt` takes hand-written hooks over too, keeping those three
+options, when that loses nothing: when the hook becomes a copy of a link hook there, or
+there is no link hook and the hand-written ones all become the same hook. `faildex link
+--check` lists what faildex has put where, for each agent, and changes nothing.
 
 `faildex link --no-hooks` links the rules and the skill without these hooks; name
 agents to limit it (`--no-hooks cursor`, of `claude`, `codex` and `cursor`). It takes
@@ -41,7 +54,9 @@ An event before a shell command (Codex `PreToolUse`, Cursor `beforeShellExecutio
 or a Claude Code `PreToolUse` from an earlier setup) gets no answer: nothing for Claude
 Code and Codex, only `allow` for Cursor, so nothing is blocked and the command lines an
 earlier `faildex link` wrote still run. faildex gives no agent anything before its
-command runs; `faildex link` takes such entries out.
+command runs; `faildex link` takes out the entries it wrote there and leaves, with a
+`not managed` line, the ones written by hand (such as the `faildex hook` an earlier README
+said to paste under Claude Code's `PreToolUse`).
 
 The Claude Code hook also stays silent after a call stopped from outside: exit 130
 (SIGINT) and exit 143 (SIGTERM), which includes Claude Code's own Bash timeout
@@ -62,9 +77,9 @@ Windows, by name, from the PATH), so agents started without your shell's PATH, l
 the desktop apps on macOS, still find it. If that path holds a character a shell
 would split, `faildex link` keeps the name and says so. After moving or reinstalling
 faildex elsewhere, run `faildex link` again: it points the hooks it wrote at the new
-path, where they are (`updated`). A `faildex hook` command you wrote yourself, with other
-options, stays as it is; `faildex link --remove` takes out faildex hooks you wrote too
-(for Codex and Cursor, the ones that begin `faildex hook --agent`).
+path, where they are (`updated`), with `--store`, `--log` and `--refresh-every` kept. A
+`faildex hook` command you wrote yourself stays as it is, and `faildex link --remove`
+leaves it too; link says when the faildex it starts does not exist.
 
 Cursor CLI ignores a whole `hooks.json` while any hook command in it holds a URL
 (`http://` or `https://`, quoted or not; checked with `2026.11.22-e9042b2`): no hook in
@@ -210,8 +225,7 @@ several refreshes in a working day. Why 24 hours: sessions where the hook is not
 called (another agent, the hook turned off, a quiet week) still reach the store
 by the next day.
 
-`faildex link` does not add the option to the Claude Code hook it installs; add
-`--refresh-every 10` to its `faildex hook` command yourself if you want it (a later
-`faildex link` keeps the command as it is). Under `PostToolUseFailure` the hook runs
+`faildex link --refresh-every 10` gives the Claude Code hook it installs that option
+(a later `faildex link` keeps it, as it keeps the option you add by hand to that hook). Under `PostToolUseFailure` the hook runs
 only after a failed shell call, so only failed calls count. The Codex and Cursor hooks
 run only at session start, where the option does nothing.

@@ -361,6 +361,8 @@ EN = {
     "link.note.conflict_tail": "; its options differ from another faildex hook here, so faildex link --adopt leaves it too; remove the one you do not want by hand",
     "link.note.several": "another faildex link hook with other options, kept: {command}",
     "link.note.several_tail": "; both run; remove the one you do not want by hand",
+    "link.note.hooks_unreadable": "could not read it as hooks",
+    "link.note.rules_copy": "rules copy",
     # ingest
     "ingest.found": "found {path}",
     "ingest.done": "ingested {count} calls from current logs into {where}",
@@ -767,6 +769,8 @@ KO = {
     "link.note.conflict_tail": "; 여기 있는 다른 faildex 훅과 옵션이 달라 faildex link --adopt도 바꾸지 않습니다. 원하지 않는 쪽은 직접 지우세요",
     "link.note.several": "옵션이 다른 faildex link 훅이 하나 더 있어 함께 둡니다: {command}",
     "link.note.several_tail": "; 둘 다 실행되니 원하지 않는 쪽은 직접 지우세요",
+    "link.note.hooks_unreadable": "훅 파일로 읽을 수 없습니다",
+    "link.note.rules_copy": "규칙 사본",
     "ingest.found": "찾음: {path}",
     "ingest.done": "현재 기록에서 호출 {count}개를 {where}에 모았습니다",
     "ingest.total": "  스토어 합계: 세션 {sessions}  호출 {calls}  실패 {failed}  실패 키 {keys}",

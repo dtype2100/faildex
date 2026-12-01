@@ -722,7 +722,8 @@ def check(rules: Path, home: Path | None = None, program: str = "faildex") -> li
     else:
         target = plugin / "rules" / "AGENTS.md"
         if target.is_symlink():
-            steps.append(Step("Antigravity", "present", target, f"-> {_resolved(target)}"))
+            status = "present" if _resolved(target) == rules else "differs"
+            steps.append(Step("Antigravity", status, target, f"-> {_resolved(target)}"))
         elif target.exists():
             status = "present" if _is_copy(target, rules) else "differs"
             steps.append(Step("Antigravity", status, target, "rules copy"))
@@ -732,7 +733,7 @@ def check(rules: Path, home: Path | None = None, program: str = "faildex") -> li
         mcp = plugin / MCP_CONFIG
         try:
             server = json.loads(mcp.read_text(encoding="utf-8"))["mcpServers"]["faildex"]
-            command = f"{server['command']} {' '.join(server.get('args', []))}"
+            command = " ".join([server["command"], *server.get("args", [])])
             note = command + program_note(server["command"], program)
             steps.append(Step("Antigravity", "present", mcp, note, "mcp"))
         except (OSError, ValueError, KeyError, TypeError):
