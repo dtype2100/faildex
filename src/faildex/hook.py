@@ -4,7 +4,8 @@ rules at session start for Claude Code, Codex and Cursor.
 Reads the hook's JSON from stdin. When the failed Bash call's failure key (`error` read
 as the store reads a tool result, `adapters.claude_code.failed_call`) is on record for
 the same command template in at least `min_sessions` other conversations (the session the
-hook runs in and its subagents left out), it tells the agent so as `additionalContext`,
+hook runs in and its subagents left out; an error of the shell itself, a glob that matched
+nothing or a word starting with `=`, counts whatever the command), it tells the agent so as `additionalContext`,
 with the recovery on record, and shows the person one line (`systemMessage`). A
 precedent alone is enough. On a line that runs several programs it names no next step.
 Calls stopped from outside (exit 130, and exit 143, which includes Claude Code's own
@@ -206,7 +207,8 @@ def _clean(text: str, limit: int = MAX_LINE) -> str:
 
 def _precedent(source, record, min_sessions: int):
     """The same failure of the same command in at least `min_sessions` other conversations,
-    counted without the hook's own session family; None when there is none."""
+    counted without the hook's own session family; None when there is none. A failure of
+    the shell itself (`normalize.shell_sig`) is the same failure whatever the command."""
     from collections import Counter
     from dataclasses import replace
 
@@ -214,12 +216,24 @@ def _precedent(source, record, min_sessions: int):
     from faildex.normalize import shell_sig
 
     key, _ = record.failure
-    sig = shell_sig(key) or key
-    if hasattr(source, "command_failures"):
-        _, items = source.command_failures(record.command)
+    shell = shell_sig(key)
+    if shell:
+        # The shell stopped the line before any program ran (a glob that matched
+        # nothing, a word starting with `=`): which program it was says nothing, so
+        # the failure is counted across every command and told as the shell's, as
+        # `faildex check` counts and tells it.
+        if hasattr(source, "shell_failure"):
+            item = source.shell_failure(shell)
+        else:
+            item = failures(source).get(shell)
+        if item is not None:
+            item.commands = Counter({"zsh": item.calls})
     else:
-        items = failures(source, record.command).values()
-    item = next((item for item in items if item.sig == sig), None)
+        if hasattr(source, "command_failures"):
+            _, items = source.command_failures(record.command)
+        else:
+            items = failures(source, record.command).values()
+        item = next((item for item in items if item.sig == key), None)
     if item is None:
         return None
     own = _family(record)
@@ -249,10 +263,13 @@ def _post_warning(source, record, min_sessions: int) -> tuple[str, str] | None:
     item = _precedent(source, record, min_sessions)
     if item is None:
         return None
+    from faildex.normalize import shell_sig
+
     step = not record.compound
+    subject = "zsh" if shell_sig(record.failure[0]) else record.command
     context = "\n".join(
         [
-            f"faildex: this failure of `{record.command}` is on record in other sessions.",
+            f"faildex: this failure of `{subject}` is on record in other sessions.",
             f"- {_clean(item.rule(step=step))}",
             OBSERVED,
         ]

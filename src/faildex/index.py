@@ -7,7 +7,8 @@ same lookups the hook would run, and the hook reads that file instead.
 
 The index holds data, never sentences: for each command template that has failed,
 its run count and its failures (the fields `insight.Failure` is made of, with the
-failed calls of each session, Counter order kept so ties break the same way). Every
+failed calls of each session, Counter order kept so ties break the same way), and the
+errors of the shell itself pooled across every call (`shell`). Every
 failure is kept, whatever its session count, so any
 `--min-sessions` gives the answer the store would. The hook builds its text from
 it with the same functions as from the store.
@@ -31,7 +32,10 @@ from pathlib import Path
 # 2: each failure's sessions carry their failed-call counts and recoveries
 # (`Failure.session_calls`, `Failure.session_fixes`), and
 # the failures pooled for the warning before a command (gone) are no longer kept.
-INDEX_VERSION = 2
+# 3: `shell` keeps the errors of the shell itself (a glob that matched nothing, a word
+# starting with `=`) pooled across every call, as `insight.failures(db)` pools them: the
+# hook counts those whatever the command.
+INDEX_VERSION = 3
 # A failed background rebuild is not retried sooner than this.
 REBUILD_PAUSE = 10 * 60
 
@@ -147,6 +151,7 @@ RETURN DISTINCT k.template AS template
 def build(db) -> dict:
     """The index body for the store `db` is connected to, from the hook's own queries."""
     from faildex.insight import failures, runs_of
+    from faildex.normalize import EQUALS_SIG, NOMATCH_SIG
 
     commands = {}
     for row in db.execute(_FAILED_COMMANDS):
@@ -155,7 +160,9 @@ def build(db) -> dict:
             "runs": runs_of(db, template),
             "failures": [_encode(item) for item in failures(db, template).values()],
         }
-    return {"commands": dict(sorted(commands.items()))}
+    pooled = failures(db)
+    shell = {sig: _encode(pooled[sig]) for sig in (NOMATCH_SIG, EQUALS_SIG) if sig in pooled}
+    return {"commands": dict(sorted(commands.items())), "shell": shell}
 
 
 def write(path: Path, store_fingerprint: str, body: dict) -> None:
@@ -207,6 +214,7 @@ class Index:
 
     def __init__(self, data: dict):
         self._commands = data["commands"]
+        self._shell = data["shell"]
 
     def command_failures(self, template: str) -> tuple[int, list]:
         if template not in self._commands:
@@ -219,6 +227,12 @@ class Index:
         ):
             raise ValueError("damaged index entry")
         return entry["runs"], [_decode(row) for row in entry["failures"]]
+
+    def shell_failure(self, sig: str):
+        """A failure of the shell itself (`normalize.shell_sig`), pooled across every call
+        as `insight.failures(db)` pools it; None when there is none."""
+        row = self._shell.get(sig)
+        return None if row is None else _decode(row)
 
 
 def candidates(store: Path) -> list[Index]:
@@ -250,6 +264,7 @@ def candidates(store: Path) -> list[Index]:
             and data.get("version") == INDEX_VERSION
             and isinstance(data.get("manifest_sha256"), str)
             and isinstance(data.get("commands"), dict)
+            and isinstance(data.get("shell"), dict)
             and data["manifest_sha256"] == want
         ):
             found.append(Index(data))

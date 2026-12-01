@@ -170,7 +170,9 @@ can meet an ingest replacing it. So after writing the store, `faildex ingest` wr
 `<store>-index.json` next to it: for each command template that has failed, its run
 count and every one of its failures (sessions, calls, recoveries, fixes, evidence),
 with the failed calls and the recoveries of each session, so the hook can leave out
-the session it runs in (index format 2). It holds data, not sentences; the hook
+the session it runs in, and the errors of the shell itself (a glob that matched
+nothing, a word starting with `=`) pooled across every call, which the hook counts
+whatever the command (index format 3; an index of an older format is rebuilt). It holds data, not sentences; the hook
 builds its notice from it with the same functions as from the store, so any
 `--min-sessions` gives what the store would. The file is written to a temporary file in
 the same folder, flushed to disk and renamed over the old one, so a reader sees the

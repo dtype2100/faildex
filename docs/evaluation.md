@@ -199,6 +199,7 @@ are test functions under `tests/`.
 | The notice after a failure keys it as the store does | `test_post_failure.py::test_the_hook_keys_a_failure_as_the_store_does` |
 | The notice leaves out the hook's own session and its subagents | `test_post_failure.py::test_the_own_session_and_its_subagents_are_left_out_of_the_counts` |
 | The notice names no next step on a compound line | `test_post_failure.py::test_a_compound_line_gets_the_precedent_and_no_next_step` |
+| A shell error is counted across every command, also on a compound line | `test_post_failure.py::test_a_shell_error_on_a_line_of_several_programs_is_told` |
 
 ## Notices right after a failure (Claude Code `PostToolUseFailure`)
 
@@ -214,7 +215,11 @@ was built, and what was not measured.
   first 2,000 characters scanned) and the same failure key
   (`adapters.claude_code.failed_call`, shared with the adapter). It looks the key
   up under the line's stored command template, its first program, and nowhere
-  else: no lookup by failure key alone.
+  else: no lookup by failure key alone. The exception is an error of the shell
+  itself, a glob that matched nothing or a word starting with `=` (zsh stops the
+  line before any program runs): it is the same failure whatever the line runs,
+  so it is counted across every command and told as `zsh`'s, as `faildex check`
+  counts and tells it.
 - **Other sessions only.** The session the hook runs in and its subagents
   (`<session>/agent-*`) are left out of the session count, the call count and the
   recoveries, so a failure a refresh has just stored is no precedent for itself

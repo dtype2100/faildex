@@ -509,3 +509,100 @@ def test_a_payload_over_the_byte_bound_is_silent(seeded, monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", stdin)
     assert main(["hook", "--store", str(seeded)]) == 0
     assert capsys.readouterr().out == ""
+
+
+# Shell-level errors ---------------------------------------------------------------------
+
+GLOB_A = "(eval):1: no matches found: /logs/*.log"
+GLOB_B = "(eval):1: no matches found: /tmp/x/*.txt"
+
+
+@pytest.fixture(scope="module")
+def shell_seeded(tmp_path_factory):
+    """A store where zsh stopped `ls` on a glob in sessions a and b (and in `me`), and on a
+    word starting with `=` under `echo` in a and b: errors of the shell, not of `ls`."""
+    base = tmp_path_factory.mktemp("shell")
+    logs = base / "logs"
+    logs.mkdir()
+    _session(
+        logs / "a.jsonl",
+        "sess-a",
+        [("ls /logs/*.log", GLOB_A), ("echo =====", "(eval):1: ==== not found")],
+    )
+    _session(
+        logs / "b.jsonl",
+        "sess-b",
+        [("ls /tmp/x/*.txt", GLOB_B), ("echo ====", "(eval):1: === not found")],
+    )
+    _session(logs / "me.jsonl", SESSION, [("ls /m/*.log", "(eval):1: no matches found: /m/*.log")])
+    store = base / "store"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("HOME", str(base))
+        mp.setenv("USERPROFILE", str(base))
+        mp.setenv("XDG_CACHE_HOME", str(base / "cache"))
+        assert main(["ingest", "--claude", str(logs), "--store", str(store)]) == 0
+    return store
+
+
+def _without_index(store: Path, tmp_path: Path) -> Path:
+    import shutil
+
+    copy = tmp_path / "store"
+    shutil.copytree(store, copy)
+    assert not index.candidates(copy)
+    return copy
+
+
+LINE = 'echo "== logs"; sed -n 1p notes.txt | sed s/a/b/; ls ./logs/*.log'
+GLOB_NOW = "(eval):1: no matches found: ./logs/*.log"
+
+
+@pytest.mark.parametrize("source", ["index", "store"])
+def test_a_shell_error_on_a_line_of_several_programs_is_told(shell_seeded, tmp_path, source):
+    """The line's first program is `sed`, but the glob error is the shell's: it is counted
+    across every command, and the line names no next step."""
+    store = shell_seeded if source == "index" else _without_index(shell_seeded, tmp_path)
+    data = _said(respond(_failed(LINE, GLOB_NOW, "someone-else"), store))
+    context = data["hookSpecificOutput"]["additionalContext"]
+    assert (
+        "When `zsh` fails with `no matches found: <glob>` (seen in 3 sessions, 3 calls)" in context
+    )
+    assert "no next step" in context and "quote the glob" not in context
+    assert data["systemMessage"].startswith("faildex: `zsh` failed with `no matches found: <glob>`")
+    assert "several programs" in data["systemMessage"]
+
+
+@pytest.mark.parametrize("source", ["index", "store"])
+def test_a_shell_error_under_another_program_gets_the_rule_faildex_check_gives(
+    shell_seeded, tmp_path, source
+):
+    from faildex.insight import warnings_for_line
+    from faildex.store import open_store
+
+    store = shell_seeded if source == "index" else _without_index(shell_seeded, tmp_path)
+    data = _said(respond(_failed("cat ./logs/*.log", GLOB_NOW, "someone-else"), store))
+    db = open_store(shell_seeded)
+    try:
+        (pair,) = warnings_for_line(db, "cat ./logs/*.log", 2)[1]
+    finally:
+        db.close()
+    assert pair[1].rule() in data["hookSpecificOutput"]["additionalContext"]
+    assert "quote the glob, star included" in data["systemMessage"]
+
+
+def test_a_word_starting_with_equals_is_a_shell_error_too(shell_seeded):
+    data = _said(
+        respond(_failed("cat =====", "(eval):1: ==== not found", "someone-else"), shell_seeded)
+    )
+    assert "`zsh` failed with `=<word> not found` in 2 earlier sessions" in data["systemMessage"]
+    assert "quote words that start with `=`" in data["systemMessage"]
+
+
+def test_a_shell_error_leaves_out_the_hooks_own_session(shell_seeded):
+    """Sessions a, b and `me` had the glob error: from `me`, two others; with three
+    needed, `me` is not one of them."""
+    glob = _failed("cat ./logs/*.log", GLOB_NOW)
+    assert respond(glob, shell_seeded, min_sessions=3) == ""
+    assert _said(
+        respond(_failed("cat ./logs/*.log", GLOB_NOW, "someone-else"), shell_seeded, min_sessions=3)
+    )
