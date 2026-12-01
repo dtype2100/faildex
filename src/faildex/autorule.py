@@ -344,3 +344,46 @@ def from_store(db, hints: dict, rules: str) -> Picks:
     """`select` over a store: its failed calls, its newest call's time, and its hints."""
     rows, latest = store_rows(db)
     return select(rows, hints, rules, latest)
+
+
+# --- the rules a file already holds (plan S11) -------------------------------------
+
+_HELD_TEXT = re.compile(r"^- When `([^`\n]*)` fails with `(.*?)` \(seen")
+_HELD_EXIT = re.compile(r"^- When `(.*?)` exits with code (\S+) and prints nothing")
+_HELD_FAILED = """
+MATCH (e:ErrorSig)<-[:FAILED_WITH]-(f:Call)<-[:HAS_CALL]-(s:Session)
+RETURN e.sig AS sig, s.agent AS agent, s.session_id AS session, f.ts AS ts
+"""
+
+
+def held_rules(text: str) -> tuple[list[tuple[str, str]], int]:
+    """((tool, failure key) of each rule line, number of `- When` lines that are not one).
+    An older raw zsh key reads as the pooled one (`normalize.shell_sig`)."""
+    from faildex.normalize import shell_sig
+
+    found, unreadable = [], 0
+    for line in text.splitlines():
+        if not line.startswith("- When "):
+            continue
+        if text_rule := _HELD_TEXT.match(line):
+            sig = text_rule[2]
+            found.append((text_rule[1], shell_sig(sig) or sig))
+        elif exit_rule := _HELD_EXIT.match(line):
+            found.append((exit_rule[1], f"{exit_rule[1]} exited {exit_rule[2]}"))
+        else:
+            unreadable += 1
+    return found, unreadable
+
+
+def held_stats(db) -> dict[str, tuple[int, object]]:
+    """Failure key (lower case, zsh keys pooled) -> (conversations, last failure or None)."""
+    from faildex.normalize import shell_sig
+
+    seen: dict[str, tuple[set, list]] = {}
+    for row in db.execute(_HELD_FAILED):
+        key = (shell_sig(row["sig"]) or row["sig"]).lower()
+        conversations, times = seen.setdefault(key, (set(), []))
+        conversations.add(conversation(row["agent"], row["session"] or ""))
+        if (when := moment(row["ts"])) is not None:
+            times.append(when)
+    return {key: (len(c), max(t) if t else None) for key, (c, t) in seen.items()}

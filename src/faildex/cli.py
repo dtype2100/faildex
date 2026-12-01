@@ -104,6 +104,10 @@ def _store_overview(db, store_path: Path) -> tuple[str, bool, int, int]:
 
 def _check_rules_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Usage errors of `faildex rules` (exit code 2), before anything is read."""
+    if args.approved and args.to is None:
+        parser.error(t("err.approved_needs_to"))
+    if args.approved and (args.auto or args.approve is not None):
+        parser.error(t("err.approved_alone"))
     if args.auto and args.to is None:
         parser.error(t("err.auto_needs_to"))
     if args.auto and args.approve:
@@ -240,9 +244,44 @@ def _auto_approve(args: argparse.Namespace, rows: dict, found: dict, latest) -> 
     return 0
 
 
+def _approved_rules(args: argparse.Namespace) -> int:
+    """`faildex rules --approved --to FILE`: each rule the file holds, with how many
+    conversations hit its failure and when it last did, as far as the store knows."""
+    import sys
+
+    from faildex.autorule import held_rules, held_stats
+    from faildex.insight import safe_console_text
+
+    target = Path(args.to).resolve()
+    text = target.read_bytes().decode("utf-8", errors="replace") if target.is_file() else ""
+    found, unreadable = held_rules(text)
+    where = _display_store_path(args.to)
+    lines = [t("approved.head", count=len(found), path=where)]
+    if found:
+        db = _open(args)
+        if db is None:
+            return 1
+        try:
+            stats = held_stats(db)
+        finally:
+            db.close()
+        for number, (tool, key) in enumerate(found, start=1):
+            sessions, last = stats.get(key.lower(), (0, None))
+            day = last.strftime("%Y-%m-%d") if last else "-"
+            lines.append(
+                t("approved.line", number=number, key=key, tool=tool, sessions=sessions, last=day)
+            )
+    if unreadable:
+        lines.append(t("approved.unreadable", count=unreadable))
+    print(safe_console_text("\n".join(lines), sys.stdout))
+    return 0
+
+
 def _rules(args: argparse.Namespace) -> int:
     import sys
 
+    if args.approved:
+        return _approved_rules(args)
     if args.auto:
         return _auto_rules(args)
 
@@ -889,6 +928,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     rules = add("rules")
     rules.add_argument("--approve", type=int, nargs="*", metavar="N", help=t("opt.rules.approve"))
     rules.add_argument("--auto", action="store_true", help=t("opt.rules.auto"))
+    rules.add_argument("--approved", action="store_true", help=t("opt.rules.approved"))
     rules.add_argument("--expect", metavar="ID", help=t("opt.rules.expect"))
     rules.add_argument("--to", type=_path, default=None, help=t("opt.rules.to"))
     rules.add_argument("--evidence", action="store_true", help=t("opt.rules.evidence"))
