@@ -13,6 +13,10 @@ from faildex.i18n import CATALOG, DEFAULT, t, wrap
 
 INSTALL = "curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh"
 APPROVE = "faildex rules --approve 1 3 --to ~/faildex-rules.md"
+AUTO = "faildex rules --auto --to ~/faildex-rules.md"
+AUTO_APPROVE = "faildex rules --auto --approve --to ~/faildex-rules.md"
+# Approving rules: the automatic picks first (look, then write them all), then by number.
+RULES_STEP = (AUTO, AUTO_APPROVE, "faildex rules", APPROVE)
 
 # Claude Code's PostToolUseFailure hook.
 # `faildex link` puts it into ~/.claude/settings.json (agent_hooks.configure_claude); this
@@ -34,13 +38,13 @@ PARTS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
             (INSTALL, "faildex --version"),
             ("faildex demo",),
             ("faildex ingest",),
-            ("faildex rules", APPROVE),
+            RULES_STEP,
             ("faildex link",),
             (),
             ('faildex check "git status"',),
         ),
     ),
-    ("again", (("faildex ingest",), ("faildex rules", APPROVE))),
+    ("again", (("faildex ingest",), RULES_STEP)),
     (
         "effect",
         (("faildex eval --store ~/.faildex/store",), ("faildex report --split 2026-11-17",)),
@@ -61,6 +65,8 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         "faildex rules",
         "faildex rules --top 3 --evidence",
         "faildex rules --approve 1 3 --to ~/faildex-rules.md",
+        "faildex rules --auto --to ~/faildex-rules.md",
+        "faildex rules --approved --to ~/faildex-rules.md",
     ),
     "link": (
         "faildex link --dry-run",

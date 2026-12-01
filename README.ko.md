@@ -67,11 +67,13 @@ faildex ingest
 **4. 규칙 제안을 보고 골라서 승인**
 
 ```bash
+faildex rules --auto --to ~/faildex-rules.md
+faildex rules --auto --approve --to ~/faildex-rules.md
 faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-바뀌는 것: `faildex rules`는 아무것도 쓰지 않고, 여러 세션에서 반복된 실패에 번호를 붙여 보여 줍니다. `--approve`는 고른 규칙(여기서는 1과 3)을 `~/faildex-rules.md`에 덧붙입니다.
+바뀌는 것: `rules --auto`는 아무것도 쓰지 않고, faildex가 정확한 교정을 쓸 수 있는 규칙(30일 안에 3개 이상 세션에서 나온 것)과 나머지를 뺀 이유를 보여 줍니다. `--auto --approve`는 그 목록 전부를 `~/faildex-rules.md`에 덧붙입니다(출력된 명령을 복사하면 `--expect`가 본 목록일 때만 씁니다). `faildex rules`는 여러 세션에서 반복된 실패 전부에 번호를 붙이고, `--approve`는 고른 것(여기서는 1과 3)을 덧붙입니다. [자동 규칙](#자동-규칙)을 보세요.
 
 **5. 에이전트에 연결**
 
@@ -116,11 +118,13 @@ faildex ingest
 **2. 새 규칙 승인**
 
 ```bash
+faildex rules --auto --to ~/faildex-rules.md
+faildex rules --auto --approve --to ~/faildex-rules.md
 faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-바뀌는 것: ingest 뒤에는 번호가 바뀌므로 먼저 목록을 봅니다. 승인한 규칙은 연결된 에이전트마다 다음 세션부터 적용되고, `faildex link`를 다시 하지 않아도 됩니다. Windows에서 Antigravity가 링크 대신 사본을 받았다면 다시 실행합니다.
+바뀌는 것: ingest 뒤에는 자동 목록과 번호가 바뀌므로 먼저 봅니다. 승인한 규칙은 연결된 에이전트마다 다음 세션부터 적용되고, `faildex link`를 다시 하지 않아도 됩니다. Windows에서 Antigravity가 링크 대신 사본을 받았다면 다시 실행합니다.
 
 ### 효과 확인
 
@@ -172,7 +176,7 @@ faildex는 이것을 다음 도구로 바꿉니다.
 
 | 실행 | 얻는 것 |
 |---|---|
-| `faildex rules` | 세션을 넘어 되풀이된 실패에 대한 규칙 제안. 각 제안에는 기록된 복구 방법과 로그 위치가 붙습니다. 승인한 것만 규칙 파일에 기록됩니다. |
+| `faildex rules` | 세션을 넘어 되풀이된 실패에 대한 규칙 제안. 각 제안에는 기록된 복구 방법과 로그 위치가 붙습니다. 승인한 것만 규칙 파일에 기록됩니다. `--auto`는 faildex가 정확한 교정을 쓸 수 있는 것을 골라, 명령 한 번으로 전부 승인하게 합니다. |
 | `faildex hook` | Claude Code `PostToolUseFailure` 훅. 셸 명령이 실패한 직후, 다른 세션에서 같은 명령이 같은 실패를 겪었으면 세션에 한 줄 알림을 띄우고 Claude에게 그 세션들이 배운 내용을 전달합니다. 그 밖에는 아무것도 출력하지 않습니다. Codex와 Cursor에는 세션이 시작될 때 승인한 규칙을 불러옵니다. |
 | `faildex mcp` | MCP 도구 `preflight`, `evidence`, `recurring`. 어떤 MCP 에이전트든 실행 전에 물어볼 수 있습니다. |
 | `faildex eval` | 위 수치를 저장소의 스토어로 다시 계산합니다. 공개 데이터셋이 없는 내 스토어(`--store ~/.faildex/store`)에서는 같은 분할을 에이전트별로 합니다. |
@@ -333,6 +337,7 @@ make serve     # http://localhost:8765
 ```bash
 faildex ingest    # 기본 폴더를 찾아 모두 읽음. 다른 위치는 --claude, --codex-sessions, --cursor, --antigravity DIR
 faildex rules
+faildex rules --auto --to ~/faildex-rules.md   # 자동 선별 목록; 그것을 쓰는 명령도 출력
 cd ~ && faildex rules --approve 1 3   # 원하는 규칙만 ~/faildex-rules.md에 기록
 faildex link      # 스킬·규칙, Claude Code 실패 직후 훅, Codex/Cursor 세션 시작 훅 설치. --no-hooks는 훅을 빼고, --remove로 되돌림
 ```
@@ -364,6 +369,35 @@ Action은 저절로 풀리는 실패(시간 초과, 연결 거부나 재설정, 
 "retry"라고 쓰고, 다른 실패에는 원인을 고친 뒤 다시 실행하라고 씁니다. zsh 글롭이나 `=` 실패에는
 정해진 해결(그 단어를 따옴표로 감싸기)을 붙입니다.
 `--evidence`는 근거 위치(세션 최대 3개)를 줄이지 않고 보여 줍니다.
+
+#### 자동 규칙
+
+`faildex rules --auto --to ~/faildex-rules.md`는 faildex가 정확한 교정을 쓸 수 있는 실패를
+골라 줍니다. 제안을 하나하나 읽지 않아도 됩니다. 아는 형식은 이렇습니다. 셸 호출에서는 맞는 파일이
+없는 zsh 글롭(`no matches found`)과 `=`로 시작하는 따옴표 없는 단어. 다른 도구에서는 도구가 받는
+것을 알려 주는 인자 오류(`invalid arguments for <tool>: <path>: unknown field ...`,
+`... unknown variant ...`, `... missing field ...`)와 만료된 페이지 참조(`act failed: unknown ref
+e<n>; take a new snapshot.`). 교정은 오류 문장에서 나옵니다: 도구가 받는 필드나 값, 필요한 필드,
+새 snapshot. 그 밖의 실패는 지금처럼 번호 붙은 제안으로 남습니다.
+
+같은 교정이 3개 이상 대화(서브에이전트는 그것을 시작한 세션과 함께 셉니다)에서 나오고, 마지막
+실패가 스토어의 가장 최근 호출에서 30일 안이면 고릅니다. 한 번에 최대 15개를, 대화가 많은 순,
+그다음 최근 순으로 고릅니다. 서로 다른 교정 두 개가 나눠 가진 실패 키는 충돌로 빼고, 규칙 파일에
+이미 있는 키도 뺍니다. 미리보기는 이유마다 몇 개를 뺐는지와 충돌한 키를 보여 줍니다.
+
+`faildex ingest`는 로그를 읽으면서 이 단어들만 골라 스토어 옆 `<store>-hints.json`에 둡니다.
+전체 `faildex ingest`(소스 옵션 없이)가 이 파일을 다시 만듭니다. 파일이 없거나 스토어와 맞지
+않으면 `--auto`는 추측하지 않고 전체 ingest를 요청합니다.
+
+`--auto --approve`는 쓰기를 시작하는 시점의 목록 전부를 씁니다. `--expect <목록 id>`(미리보기가
+출력하는 명령)를 주면 그사이 목록이 바뀌었을 때 아무것도 쓰지 않습니다. `--approve N`도 그 실패에
+자동 규칙의 교정이 있으면 그것을 씁니다. 쓸 때마다 규칙 파일의 실제 경로에 잠금을 잡으므로,
+심볼릭 링크로 쓰든 실제 경로로 쓰든 faildex끼리는 서로의 줄을 잃지 않습니다. faildex가 읽은 뒤
+파일이 바뀌었으면 쓰지 않습니다. 다만 그 확인과 교체 사이의 짧은 순간에 저장된 편집은 알아채지
+못합니다.
+
+`faildex rules --approved --to ~/faildex-rules.md`는 파일에 있는 규칙을 보여 줍니다. 실패 키마다
+도구, 스토어에서 그 실패를 겪은 대화 수, 마지막 실패일이 붙습니다(스토어에 없으면 0과 `-`).
 
 `--store`가 없으면 명령은 `FAILDEX_STORE` 환경 변수가 가리키는 스토어를, 없으면 `./store`(저장소 안),
 `~/.faildex/store`, 공개 데모 스토어 순으로 씁니다. `report`는 `./store`보다 `~/.faildex/store`를 먼저 찾고,

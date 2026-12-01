@@ -67,11 +67,13 @@ What changes: writes your private store at `~/.faildex/store` from the agent log
 **4. See the proposed rules, then approve the ones you want**
 
 ```bash
+faildex rules --auto --to ~/faildex-rules.md
+faildex rules --auto --approve --to ~/faildex-rules.md
 faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-What changes: `faildex rules` writes nothing and numbers the failures that recurred across sessions; `--approve` appends the ones you pick (here 1 and 3) to `~/faildex-rules.md`.
+What changes: `rules --auto` writes nothing and lists the rules faildex can write an exact fix for (seen in 3 or more sessions within 30 days), with why the others were left out; `--auto --approve` appends that whole list to `~/faildex-rules.md` (copy the command it prints: its `--expect` writes only the list you saw). `faildex rules` numbers every failure that recurred across sessions; `--approve` appends the ones you pick (here 1 and 3). See [automatic rules](#automatic-rules).
 
 **5. Connect your agents**
 
@@ -116,11 +118,13 @@ What changes: it reads every log again. Calls already in the store are replaced 
 **2. Approve new rules**
 
 ```bash
+faildex rules --auto --to ~/faildex-rules.md
+faildex rules --auto --approve --to ~/faildex-rules.md
 faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-What changes: list first, since the numbers change after an ingest. Approved rules reach every linked agent from its next session without running `faildex link` again; on Windows, where Antigravity got a copy instead of a link, run it again.
+What changes: look first, since the automatic list and the numbers change after an ingest. Approved rules reach every linked agent from its next session without running `faildex link` again; on Windows, where Antigravity got a copy instead of a link, run it again.
 
 ### See the effect
 
@@ -173,7 +177,7 @@ faildex turns it into three things:
 
 | You run | You get |
 |---|---|
-| `faildex rules` | Rule proposals for failures that recurred across sessions, each with the recovery on record and pointers to the log lines. Only the ones you approve are written to a rules file. |
+| `faildex rules` | Rule proposals for failures that recurred across sessions, each with the recovery on record and pointers to the log lines. Only the ones you approve are written to a rules file. `--auto` picks the ones faildex can write an exact fix for, so one command approves them all. |
 | `faildex hook` | A Claude Code `PostToolUseFailure` hook. Right after a shell command fails, when other sessions had the same failure of the same command, it shows a one-line notice in the session and gives Claude what they learned; otherwise it prints nothing. For Codex and Cursor it loads the approved rules when a session starts. |
 | `faildex mcp` | MCP tools `preflight`, `evidence` and `recurring`, so any MCP agent can ask before it acts. |
 | `faildex eval` | The numbers above, recomputed from the committed store. On your own store (`--store ~/.faildex/store`), which has no public datasets, the same split runs per agent. |
@@ -338,6 +342,7 @@ of [First install](#first-install-once-in-this-order), which says what each one 
 ```bash
 faildex ingest    # reads every default folder it finds; or pass --claude, --codex-sessions, --cursor, --antigravity DIR
 faildex rules
+faildex rules --auto --to ~/faildex-rules.md   # the automatic picks; it prints the command that writes them
 cd ~ && faildex rules --approve 1 3   # write the ones you want to ~/faildex-rules.md
 faildex link      # install the skill and rules, the Claude Code hook after a failure and Codex/Cursor session-start hooks; --no-hooks leaves the hooks out, --remove undoes it
 ```
@@ -370,6 +375,41 @@ the Action line. The Action says "retry" only for failures that pass on their ow
 other failure it says to fix the cause before running the command again. A zsh glob or
 `=` failure gets its fixed cure: quote the word.
 `--evidence` prints the evidence pointers (up to 3 sessions) in full.
+
+#### Automatic rules
+
+`faildex rules --auto --to ~/faildex-rules.md` picks the failures faildex can write an
+exact fix for, so you do not have to read every proposal. It knows these wordings: a zsh
+glob that matched nothing (`no matches found`) and an unquoted word starting with `=`, in
+a shell call; and, from any other tool, an argument error that names what the tool
+accepts (`invalid arguments for <tool>: <path>: unknown field ...`, `... unknown variant
+...`, `... missing field ...`) or a stale page reference (`act failed: unknown ref e<n>;
+take a new snapshot.`). The fix comes from the error itself: the fields or values the tool
+accepts, the field it needs, or a new snapshot. Anything else stays a numbered proposal.
+
+A rule is picked when the same fix is seen in 3 or more conversations (a subagent counts
+with the session that started it), the last time within 30 days of the newest call in the
+store. At most 15 are picked at a time, best first: most conversations, then the most
+recent. A failure key that two different fixes share is a conflict and is left out, as is
+a key the rules file already has. The preview says how many were left out for each
+reason, and lists the conflicting keys.
+
+`faildex ingest` reads these words from the logs while it reads them, and keeps only them,
+in `<store>-hints.json` next to the store. A full `faildex ingest` (no source options)
+rebuilds that file. When it is missing or does not match the store, `--auto` asks for a
+full ingest instead of guessing.
+
+`--auto --approve` writes the whole list, as it is when the write starts; with `--expect
+<list id>` (the command the preview prints) it writes nothing if the list has changed
+since. `--approve N` writes an automatic rule's exact fix too, when the failure has one.
+Every write holds a lock on the rules file's real path, so faildex writes through a
+symlink and through the real path never lose each other's lines. It writes nothing
+when the file changed after faildex read it, except for an edit saved in the moment
+between that check and the swap.
+
+`faildex rules --approved --to ~/faildex-rules.md` lists the rules a file holds: each
+failure key with its tool, the conversations in the store that hit it, and its last
+failure (0 and `-` when the store never saw it).
 
 Without `--store`, commands read the store named by the `FAILDEX_STORE`
 environment variable when it is set, then `./store` (inside a checkout), then
