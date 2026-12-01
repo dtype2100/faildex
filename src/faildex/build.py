@@ -188,6 +188,9 @@ def _build_into(data_dir: Path, out: Path) -> None:
         db.flush()
     finally:
         db.close()
+    from faildex.store import mark_store
+
+    mark_store(out)
 
 
 def report(result: dict, out: Path) -> str:

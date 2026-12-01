@@ -134,6 +134,7 @@ def write_store(out: Path, write, after=None, waiting=None) -> bool:
                 write(db)
             finally:
                 db.close()
+            mark_store(work)
             if not _swap(work, out, old, token):
                 return False
             if after is not None:
@@ -175,12 +176,59 @@ class NotAStore(Exception):
     """The folder named as a store holds other files and no store."""
 
 
-def refuse_non_store(path: Path) -> None:
-    """Raise NotAStore when `path` is a file, or a folder with files but no store
-    (`looks_like_store`; another kind of `manifest.json` does not make one): a swap
-    would set those files aside and delete them. A missing or empty folder is fine."""
+# Inside every store faildex writes (`build-store`, `ingest`): this folder is faildex's.
+STORE_MARK = ".faildex-store"
+# What Relate keeps in a store folder, and what a store made before STORE_MARK holds.
+RELATE_ENTRIES = frozenset(
+    {"manifest.json", "nodes", "relationships", "wal", ".cypherlite", ".cypherlite.lock",
+     ".cypherlite.writer"}
+)
+
+
+def mark_store(path: Path) -> None:
+    """Leave faildex's mark in a store it has just written."""
+    import json
+
+    from faildex import __version__
+
+    text = json.dumps({"made_by": "faildex", "version": __version__}) + "\n"
+    (Path(path) / STORE_MARK).write_text(text, encoding="utf-8")
+
+
+def _only_relate_files(path: Path) -> bool:
+    """Whether the folder holds nothing but Relate's own files (as a store made before
+    faildex left its mark does, the committed public `store/` among them): no file of
+    anyone else's at the top, and only Relate's kinds of files in its part folders."""
+    names = {entry.name for entry in os.scandir(path)} - {SWAP_MARK, STORE_MARK}
+    if not names <= RELATE_ENTRIES or not (path / "manifest.json").is_file():
+        return False
+    kinds = {"nodes": (".parquet",), "relationships": (".parquet",), "wal": (".log", ".lock", ".writer")}
+    for part, endings in kinds.items():
+        folder = path / part
+        if folder.exists():
+            if not folder.is_dir():
+                return False
+            for entry in os.scandir(folder):
+                if not (entry.is_file() and entry.name.endswith(endings)):
+                    return False
+    return all(not (path / name).is_symlink() for name in names)
+
+
+def is_faildex_store(path: Path) -> bool:
+    """A store faildex may replace or write over: a Relate store (`looks_like_store`)
+    that carries faildex's mark, or that holds nothing but Relate's files."""
     path = Path(path)
-    if not path.exists() or looks_like_store(path):
+    if not looks_like_store(path):
+        return False
+    return (path / STORE_MARK).is_file() or _only_relate_files(path)
+
+
+def refuse_non_store(path: Path) -> None:
+    """Raise NotAStore when `path` is a file, or a folder with files but no store of
+    faildex's (`is_faildex_store`: a Relate manifest beside a user's files is not one):
+    a swap would set those files aside and delete them. A missing or empty folder is fine."""
+    path = Path(path)
+    if not path.exists() or is_faildex_store(path):
         return
     if not path.is_dir() or any(path.iterdir()):
         raise NotAStore(path)

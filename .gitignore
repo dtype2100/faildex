@@ -18,6 +18,8 @@ node_modules/
 .cypherlite.lock
 .cypherlite.writer
 wal/
+# faildex's mark in a store it wrote; the committed store/ is Relate's files only
+.faildex-store
 # The write lock faildex takes next to a store, e.g. the first open of store/ in a fresh clone
 .store.write-lock
 

@@ -338,9 +338,12 @@ make data          # downloads the two datasets at pinned revisions
 make build-store   # writes store/ and prints node counts, size and memory
 ```
 
-`faildex build-store` writes `./store` unless you give `--out`. It replaces only a store
-or an empty folder there: a file, or a folder with other files and no store in it, stops
-it before anything is read, built or deleted.
+`faildex build-store` writes `./store` unless you give `--out`. It replaces only an empty
+folder or a store of faildex's there: one it wrote (`build-store` and `ingest` leave a
+`.faildex-store` file in every store), or one that holds nothing but Relate's own files, as
+the committed `store/` and stores from before that mark do. Anything else, a Relate
+`manifest.json` beside files of yours included, stops it before anything is read, built or
+deleted; `ingest` refuses the same folders.
 
 Run the browser demo locally (needs Node for one `npm pack`):
 

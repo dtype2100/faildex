@@ -235,3 +235,68 @@ def test_two_build_stores_at_once_leave_a_store_that_opens(data_dir, tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".store")) == [
         ".store.write-lock"
     ]
+
+
+# --- PR #61 review S1: replace only a folder faildex made, or one of Relate's files only ---
+
+
+def _relate_lookalike(folder: Path) -> None:
+    """A minimal Relate manifest (empty parts): Relate's format, nobody's store."""
+    import json
+
+    folder.mkdir(parents=True)
+    manifest = {"format_version": 5, "node_parts": [], "rel_parts": []}
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_a_relate_manifest_beside_user_files_is_refused(data_dir, tmp_path, capsys):
+    out = tmp_path / "shop" / "store"
+    _relate_lookalike(out)
+    (out / "NOTES.md").write_text("mine\n", encoding="utf-8")
+
+    assert main(["build-store", "--data", str(data_dir), "--out", str(out)]) == 1
+    assert "no store in it" in capsys.readouterr().out
+    assert (out / "NOTES.md").read_text(encoding="utf-8") == "mine\n"
+    assert sorted(p.name for p in out.iterdir()) == ["NOTES.md", "manifest.json"]
+
+
+def test_ingest_refuses_the_same_folder(tmp_path, capsys):
+    out = tmp_path / "store"
+    _relate_lookalike(out)
+    (out / "NOTES.md").write_text("mine\n", encoding="utf-8")
+    claude = ["--claude", str(FIXTURES / "claude_code")]
+    assert main(["ingest", *claude, "--store", str(out)]) == 1
+    assert (out / "NOTES.md").is_file()
+
+
+def test_stores_faildex_makes_carry_its_mark(data_dir, tmp_path):
+    from faildex.store import STORE_MARK
+
+    built = tmp_path / "built"
+    build.build_store(data_dir, built)
+    assert (built / STORE_MARK).is_file()
+    ingested = tmp_path / "ingested"
+    assert main(["ingest", "--claude", str(FIXTURES / "claude_code"), "--store", str(ingested)]) == 0
+    assert (ingested / STORE_MARK).is_file()
+
+
+def test_a_marked_store_and_an_unmarked_old_one_are_replaced(data_dir, tmp_path):
+    from faildex.store import STORE_MARK
+
+    marked = tmp_path / "marked"
+    build.build_store(data_dir, marked)
+    build.build_store(data_dir, marked)  # (1) faildex's mark
+    old = tmp_path / "old"
+    build.build_store(data_dir, old)
+    (old / STORE_MARK).unlink()  # a store from before the mark: Relate's files only
+    build.build_store(data_dir, old)  # (2)
+    assert (old / STORE_MARK).is_file()
+
+
+def test_the_committed_public_store_is_replaced_and_keeps_no_mark_in_git(data_dir, tmp_path):
+    """`make build-store` on a checkout: store/ as committed (no mark) is Relate's files only."""
+    out = tmp_path / "store"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "store", out)
+    build.build_store(data_dir, out)
+    gitignore = (Path(__file__).resolve().parents[1] / ".gitignore").read_text(encoding="utf-8")
+    assert ".faildex-store" in gitignore
