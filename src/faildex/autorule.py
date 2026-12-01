@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 
-from faildex.normalize import _EQUALS, _NOMATCH, picked_line
+from faildex.normalize import _EQUALS, _NOMATCH, SCAN_CHARS, picked_line
 
 SHELL_TOOL = "zsh"
 MAX_TOKENS = 30
@@ -41,6 +41,8 @@ def _hint(template: str, tool: str, location: str = "", tokens: list[str] | None
 def _names(listed: str) -> list[str] | None:
     """The names of an `expected one of` list, or None when any item is not a plain name
     or there are none or more than MAX_TOKENS."""
+    if listed.rstrip().endswith((",", ";")):
+        return None  # a list that stops at a separator is not all of it
     names = []
     for item in listed.split(","):
         item = item.strip().rstrip(",.;").strip()
@@ -63,11 +65,25 @@ def _parent(path: str, field: str) -> str:
     return path
 
 
+def _whole_line(text: str) -> str | None:
+    """`picked_line`, unless the scan's SCAN_CHARS limit cut that line short: a cut
+    argument error would name only part of what the tool accepts. The signature keeps
+    its line either way."""
+    line = picked_line(text)
+    if line is None or len(text) <= SCAN_CHARS:
+        return line
+    if text[SCAN_CHARS - 1] in "\r\n" or text[SCAN_CHARS] in "\r\n":
+        return line  # the scan ended at a line break: nothing was cut
+    if text[:SCAN_CHARS].splitlines()[-1].strip() == line:
+        return None
+    return line
+
+
 def hint_of(text: str, shell: bool) -> dict | None:
     """The template hint of a failed call's output, or None when faildex cannot write an
     exact Fix for it. `shell` says whether the call ran a shell command: the zsh
     templates belong to shell calls only, the tool templates to every other call."""
-    line = picked_line(text)
+    line = _whole_line(text)
     if line is None:
         return None
     if shell:

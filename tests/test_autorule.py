@@ -134,7 +134,6 @@ def test_stale_ref():
 @pytest.mark.parametrize(
     "listed, tokens",
     [
-        ("`a`, `b`, `c`, ", ["a", "b", "c"]),  # trailing comma
         ("'a', \"b\", `c`.", ["a", "b", "c"]),  # paired quotes, end punctuation
         ("a, b; , c", ["a", "b", "c"]),  # bare words, end `;`, an empty item
     ],
@@ -258,3 +257,49 @@ def test_any_case_still_needs_the_shape():
         hint_of("Invalid arguments for act: (root): missing field `kind` now", shell=False) is None
     )
     assert hint_of("act failed: Unknown ref x1705; take a new snapshot.", shell=False) is None
+
+
+# The signature reads only the first SCAN_CHARS characters, so a long line can be cut
+# there; a cut list would name only some of what the tool accepts.
+def _cut_after(head: str, tail: str) -> str:
+    """An argument error whose first SCAN_CHARS characters end right after `head`."""
+    from faildex.normalize import SCAN_CHARS
+
+    start = "Invalid arguments for t: (root): unknown field `"
+    middle = "`, expected one of "
+    pad = SCAN_CHARS - len(start) - len(middle) - len(head)
+    text = start + "x" * pad + middle + head + tail
+    assert text[:SCAN_CHARS].endswith(head)
+    return text
+
+
+@pytest.mark.parametrize(
+    "head, tail",
+    [
+        ("`a`,", " `b`, `c`"),  # cut after a comma
+        ("`a`", ", `b`, `c`"),  # cut after a closing quote
+        (
+            ", ".join(f"`f{i}`" for i in range(20)),
+            ", " + ", ".join(f"`f{i}`" for i in range(20, 35)),
+        ),
+    ],
+)
+def test_a_line_cut_by_the_scan_gives_no_hint(head, tail):
+    from faildex.normalize import picked_line
+
+    text = _cut_after(head, tail)
+    assert picked_line(text) is not None  # the signature still has its line
+    assert error_signature(text) is not None
+    assert hint_of(text, shell=False) is None
+
+
+def test_a_line_that_ends_at_the_scan_edge_is_whole():
+    text = _cut_after("`a`, `b`, `c`", "\nmore output")
+    assert hint_of(text, shell=False)["tokens"] == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("ending", [",", ", ", ";", " ,"])
+def test_a_list_that_ends_with_a_separator_gives_no_hint(ending):
+    listed = "`a`, `b`, `c`" + ending
+    text = f"invalid arguments for t: (root): unknown field `x`, expected one of {listed}"
+    assert hint_of(text, shell=False) is None
