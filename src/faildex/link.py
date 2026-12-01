@@ -171,6 +171,8 @@ def _link_paths() -> tuple[set[str], set[str]]:
     files = {
         ".claude/CLAUDE.md",
         ".claude/settings.json",
+        ".codex/hooks.json",
+        ".cursor/hooks.json",
         ".claude/skills/faildex/SKILL.md",
         ".codex/skills/faildex/SKILL.md",
         ".cursor/skills/faildex/SKILL.md",
@@ -555,8 +557,9 @@ def link(
             path = home / folder / "hooks.json"
             if agent.lower() in off:
                 found = []
+                created = owned is not None and f"{folder}/hooks.json" in owned["files"]
                 status, note = configure(
-                    agent.lower(), path, rules, True, dry_run, program, found=found
+                    agent.lower(), path, rules, True, dry_run, program, found=found, created=created
                 )
                 steps.append(_off(Step(agent, status, path, note, "hooks"), SESSION_OFF))
                 steps += _left(agent, path, found, program)
@@ -611,7 +614,10 @@ def unlink(
         path = home / folder / "hooks.json"
         if path.exists() and not _symlink_path(path.parent, home):
             found = []
-            status, note = configure(agent.lower(), path, rules, True, dry_run, found=found)
+            created = owned is not None and f"{folder}/hooks.json" in owned["files"]
+            status, note = configure(
+                agent.lower(), path, rules, True, dry_run, found=found, created=created
+            )
             steps.append(Step(agent, status, path, note, "hooks"))
             steps += _left(agent, path, found, program)
 

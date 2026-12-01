@@ -239,9 +239,8 @@ def test_unlink_takes_out_every_hook_written_by_path(tmp_path):
     rules = tmp_path / "rules.md"
     link(rules, home, program=PROGRAM)
     unlink(rules, home)
-    for name in (".codex/hooks.json", ".cursor/hooks.json"):
-        assert PROGRAM not in (home / name).read_text()
-    assert not (home / ".claude" / "settings.json").exists()
+    for name in (".codex/hooks.json", ".cursor/hooks.json", ".claude/settings.json"):
+        assert not (home / name).exists()  # link made them and they held only its hook
 
 
 # Antigravity: the plugin starts faildex's MCP server.

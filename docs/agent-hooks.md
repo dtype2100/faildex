@@ -11,7 +11,9 @@ newest three of its own backups of each file (other files, and symlinks named li
 backup, are left alone). Invalid JSON and symlinked hook configurations are skipped with
 a message. A `CLAUDE.md` or a skill folder that cannot be written (a read-only file or
 folder) is skipped with a message too, and the other agents are still linked. Repeating the command does not add duplicate entries. `faildex link
---remove` removes the faildex entries link wrote while preserving other hooks.
+--remove` removes the faildex entries link wrote while preserving other hooks; a hooks
+file that link itself created and that holds nothing else afterwards is deleted, with
+the backups link made of it.
 
 Which faildex hooks are link's: every hook an earlier `faildex link` wrote has `--agent`
 right after `hook`. Such a hook with no options other than `--store`, `--log` and

@@ -343,6 +343,13 @@ def backups(path: Path) -> list[Path]:
     return [p for m, p in sorted(names, key=lambda pair: int(pair[0].group(1)))]
 
 
+def _delete_with_backups(path: Path) -> None:
+    """Delete a hooks file faildex link made, and the backups link made of it."""
+    for backup in backups(path):
+        backup.unlink()
+    path.unlink()
+
+
 def prune_backups(path: Path, keep: int = BACKUPS_KEPT) -> int:
     """Remove all but the newest `keep` backups `faildex link` made of `path`; how many went."""
     found = backups(path)
@@ -422,6 +429,7 @@ def configure(
     program: str = "faildex",
     adopt: bool = False,
     found: list | None = None,
+    created: bool = False,
 ) -> tuple[str, str]:
     """Install faildex's session-start hook (the rules file) for Codex or Cursor, or take
     out the faildex hooks link wrote. Return (status, note); invalid or linked configs stay
@@ -434,7 +442,10 @@ def configure(
 
     No hook that runs before a shell command is installed for any agent, and a faildex
     one from an earlier `faildex link` (Codex `PreToolUse`, Cursor `beforeShellExecution`)
-    is taken out, other tools' hooks kept."""
+    is taken out, other tools' hooks kept.
+
+    With `created` (faildex link made the file), a removal that leaves nothing but the
+    empty structure deletes the file and the backups link made of it."""
     if path.is_symlink():
         return "skipped", "hooks.json is a symlink; left alone"
     if remove and not path.exists():
@@ -486,6 +497,9 @@ def configure(
         status = "removed" if remove else ("installed" if added else "updated")
         if dry_run:
             return ("would remove" if remove else WOULD[status]), ""
+        if remove and created and data in ({"hooks": {}}, {"hooks": {}, "version": 1}):
+            _delete_with_backups(path)  # it held only faildex's hook
+            return "removed", ""
         if path.exists():
             shutil.copy2(path, path.with_name(f"{path.name}.faildex-backup-{time.time_ns()}"))
         write(path, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
@@ -725,7 +739,7 @@ def configure_claude(
         if dry_run:
             return ("would remove" if remove else WOULD[status]), ""
         if remove and created and data in ({}, {"hooks": {}}):
-            path.unlink()  # it held only faildex's hook
+            _delete_with_backups(path)  # it held only faildex's hook
             return "removed", ""
         # Encoded first: text that cannot be UTF-8 stops here, before any backup or write.
         body = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")

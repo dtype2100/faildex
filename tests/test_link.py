@@ -750,3 +750,50 @@ def test_a_crlf_claude_md_without_a_last_line_end_gets_a_crlf_one(tmp_path):
     rules = tmp_path / "rules.md"
     link(rules, home)
     assert claude.read_bytes() == f"# My rules\r\nno end\r\n@{rules.resolve()}\r\n".encode()
+
+
+def _agent_home(tmp_path):
+    home = tmp_path / "home"
+    for folder in (".claude", ".codex", ".cursor"):
+        (home / folder).mkdir(parents=True)
+    return home
+
+
+def _files_in(home, folder):
+    return sorted(p.name for p in (home / folder).iterdir() if p.is_file())
+
+
+def test_remove_deletes_the_hooks_files_link_made_and_their_backups(tmp_path):
+    home = _agent_home(tmp_path)
+    link(tmp_path / "rules.md", home)
+    link(tmp_path / "other-rules.md", home)  # rewrites both files: a backup of each
+    assert any("faildex-backup" in name for name in _files_in(home, ".codex"))
+
+    unlink(tmp_path / "other-rules.md", home)
+
+    assert _files_in(home, ".codex") == _files_in(home, ".cursor") == []
+    assert not (home / ".claude" / "settings.json").exists()
+
+
+def test_remove_keeps_a_hooks_file_that_was_there_before_link(tmp_path):
+    home = _agent_home(tmp_path)
+    for folder in (".codex", ".cursor"):
+        (home / folder / "hooks.json").write_text('{"hooks": {}}\n')
+    link(tmp_path / "rules.md", home)
+    unlink(tmp_path / "rules.md", home)
+    for folder in (".codex", ".cursor"):
+        assert json.loads((home / folder / "hooks.json").read_text())["hooks"] == {}
+
+
+def test_remove_keeps_a_link_made_hooks_file_that_holds_another_hook(tmp_path):
+    home = _agent_home(tmp_path)
+    link(tmp_path / "rules.md", home)
+    path = home / ".codex" / "hooks.json"
+    data = json.loads(path.read_text())
+    data["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "/opt/mine.sh"}]}]
+    path.write_text(json.dumps(data))
+    unlink(tmp_path / "rules.md", home)
+    assert json.loads(path.read_text())["hooks"] == {
+        "Stop": [{"hooks": [{"type": "command", "command": "/opt/mine.sh"}]}]
+    }
+    assert not (home / ".cursor" / "hooks.json").exists()
