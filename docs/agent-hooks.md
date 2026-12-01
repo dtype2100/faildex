@@ -9,8 +9,10 @@ takes out the faildex ones an earlier version's `faildex link` wrote (Codex `Pre
 `<file>.faildex-backup-<number>` copy before changing an existing file, keeping the
 newest three of its own backups of each file (other files, and symlinks named like a
 backup, are left alone). Invalid JSON, symlinked and read-only hook configurations are skipped
-with a message, by `--remove` too. A `CLAUDE.md` or a skill folder that cannot be written (a read-only file or
-folder) is skipped with a message too, and the other agents are still linked. Repeating the command does not add duplicate entries. `faildex link
+with a message, by `--remove` too. A `CLAUDE.md`, a skill or the Antigravity plugin that cannot be read or written (a
+read-only or unreadable file or folder, text that is not UTF-8) is skipped with a message
+too, and the other agents are still linked; when `~/.faildex-link.json` cannot be
+written, link says so, since `--remove` then does not know what that run made. Repeating the command does not add duplicate entries. `faildex link
 --remove` removes the faildex entries link wrote while preserving other hooks; a hooks
 file that link itself created and that holds nothing else afterwards is deleted, then
 the backups of it that link recorded. `~/.faildex-link.json` records such a file with

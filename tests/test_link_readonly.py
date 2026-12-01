@@ -151,3 +151,50 @@ def test_a_hooks_file_left_alone_while_read_only_is_cleaned_up_later(home, tmp_p
     _link(tmp_path, capsys, "--remove", "--rules", str(tmp_path / "other-rules.md"))
 
     assert sorted(p.name for p in (home / ".codex").iterdir() if p.is_file()) == []
+
+
+@pytest.mark.parametrize("how", ["unreadable", "not UTF-8"])
+def test_a_claude_md_that_cannot_be_read_is_left_alone(home, tmp_path, capsys, how):
+    claude = home / ".claude" / "CLAUDE.md"
+    claude.write_bytes(b"# mine \xff\xfe\n")
+    if how == "unreadable":
+        claude.chmod(0o000)
+    out = _link(tmp_path, capsys)
+    assert "skipped" in _line(out, "Claude Code", "rules")
+    assert "installed" in _line(out, "Codex", "hooks")
+    claude.chmod(0o644)
+    assert claude.read_bytes() == b"# mine \xff\xfe\n"
+    out = _link(tmp_path, capsys, "--remove")
+    assert "absent" in _line(out, "Claude Code", "rules") or "skipped" in _line(
+        out, "Claude Code", "rules"
+    )
+
+
+def test_a_skill_that_cannot_be_read_is_left_alone(home, tmp_path, capsys):
+    skill = home / ".claude" / "skills" / "faildex" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"---\nname: faildex\n---\n\xff\xfe\n")
+    out = _link(tmp_path, capsys)
+    assert "skipped" in _line(out, "Claude Code", "skill")
+    assert "installed" in _line(out, "Codex", "hooks")
+    assert skill.read_bytes() == b"---\nname: faildex\n---\n\xff\xfe\n"
+
+
+def test_an_antigravity_folder_that_cannot_be_written_is_left_alone(home, tmp_path, capsys):
+    config = home / ".gemini" / "config"
+    config.mkdir()
+    config.chmod(0o555)
+    out = _link(tmp_path, capsys)
+    assert "skipped" in _line(out, "Antigravity", "rules")
+    assert "installed" in _line(out, "Codex", "hooks")
+    assert "installed" in _line(out, "Cursor", "skill")
+
+
+def test_a_record_that_cannot_be_written_is_reported(home, tmp_path, capsys):
+    _link(tmp_path, capsys)
+    state = home / ".faildex-link.json"
+    state.chmod(0o444)
+    out = _link(tmp_path, capsys, "--no-hooks", "codex")
+    assert "could not write ~/.faildex-link.json" in out
+    out = _link(tmp_path, capsys, "--remove")
+    assert "could not write ~/.faildex-link.json" in out

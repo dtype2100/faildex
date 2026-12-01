@@ -126,7 +126,7 @@ def _ours(plugin: Path) -> bool:
 def _is_faildex_skill(path: Path) -> bool:
     try:
         head = path.read_text(encoding="utf-8").split("---", 2)[1]
-    except (OSError, IndexError):
+    except (OSError, UnicodeDecodeError, IndexError):
         return False
     return any(line.strip() == "name: faildex" for line in head.splitlines())
 
@@ -134,6 +134,10 @@ def _is_faildex_skill(path: Path) -> bool:
 CLAUDE_MD_READ_ONLY = "CLAUDE.md is read-only; left alone"
 CLAUDE_MD_UNSAFE = "could not write CLAUDE.md; left alone"
 SKILL_UNSAFE = "could not write the skill; left alone"
+CLAUDE_MD_UNREADABLE = "could not read CLAUDE.md; left alone"
+SKILL_UNREADABLE = "could not read the SKILL.md there; left alone"
+PLUGIN_UNSAFE = "could not write the Antigravity plugin; left alone"
+RECORD_UNSAFE = "could not write ~/.faildex-link.json; --remove will not know what this link made"
 
 
 def _read_only(path: Path) -> bool:
@@ -267,7 +271,11 @@ def _install_skill(agent: str, folder: Path, dry_run: bool, home: Path) -> Step:
     if _symlink_path(dest, home):
         return Step(agent, "skipped", dest, "a symlink is there; left alone", "skill")
     text = skill_source().read_text(encoding="utf-8")
-    if dest.exists() and dest.read_text(encoding="utf-8") == text:
+    try:
+        current = dest.read_text(encoding="utf-8") if dest.exists() else None
+    except (OSError, UnicodeDecodeError):
+        return Step(agent, "skipped", dest, SKILL_UNREADABLE, "skill")
+    if current == text:
         return Step(agent, "already", dest, what="skill")
     if dest.exists() and not _is_faildex_skill(dest):
         return Step(agent, "skipped", dest, "a different skill is there; not replaced", "skill")
@@ -339,15 +347,21 @@ def _install_mcp(plugin: Path, program: str, dry_run: bool, home: Path) -> Step:
         return Step("Antigravity", "skipped", dest, "a symlink is there; left alone", "mcp")
     server = {"command": program, "args": ["mcp"]}
     text = json.dumps({"mcpServers": {"faildex": server}}, indent=2) + "\n"
-    if dest.exists() and dest.read_text(encoding="utf-8") == text:
-        return Step("Antigravity", "already", dest, what="mcp")
+    try:
+        if dest.exists() and dest.read_text(encoding="utf-8") == text:
+            return Step("Antigravity", "already", dest, what="mcp")
+    except (OSError, UnicodeDecodeError):
+        return Step("Antigravity", "skipped", dest, PLUGIN_UNSAFE, "mcp")
     if dry_run:
         return Step(
             "Antigravity", "would update" if dest.exists() else "would install", dest, what="mcp"
         )
     status = "updated" if dest.exists() else "installed"
-    plugin.mkdir(parents=True, exist_ok=True)
-    dest.write_text(text, encoding="utf-8")
+    try:
+        plugin.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+    except OSError:
+        return Step("Antigravity", "skipped", dest, PLUGIN_UNSAFE, "mcp")
     return Step("Antigravity", status, dest, what="mcp")
 
 
@@ -514,9 +528,15 @@ def link(
     # Claude Code: one import line.
     claude = _claude_md(home)
     line = f"@{rules}"
-    text = _read_kept(claude) if claude.exists() and not _symlink_path(claude, home) else ""
+    try:
+        text = _read_kept(claude) if claude.exists() and not _symlink_path(claude, home) else ""
+        unreadable = False
+    except (OSError, UnicodeDecodeError):
+        text, unreadable = "", True
     if _symlink_path(claude, home):
         steps.append(Step("Claude Code", "skipped", claude, "a symlink is there; left alone"))
+    elif unreadable:
+        steps.append(Step("Claude Code", "skipped", claude, CLAUDE_MD_UNREADABLE))
     elif line in text.splitlines():
         steps.append(Step("Claude Code", "already", claude, line))
     elif _read_only(claude):  # before dry_run, so that a dry run says what a run would do
@@ -599,32 +619,35 @@ def link(
         status = "would update" if target.is_symlink() else "would link"
         steps.append(Step("Antigravity", status, target, f"-> {rules}"))
     else:
-        updating = target.is_symlink()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        _write_manifest(plugin, rules)
-        if updating:
-            target.unlink()
-        copied = target.exists()
-        if not copied:
-            try:
-                target.symlink_to(rules)
-            except OSError:
-                copied = True
-        if copied:
-            target.write_text(
-                COPY.format(rules) + rules.read_text(encoding="utf-8"), encoding="utf-8"
-            )
-            steps.append(
-                Step(
-                    "Antigravity",
-                    "copied",
-                    target,
-                    "rules copy; run faildex link again after approving rules",
+        try:
+            updating = target.is_symlink()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _write_manifest(plugin, rules)
+            if updating:
+                target.unlink()
+            copied = target.exists()
+            if not copied:
+                try:
+                    target.symlink_to(rules)
+                except OSError:
+                    copied = True
+            if copied:
+                target.write_text(
+                    COPY.format(rules) + rules.read_text(encoding="utf-8"), encoding="utf-8"
                 )
-            )
-        else:
-            status = "updated" if updating else "linked"
-            steps.append(Step("Antigravity", status, target, f"-> {rules}"))
+                steps.append(
+                    Step(
+                        "Antigravity",
+                        "copied",
+                        target,
+                        "rules copy; run faildex link again after approving rules",
+                    )
+                )
+            else:
+                status = "updated" if updating else "linked"
+                steps.append(Step("Antigravity", status, target, f"-> {rules}"))
+        except OSError:
+            steps.append(Step("Antigravity", "skipped", target, PLUGIN_UNSAFE))
 
     if (
         _has_antigravity(home)
@@ -632,10 +655,16 @@ def link(
         and not (plugin / "plugin.json").is_symlink()
         and (not plugin.exists() or _ours(plugin))
     ):
-        if not dry_run and not (plugin / "plugin.json").exists():
-            _write_manifest(plugin, rules)
-        steps.append(_install_skill("Antigravity", plugin / "skills" / "faildex", dry_run, home))
-        steps.append(_install_mcp(plugin, program, dry_run, home))
+        try:
+            if not dry_run and not (plugin / "plugin.json").exists():
+                _write_manifest(plugin, rules)
+        except OSError:
+            steps.append(Step("Antigravity", "skipped", plugin / "plugin.json", PLUGIN_UNSAFE))
+        else:
+            steps.append(
+                _install_skill("Antigravity", plugin / "skills" / "faildex", dry_run, home)
+            )
+            steps.append(_install_mcp(plugin, program, dry_run, home))
 
     from faildex.agent_hooks import configure
 
@@ -691,9 +720,11 @@ def link(
             record["joined"] = joined
         if off:
             record["hooks_off"] = sorted(off)
-        (home / ".faildex-link.json").write_text(
-            json.dumps(record, indent=2) + "\n", encoding="utf-8"
-        )
+        state = home / ".faildex-link.json"
+        try:
+            state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            steps.append(Step("faildex", "skipped", state, RECORD_UNSAFE, "record"))
     return steps
 
 
@@ -760,13 +791,19 @@ def unlink(
 
     claude = _claude_md(home)
     line = f"@{rules}"
-    lines = (
-        _read_kept(claude).splitlines(keepends=True)
-        if claude.exists() and not _symlink_path(claude, home)
-        else []
-    )
+    try:
+        lines = (
+            _read_kept(claude).splitlines(keepends=True)
+            if claude.exists() and not _symlink_path(claude, home)
+            else []
+        )
+        unreadable = False
+    except (OSError, UnicodeDecodeError):
+        lines, unreadable = [], True
     kept = [x for x in lines if x.rstrip("\r\n") != line]
-    if len(kept) == len(lines):
+    if unreadable:
+        steps.append(Step("Claude Code", "skipped", claude, CLAUDE_MD_UNREADABLE))
+    elif len(kept) == len(lines):
         steps.append(Step("Claude Code", "absent", claude))
     elif _read_only(claude):  # before dry_run, so that a dry run says what a run would do
         steps.append(Step("Claude Code", "skipped", claude, CLAUDE_MD_READ_ONLY))
@@ -858,8 +895,14 @@ def _keep_skipped(home: Path, owned: dict, steps: list[Step]) -> None:
             continue
         if step.status == "skipped" and rel in owned["files"] and _there(home / rel):
             skipped.add(rel)
+    if _read_only(state):
+        steps.append(Step("faildex", "skipped", state, RECORD_UNSAFE, "record"))
+        return
     if not skipped:
-        state.unlink()
+        try:
+            state.unlink()
+        except OSError:
+            steps.append(Step("faildex", "skipped", state, RECORD_UNSAFE, "record"))
         return
     record = {
         "files": sorted(skipped),
@@ -873,7 +916,10 @@ def _keep_skipped(home: Path, owned: dict, steps: list[Step]) -> None:
     }
     if ".claude/CLAUDE.md" in skipped and owned.get("joined"):
         record["joined"] = owned["joined"]
-    state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    try:
+        state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        steps.append(Step("faildex", "skipped", state, RECORD_UNSAFE, "record"))
 
 
 def _check_skill(agent: str, dest: Path) -> Step:
