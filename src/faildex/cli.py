@@ -340,7 +340,7 @@ def _approved_rules(args: argparse.Namespace) -> int:
     except UnicodeDecodeError:
         text = "\x00"
     except OSError as err:
-        print(t("err.prefix", message=t("err.rules_unreadable", path=where, reason=err.strerror)))
+        print(t("err.prefix", message=t("err.rules_unreadable", path=where, reason=err.strerror or err)))
         return 1
     if "\x00" in text:
         print(t("err.prefix", message=t("err.approved_not_text", path=where)))
@@ -668,6 +668,10 @@ def _ingest_logs(args: argparse.Namespace) -> int:
     except NotAStore:
         print(t("err.prefix", message=t("err.not_a_store", where=where)))
         return 1
+    except OSError as err:  # a store folder this user cannot read
+        reason = err.strerror or err
+        print(t("err.prefix", message=t("err.store_unwritable", where=where, reason=reason)))
+        return 1
     # No source given: every agent's default folder that exists on this machine. Such an
     # ingest reads every log there is, so it rebuilds the hints file from nothing.
     full = not (args.claude or args.codex or args.codex_sessions or args.cursor or args.antigravity)
@@ -694,6 +698,10 @@ def _ingest_logs(args: argparse.Namespace) -> int:
         return 1
     # The folder options read every log under a folder; a file would be read as a folder
     # with nothing in it ("ingested 0 calls"). --codex alone takes a file.
+    for path in args.codex:
+        if path.is_dir():
+            print(t("err.prefix", message=t("err.codex_folder", path=path)))
+            return 1
     for flag, attr in (
         ("--claude", "claude"),
         ("--codex-sessions", "codex_sessions"),

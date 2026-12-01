@@ -81,8 +81,15 @@ def say_waiting(where) -> None:
 
     from faildex.i18n import t
 
+    text = t("note.waiting_writer", where=where)
+    encoding = getattr(sys.stderr, "encoding", None) or "utf-8"
     try:
-        print(t("note.waiting_writer", where=where), file=sys.stderr, flush=True)
+        text.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        # An ASCII console (LANG=C): the note still shows, its ellipsis as three dots.
+        text = text.replace("…", "...").encode(encoding, errors="replace").decode(encoding)
+    try:
+        print(text, file=sys.stderr, flush=True)
     except (OSError, ValueError):
         pass
 
@@ -145,29 +152,35 @@ def write_store(out: Path, write, after=None, waiting=None) -> bool:
                 remove_tree(work)
 
 
-def remove_tree(path: Path) -> None:
-    """Delete a folder of faildex's own, even one copied from a read-only store (the copy
-    keeps the store's permissions, so its folders refuse to have files taken out);
+def _retry_removal(function, name, _info) -> None:
+    """An entry of a folder of faildex's own that would not go: make its folder, and the
+    entry itself (Windows will not delete a read-only file), writable, then try again;
     anything that still cannot go is left, never raised."""
     import stat
-    import sys
 
-    def retry(function, name, _info):
-        try:
-            parent = os.path.dirname(name) or "."
-            os.chmod(parent, os.stat(parent).st_mode | stat.S_IWUSR | stat.S_IXUSR)
-            if os.path.isdir(name) and not os.path.islink(name):
-                os.chmod(name, os.stat(name).st_mode | stat.S_IWUSR | stat.S_IXUSR | stat.S_IRUSR)
-            function(name)
-        except OSError:
-            pass
+    try:
+        parent = os.path.dirname(name) or "."
+        os.chmod(parent, os.stat(parent).st_mode | stat.S_IWUSR | stat.S_IXUSR)
+        if not os.path.islink(name):
+            extra = stat.S_IWUSR | stat.S_IRUSR | (stat.S_IXUSR if os.path.isdir(name) else 0)
+            os.chmod(name, os.stat(name).st_mode | extra)
+        function(name)
+    except OSError:
+        pass
+
+
+def remove_tree(path: Path) -> None:
+    """Delete a folder of faildex's own, even one copied from a read-only store (the copy
+    keeps the store's permissions, so its folders and files refuse to be removed);
+    anything that still cannot go is left, never raised."""
+    import sys
 
     if not Path(path).exists():
         return
     if sys.version_info >= (3, 12):
-        shutil.rmtree(path, onexc=retry)
+        shutil.rmtree(path, onexc=_retry_removal)
     else:
-        shutil.rmtree(path, onerror=retry)
+        shutil.rmtree(path, onerror=_retry_removal)
     if Path(path).exists():
         shutil.rmtree(path, ignore_errors=True)
 
