@@ -3,7 +3,7 @@
 Every faildex write of a rules file goes through `append`, which does all of it on the
 file's real path (symlinks resolved), so a link and the file it points at are one file:
 
-1. hold the lock `<file>.lock` next to it (`locks.held`), so faildex writers take turns;
+1. hold the lock `.<file>.lock` next to it (`locks.held`), so faildex writers take turns;
 2. read the file and note its SHA-256 (none when there is no file);
 3. ask the caller which lines to add, given the text just read, so that what counts as
    "already there" is decided on the latest text, inside the lock;
@@ -37,9 +37,15 @@ class Changed(Exception):
 
 
 def lock_path(target: Path) -> Path:
-    """The lock of a rules file: `<file>.lock` next to its real path."""
+    """The lock of a rules file: the hidden file `.<file>.lock` next to its real path.
+
+    In the same folder, so it is the same file however a case-insensitive file system
+    spells the name, and it goes wherever the rules file is. Hidden, because the default
+    rules file is in the home folder. Empty, and left there: it is an operating system
+    lock (`locks.held`), and deleting it would let a second writer lock a new file while
+    the first still holds the old one."""
     target = Path(target).resolve()
-    return target.parent / f"{target.name}.lock"
+    return target.parent / f".{target.name}.lock"
 
 
 def _read(target: Path) -> bytes | None:

@@ -29,6 +29,7 @@ site/vendor/
 .faildex/
 faildex-rules.md
 faildex-rules.md.lock
+.faildex-rules.md.lock
 *.hook.jsonl
 hook.jsonl
 

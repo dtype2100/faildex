@@ -406,7 +406,8 @@ full ingest instead of guessing.
 <list id>` (the command the preview prints) it writes nothing if the list has changed
 since. `--approve N` writes an automatic rule's exact fix too, when the failure has one.
 Every write holds a lock on the rules file's real path, so faildex writes through a
-symlink and through the real path never lose each other's lines. It writes nothing
+symlink and through the real path never lose each other's lines. The lock is the
+hidden file `.<name>.lock` in the same folder; it is empty and may stay there. It writes nothing
 when the file changed after faildex read it, except for an edit saved in the moment
 between that check and the swap.
 

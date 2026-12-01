@@ -134,6 +134,7 @@ def test_two_processes_through_a_link_and_the_real_path_lose_nothing(tmp_path):
         assert all(f"- rule {name}{n}" in lines for n in range(count)), name
     assert link.is_symlink()  # the link still points at the file it was
     assert _temps(real.parent) == []
+    assert rulesfile.lock_path(real) == real.parent / f".{real.name}.lock"
 
 
 def test_a_writer_through_the_link_waits_for_the_real_paths_lock(tmp_path):
@@ -673,6 +674,8 @@ def test_two_processes_auto_approving_at_once_write_each_rule_once(tmp_path):
     assert len(rules) == 2 and len(set(rules)) == 2  # nothing lost, nothing twice
     added = sorted(int(out.split("added ")[1].split(" ")[0]) for out in outs)
     assert sum(added) == 2
+    assert (tmp_path / ".rules.md.lock").exists()  # the two took turns on the hidden lock
+    assert not (tmp_path / "rules.md.lock").exists()
 
 
 def test_a_store_swap_that_fails_keeps_the_hints_valid(tmp_path, monkeypatch, capsys):
@@ -707,3 +710,20 @@ def test_a_passing_permission_error_on_the_swap_is_retried(tmp_path, monkeypatch
     assert rulesfile.append(path, _entries("a")) == ["- rule a\n"]
     assert len(tries) == 2
     assert path.read_bytes() == b"# mine\n- rule a\n" and _temps(tmp_path) == []
+
+
+# --- the lock is a hidden file beside the rules file -------------------------------
+
+
+def test_the_lock_is_a_hidden_file_beside_the_rules_file(tmp_path, capsys):
+    path = tmp_path / "rules.md"
+    rulesfile.append(path, _entries("a"))
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".rules.md.lock", "rules.md"]
+
+    store, to = _store(tmp_path / "s"), tmp_path / "approved.md"
+    code, _ = _run(capsys, "rules", "--auto", "--approve", "--store", str(store), "--to", str(to))
+    assert code == 0 and to.exists()
+    assert (tmp_path / ".approved.md.lock").exists()
+    assert not [
+        p.name for p in tmp_path.iterdir() if p.name.endswith(".md.lock") and p.name[0] != "."
+    ]
