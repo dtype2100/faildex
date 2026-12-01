@@ -113,9 +113,26 @@ def test_the_committed_public_store_is_rebuilt_with_nothing_left(data_dir, tmp_p
 
 
 def test_a_store_ingest_wrote_is_ingested_again(tmp_path, capsys):
+    from faildex.store import store_entries
+
     out = _ingested(tmp_path / "store", capsys)
-    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+    for _ in range(3):
+        assert store_entries(out)[1] == []  # whatever Relate left there (Windows included)
+        assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0, capsys.readouterr().out
     assert not [p for p in tmp_path.iterdir() if ".old-" in p.name or ".writing-" in p.name]
+    assert "kept" not in capsys.readouterr().err
+
+
+def test_a_part_relate_left_behind_counts_as_relate_s_but_not_a_lookalike(tmp_path, capsys):
+    """Relate names its parts <lo>-<hi>-<32 hex>.parquet; one a rewrite could not delete
+    (Windows keeps a file that is still mapped) is Relate's. Any other name is not."""
+    out = _ingested(tmp_path / "store", capsys)
+    (out / STORE_MARK).unlink()
+    stale = out / "nodes" / ("0-262144-" + "ab" * 16 + ".parquet")
+    stale.write_bytes(b"PAR1")
+    assert is_faildex_store(out)
+    stale.rename(out / "nodes" / ("0-262144-" + "AB" * 16 + ".parquet"))  # not Relate's case
+    assert not is_faildex_store(out)
 
 
 def test_a_store_from_before_the_mark_with_lock_wal_and_ds_store_is_ingested(tmp_path, capsys):
@@ -133,9 +150,15 @@ def test_a_store_that_is_open_for_reading_is_ingested(tmp_path, capsys):
     out = _ingested(tmp_path / "store", capsys)
     reader = open_store(out)
     try:
-        assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+        code = main(["ingest", *CLAUDE, "--store", str(out)])
     finally:
         reader.close()
+    if os.name == "nt":
+        # Windows will not rename a folder a reader holds open: the store is kept as it was.
+        assert code == 1 and "which is in use" in capsys.readouterr().out
+        assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0  # and works once it is free
+        return
+    assert code == 0
 
 
 # --- 3. after the swap: a user's file in a marked store stays -------------------------

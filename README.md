@@ -348,7 +348,7 @@ make build-store   # writes store/ and prints node counts, size and memory
 folder or a store of faildex's there: one it wrote (`build-store` and `ingest` leave a
 `.faildex-store` file in every store, a plain file with faildex's exact contents), or one
 that holds nothing but Relate's own files, as the committed `store/` and stores from before
-that mark do (the manifest, the part files it lists, Relate's lock files, `wal/` and
+that mark do (the manifest, the part files it lists or named as Relate names parts, Relate's lock files, `wal/` and
 `.cypherlite/schema/`, and Finder's `.DS_Store`). Anything else, a Relate `manifest.json`
 beside files of yours included, stops it before anything is read, built or deleted;
 `ingest` refuses the same folders. After the new store is in place, only those files are

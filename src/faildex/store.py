@@ -139,12 +139,12 @@ def write_store(out: Path, write, after=None, waiting=None) -> bool:
                 # Lock files included: they mark each folder's role. Only faildex's and
                 # Relate's own entries are copied: a user's file stays in the old folder
                 # (`clear_set_aside` keeps it there), never a copy in the new store.
-                known = set(store_entries(out)[0])
+                unknown = set(store_entries(out)[1])
 
                 def foreign(folder, names):
                     rel = os.path.relpath(folder, out)
                     rel = "" if rel == "." else rel.replace(os.sep, "/") + "/"
-                    return [n for n in names if n == SWAP_MARK or f"{rel}{n}" not in known]
+                    return [n for n in names if n == SWAP_MARK or f"{rel}{n}" in unknown]
 
                 shutil.copytree(out, work, dirs_exist_ok=True, ignore=foreign)
             db = relate.connect(str(work))  # a new store: Relate makes the folder first
@@ -211,6 +211,9 @@ FINDER_FILE = ".DS_Store"
 RELATE_TOP_FILES = frozenset({".cypherlite.lock", ".cypherlite.writer"})
 RELATE_WAL_FILES = frozenset({".cypherlite.lock", ".cypherlite.writer"})
 _WAL_LOG = re.compile(r"^\d{8}\.log$")
+# How Relate names a part: a part a rewrite could not delete (Windows keeps a file that
+# is still mapped) stays beside the parts the manifest lists, and is Relate's too.
+_PART_NAME = re.compile(r"^\d+-\d+-[0-9a-f]{32}\.parquet$")
 
 
 def mark_store(path: Path) -> None:
@@ -294,7 +297,8 @@ def store_entries(path: Path) -> tuple[list[str], list[str]]:
 
     Known: what faildex and Relate write there, each in the exact shape they write it
     (plain files, real folders, no symlinks): `manifest.json`, the part files it lists in
-    `nodes/` and `relationships/`, Relate's lock files at the top and in `wal/`, `wal/`'s
+    `nodes/` and `relationships/` (and parts named exactly as Relate names them, which a
+    rewrite could not delete), Relate's lock files at the top and in `wal/`, `wal/`'s
     numbered logs, `.cypherlite/schema/schema.cypher`, faildex's mark and swap mark, and
     Finder's `.DS_Store` anywhere. Anything else, or anything of the right name in the
     wrong shape, is unknown: a user's, never deleted."""
@@ -333,7 +337,7 @@ def store_entries(path: Path) -> tuple[list[str], list[str]]:
         return clean
 
     def in_parts(child, name):
-        return "file" if child in parts else None
+        return "file" if child in parts or _PART_NAME.match(name) else None
 
     def in_wal(child, name):
         return "file" if name in RELATE_WAL_FILES or _WAL_LOG.match(name) else None
