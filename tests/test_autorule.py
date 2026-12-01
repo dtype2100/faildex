@@ -303,3 +303,23 @@ def test_a_list_that_ends_with_a_separator_gives_no_hint(ending):
     listed = "`a`, `b`, `c`" + ending
     text = f"invalid arguments for t: (root): unknown field `x`, expected one of {listed}"
     assert hint_of(text, shell=False) is None
+
+
+def test_a_whole_line_before_a_cut_copy_of_it_keeps_its_hint():
+    from faildex.normalize import SCAN_CHARS, picked_line
+
+    line = "Invalid arguments for t: (root): unknown field `x`, expected one of `a`, `b`, `c`"
+    head = line + "\n" + "ok\n" * 100
+    # A later line that reads `line` up to the scan's edge, then goes on past it.
+    pad = "w" * (SCAN_CHARS - len(head) - len(line) - 1) + "\n"
+    text = head + pad + line + ", `d`, `e`"
+    assert text[:SCAN_CHARS].splitlines()[-1] == line  # the copy, cut at the edge
+    assert text[SCAN_CHARS] == ","
+    assert picked_line(text) == line  # the whole first line is the one picked
+    assert hint_of(text, shell=False)["tokens"] == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("listed", ["`a`, `b`, ...", "`a`, `b`, …", "`a`, `b`...", "`a`, ..., `c`"])
+def test_a_shortened_list_gives_no_hint(listed):
+    text = f"invalid arguments for t: (root): unknown field `x`, expected one of {listed}"
+    assert hint_of(text, shell=False) is None

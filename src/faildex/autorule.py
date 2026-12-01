@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 
-from faildex.normalize import _EQUALS, _NOMATCH, SCAN_CHARS, picked_line
+from faildex.normalize import _EQUALS, _NOMATCH, picked_line, picked_line_cut
 
 SHELL_TOOL = "zsh"
 MAX_TOKENS = 30
@@ -41,8 +41,8 @@ def _hint(template: str, tool: str, location: str = "", tokens: list[str] | None
 def _names(listed: str) -> list[str] | None:
     """The names of an `expected one of` list, or None when any item is not a plain name
     or there are none or more than MAX_TOKENS."""
-    if listed.rstrip().endswith((",", ";")):
-        return None  # a list that stops at a separator is not all of it
+    if listed.rstrip().endswith((",", ";")) or "..." in listed or "\u2026" in listed:
+        return None  # a list that stops at a separator, or was shortened, is not all of it
     names = []
     for item in listed.split(","):
         item = item.strip().rstrip(",.;").strip()
@@ -69,14 +69,7 @@ def _whole_line(text: str) -> str | None:
     """`picked_line`, unless the scan's SCAN_CHARS limit cut that line short: a cut
     argument error would name only part of what the tool accepts. The signature keeps
     its line either way."""
-    line = picked_line(text)
-    if line is None or len(text) <= SCAN_CHARS:
-        return line
-    if text[SCAN_CHARS - 1] in "\r\n" or text[SCAN_CHARS] in "\r\n":
-        return line  # the scan ended at a line break: nothing was cut
-    if text[:SCAN_CHARS].splitlines()[-1].strip() == line:
-        return None
-    return line
+    return None if picked_line_cut(text) else picked_line(text)
 
 
 def hint_of(text: str, shell: bool) -> dict | None:
@@ -166,6 +159,9 @@ class Unit:
         self.keys: list[str] = []
         self.times: list = []
         self.evidence: list[str] = []
+        # Per failure key: its conversations, calls and evidence, for a rule written for
+        # one chosen key (`faildex rules --approve N`).
+        self.by_sig: dict[str, tuple[set, list, list]] = {}
 
     @property
     def calls(self) -> int:
@@ -204,16 +200,25 @@ class Unit:
             return t("fix.auto.missing_in", lang, tool=self.tool, field=field, parent=self.location)
         return t("fix.auto.ref", lang)
 
-    def rule(self, lang: str = "en") -> str:
-        """The rule sentence, without the leading `- `. English unless asked (`Failure.rule`)."""
+    def rule(self, lang: str = "en", sig: str | None = None) -> str:
+        """The rule sentence, without the leading `- `. English unless asked (`Failure.rule`).
+
+        For the unit's own key by default, counted over all its calls; with `sig`, for
+        that key, counted over that key's calls only."""
         from faildex.i18n import t
 
-        seen = t("rule.seen", lang, sessions=len(self.conversations), calls=self.calls)
-        return t("rule.auto", lang, tool=self.tool, sig=self.sig, seen=seen, fix=self.fix(lang))
+        if sig is None:
+            sig, sessions, calls = self.sig, len(self.conversations), self.calls
+        else:
+            conversations, keys, _ = self.by_sig[sig]
+            sessions, calls = len(conversations), len(keys)
+        seen = t("rule.seen", lang, sessions=sessions, calls=calls)
+        return t("rule.auto", lang, tool=self.tool, sig=sig, seen=seen, fix=self.fix(lang))
 
-    def line(self) -> str:
+    def line(self, sig: str | None = None) -> str:
         """The rule as a rules file holds it: `- <rule>`, then its evidence."""
-        return f"- {self.rule()}\n  Evidence: {', '.join(self.evidence)}\n"
+        evidence = self.evidence if sig is None else self.by_sig[sig][2]
+        return f"- {self.rule(sig=sig)}\n  Evidence: {', '.join(evidence)}\n"
 
 
 class Picks:
@@ -255,8 +260,14 @@ def units(rows: dict, hints: dict) -> list[Unit]:
         tokens = tuple(sorted(hint["tokens"]))
         unit_key = (hint["template"], hint["tool"], hint["location"], tokens)
         unit = found.get(unit_key) or found.setdefault(unit_key, Unit(*unit_key))
-        unit.sigs[shell_sig(row["sig"]) or row["sig"]] += 1
+        sig = shell_sig(row["sig"]) or row["sig"]
+        unit.sigs[sig] += 1
         unit.keys.append(key)
+        conversations, keys, evidence = unit.by_sig.setdefault(sig, (set(), [], []))
+        if hint["conversation"] not in conversations and row.get("path") and len(evidence) < 3:
+            evidence.append(f"{row['path']}:{row['line']}")
+        conversations.add(hint["conversation"])
+        keys.append(key)
         unit.times.append(moment(hint["ts"]))
         fresh = hint["conversation"] not in unit.conversations
         unit.conversations.add(hint["conversation"])
@@ -267,16 +278,22 @@ def units(rows: dict, hints: dict) -> list[Unit]:
 
 def unit_for(found: list[Unit], sig: str) -> Unit | None:
     """The one unit of a failure key, or None when it has none or more than one (a
-    conflict); `faildex rules --approve N` writes its rule whatever the thresholds."""
+    conflict) or its rule for that key is too long. `faildex rules --approve N` writes
+    that unit's rule for this very key (`Unit.line(sig)`), whatever the thresholds."""
     claiming = [unit for unit in found if sig in unit.sigs]
-    if len(claiming) != 1 or rule_bytes(claiming[0]) > MAX_RULE_BYTES:
+    if len(claiming) != 1 or rule_bytes(claiming[0], sig) > MAX_RULE_BYTES:
         return None
     return claiming[0]
 
 
-def rule_bytes(unit: Unit) -> int:
+def own_keys(found: list[Unit], unit: Unit) -> set[str]:
+    """The keys of a unit that no other unit has: the keys its rule can be written for."""
+    return {sig for sig in unit.sigs if sum(sig in other.sigs for other in found) == 1}
+
+
+def rule_bytes(unit: Unit, sig: str | None = None) -> int:
     """UTF-8 length of the rule's `- When ...` line, its evidence line not counted."""
-    return len(f"- {unit.rule()}".encode())
+    return len(f"- {unit.rule(sig=sig)}".encode())
 
 
 def select(rows: dict, hints: dict, rules: str, latest) -> Picks:

@@ -1204,28 +1204,43 @@ def _is_failure_line(line: str) -> bool:
     return not located or bool(_DIAGNOSTIC.match(located.group(1)))
 
 
-def picked_line(text: str) -> str | None:
-    """The line of failure output that `error_signature` is made of, stripped but not
-    masked, or None when no line identifies the failure. Whatever else reads that line
-    (the automatic rule picks) reads this one, so it cannot judge a different line."""
-    lines = [line.strip() for line in text[:SCAN_CHARS].splitlines()]
+def _pick(text: str) -> tuple[str, int, int] | None:
+    """(picked line, its index among the scanned lines, number of scanned lines)."""
+    raw = text[:SCAN_CHARS].splitlines()
     lines = [
-        line
-        for line in lines
+        (index, line)
+        for index, line in ((i, line.strip()) for i, line in enumerate(raw))
         if line and not _EXIT_LINE.match(line) and not _NOISE_LINE.match(line)
     ]
     if not lines:
         return None
     picked = None
-    if any(line.startswith("Traceback") for line in lines):
+    if any(line.startswith("Traceback") for _, line in lines):
         # The exception line, not whatever the program printed after it.
-        picked = next((line for line in reversed(lines) if _EXCEPTION.match(line)), None)
+        picked = next((pair for pair in reversed(lines) if _EXCEPTION.match(pair[1])), None)
         if picked is None:
             return None  # a stack with no exception line identifies nothing
     if picked is None:
         # Without an error word the line is ordinary output, which must not enter the graph.
-        picked = next((line for line in lines if _is_failure_line(line)), None)
-    return picked
+        picked = next((pair for pair in lines if _is_failure_line(pair[1])), None)
+    return None if picked is None else (picked[1], picked[0], len(raw))
+
+
+def picked_line(text: str) -> str | None:
+    """The line of failure output that `error_signature` is made of, stripped but not
+    masked, or None when no line identifies the failure. Whatever else reads that line
+    (the automatic rule picks) reads this one, so it cannot judge a different line."""
+    found = _pick(text)
+    return found[0] if found else None
+
+
+def picked_line_cut(text: str) -> bool:
+    """Whether the scan's SCAN_CHARS limit cut the picked line short: it is the last line
+    scanned, and the text goes on past the limit inside that same line."""
+    found = _pick(text)
+    if found is None or len(text) <= SCAN_CHARS or found[1] != found[2] - 1:
+        return False
+    return text[SCAN_CHARS - 1] not in "\r\n" and text[SCAN_CHARS] not in "\r\n"
 
 
 def error_signature(text: str) -> str | None:

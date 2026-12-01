@@ -512,3 +512,68 @@ def test_a_refreshing_ingest_makes_incomplete_hints_whole(tmp_path):
     assert main(["ingest", "--store", str(store), "--refreshing"]) == 0
     data = json.loads(path.read_text())
     assert data["complete"] is True and data["store_fp"] == index.fingerprint(store)
+
+
+# --- manual approval writes the key that was chosen (review r2) -----------------------
+
+A_KEY = "invalid arguments for navigate: (root): missing field <s>"
+B_KEY = "invalid arguments for navigate: url: missing field <s>"
+
+
+def _shared_key_store(tmp_path):
+    """Unit U (`url` needed) has key A three times and key B twice; unit V (`href`
+    needed) has key A too. A is a conflict; B belongs to U alone."""
+    logs = tmp_path / "logs"
+    errors = {
+        "abc": "invalid arguments for navigate: (root): missing field `url`",
+        "de": "invalid arguments for navigate: url: missing field `url`",
+        "fg": "invalid arguments for navigate: (root): missing field `href`",
+    }
+    for names, error in errors.items():
+        for name in names:
+            claude(logs / f"{name}.jsonl", name, [tool("navigate", error)], day="2026-11-20")
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store), "--claude", str(logs)]) == 0
+    return store
+
+
+def _rules_of(path):
+    return sorted(line for line in path.read_text().splitlines() if line.startswith("- When "))
+
+
+def test_manual_approve_writes_the_chosen_key_never_a_conflicting_one(tmp_path, capsys):
+    store = _shared_key_store(tmp_path)
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    a, b = _number(listing, A_KEY), _number(listing, B_KEY)
+    to_b = tmp_path / "b.md"
+    assert _run(capsys, "rules", "--approve", b, "--store", str(store), "--to", str(to_b))[0] == 0
+    (rule,) = _rules_of(to_b)
+    assert f"fails with `{B_KEY}` (seen in 2 sessions, 2 calls)" in rule
+    assert rule.endswith("`navigate` requires field `url`.")
+    to_a = tmp_path / "a.md"
+    assert _run(capsys, "rules", "--approve", a, "--store", str(store), "--to", str(to_a))[0] == 0
+    (rule,) = _rules_of(to_a)
+    assert f"fails with `{A_KEY}`" in rule and "requires field" not in rule
+
+
+def test_manual_approve_together_or_apart_gives_the_same_rules(tmp_path, capsys):
+    store = _shared_key_store(tmp_path)
+    _, listing = _run(capsys, "rules", "--store", str(store))
+    a, b = _number(listing, A_KEY), _number(listing, B_KEY)
+    results = []
+    for name, batches in (
+        ("together", [[a, b]]),
+        ("a-then-b", [[a], [b]]),
+        ("b-then-a", [[b], [a]]),
+    ):
+        to = tmp_path / f"{name}.md"
+        for numbers in batches:
+            assert (
+                _run(
+                    capsys, "rules", "--approve", *numbers, "--store", str(store), "--to", str(to)
+                )[0]
+                == 0
+            )
+        results.append(_rules_of(to))
+    assert len(results[0]) == 2
+    assert results[0] == results[1] == results[2]

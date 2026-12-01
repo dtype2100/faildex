@@ -725,7 +725,7 @@ def approve(items: list[Failure], numbers: list[int], path, found_units=None) ->
     store's template hints, `autorule.unit_for`) gets that unit's exact rule; any other
     gets `Failure.rule`. Raises `rulesfile.Changed` when the file changed while writing.
     """
-    from faildex.autorule import has_rule, unit_for
+    from faildex.autorule import has_rule, own_keys, unit_for
     from faildex.rulesfile import append
 
     picked = dict.fromkeys(n for n in numbers if 0 < n <= len(items))
@@ -734,15 +734,18 @@ def approve(items: list[Failure], numbers: list[int], path, found_units=None) ->
     def entries_for(text: str) -> list[str]:
         out, keys, written = [], [], set()
         for item in chosen:
-            # The unit first: its rule covers every key it has, so it is judged on all
-            # of them, and once per call however many of its keys were chosen.
+            # The unit first, once per call however many of its keys were chosen. Its rule
+            # is written for the key chosen (never for another key of the unit, which
+            # another unit may share), and judged on the keys only this unit has, so
+            # approving keys together or one by one writes the same rules.
             unit = unit_for(found_units, item.key) if found_units else None
             if unit is not None:
-                if unit.id in written or has_rule(unit.sigs, text):
+                own = own_keys(found_units, unit)
+                if unit.id in written or has_rule(own, text):
                     continue
                 written.add(unit.id)
-                keys.extend(unit.sigs)
-                out.append(unit.line())
+                keys.extend(own)
+                out.append(unit.line(item.key))
                 continue
             if item.key in keys or has_rule([item.key], text):
                 continue
