@@ -38,10 +38,12 @@ copy and what it changes. More on each command is under [Setup and run](#setup-a
 curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh
 ```
 
-If the installer says faildex's folder is not on your PATH, it prints two lines that run as
-printed: `export PATH=...` for the terminal you are in, and `uv tool update-shell` for every new
-terminal (with uv's full path, `"$HOME/.local/bin/uv" tool update-shell`, when the installer has
-just installed uv; this one edits your shell files). Run one, then check it:
+If the installer says faildex's folder is not on your PATH, it prints two commands, each on
+a line of its own under a line saying what it does, to paste as they are: `export PATH=...`
+for the terminal you are in, and `uv tool update-shell` for every new terminal (with uv's
+full path, `"$HOME/.local/bin/uv" tool update-shell`, when the installer has just installed
+uv; it edits your shell files, and works from the next terminal you open). Run one (after
+the second, open a new terminal), then check it:
 
 ```bash
 faildex --version
@@ -257,7 +259,7 @@ PowerShell profile or your PATH setting. When faildex's folder is not on your PA
 script prints the lines that add it, ready to run as printed: one for this terminal, and
 `uv tool update-shell` (uv by its full path when the script installed it) for every new one,
 which does edit your shell files or user PATH. Read them first if you prefer:
-[install.sh](install.sh) and [install.ps1](install.ps1), about thirty lines each.
+[install.sh](install.sh) and [install.ps1](install.ps1), each about a screen long.
 With uv already installed, the same thing by hand:
 
 ```bash

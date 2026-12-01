@@ -79,6 +79,19 @@ LINES = [
     "git.exe status",
     "README.md",
     "if true; then git status; fi",
+    # review 2 (Codex P2-3): Windows paths and function definitions
+    r"C:\Tools\git.exe status",
+    r"C:\Tools\git.exe -C D:\repo status",
+    r'"C:\Program Files\Git\bin\git.exe" status',
+    r"cd C:\work && git status",
+    r"type C:\x\y.txt | findstr foo",
+    "f() {\n  git status\n}",
+    "f() { git status; }",
+    "function f {\n git status\n}",
+    "f()\n{\n git status\n}",
+    "f() {\n git status\n}\nf",
+    "function f\n{\n git status\n}",
+    "if true; then\n  f()\n  {\n git status\n  }\nfi",
 ]
 
 
@@ -138,6 +151,8 @@ def test_check_mjs_reads_the_cli_s_command_counts(public_copy):
     """Review S4: site/check.mjs also reports export-web's failure_commands."""
     if not shutil.which("node") or not (SITE / "vendor" / "relate_bg.wasm").is_file():
         pytest.skip("run `make site` first (needs Node)")
+    if not (SITE / "data.json").is_file():
+        pytest.skip("run `make site` first")
     db = open_store(public_copy)
     try:
         data = export(db)
@@ -183,3 +198,27 @@ def test_the_page_counts_a_failure_s_commands_as_the_cli_does(public_copy, capsy
         },
     )
     assert label == "Get-ChildItem (+4 more)"
+
+
+def test_the_page_reads_every_command_line_the_tests_hold_as_the_cli_does():
+    """Review 2 (Codex P2-3): beyond the lines above, every command-like string in the
+    test suite (the normalize tests' corner cases: Windows paths, function definitions,
+    PowerShell scripts and here-strings, ANSI-C strings, arithmetic over lines) gives the
+    same templates in the page as normalize.command_templates."""
+    import ast
+
+    lines = set()
+    for path in Path(__file__).parent.glob("test_*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                text = node.value
+                commandlike = any(w in text for w in (" ", "|", "&&", ";", "\n"))
+                prose = text.startswith(("When", "-", "#", "{", "["))
+                if 0 < len(text) < 300 and commandlike and not prose:
+                    lines.add(text)
+    lines = sorted(lines)
+    assert len(lines) > 1000
+    shown = _node("console.log(JSON.stringify(input.map((l) => g.lineTemplates(l))));", lines)
+    wrong = [(line, js, command_templates(line)) for line, js in zip(lines, shown)
+             if js != command_templates(line)]
+    assert wrong == [], wrong[:10]

@@ -85,3 +85,53 @@ def test_korean_messages_carry_no_english_tail():
     for key in ("err.approved_not_text", "err.config"):
         text = i18n.KO[key]
         assert "(not UTF-8 text)" not in text and "(fix or delete)" not in text, key
+
+
+# --- review 2, T3 ---------------------------------------------------------------------
+
+
+def test_the_waiting_note_survives_a_console_encoding_python_does_not_know(monkeypatch):
+    class Console(io.StringIO):
+        encoding = "no-such-encoding"
+
+    console = Console()
+    monkeypatch.setattr(sys, "stderr", console)
+    store.say_waiting("~/.faildex/store")
+    assert console.getvalue().startswith("waiting for another faildex ingest or build-store")
+
+
+@pytest.mark.skipif(NO_CHMOD, reason="chmod does not stop writes here")
+def test_a_store_with_read_only_folders_is_rebuilt_with_nothing_left(tmp_path, capsys):
+    from faildex import build
+
+    data = tmp_path / "data"
+    import shutil
+
+    shutil.copytree(FIXTURES / "claude_code", data / "wisp" / "transcripts" / "proj")
+    (data / "codex-trajectories").mkdir()
+    for name in ("trajectories.train.jsonl", "trajectories.eval.jsonl"):
+        shutil.copy(FIXTURES / "codex" / "trajectories.sample.jsonl", data / "codex-trajectories" / name)
+    out = tmp_path / "store"
+    build.build_store(data, out)
+    for folder in ("nodes", "relationships", "wal", ".cypherlite/schema", ".cypherlite"):
+        (out / folder).chmod(0o555)
+    build.build_store(data, out)
+    left = [p.name for p in tmp_path.iterdir() if ".old-" in p.name]
+    for p in tmp_path.rglob("*"):
+        if p.is_dir():
+            p.chmod(0o755)
+    assert left == []
+    assert "kept" not in capsys.readouterr().err
+
+
+def test_readme_names_no_stale_size_for_the_install_scripts():
+    root = Path(__file__).resolve().parents[1]
+    assert "about thirty lines" not in (root / "README.md").read_text(encoding="utf-8")
+    assert "30줄 정도" not in (root / "README.ko.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_help_says_to_open_a_new_terminal_after_update_shell(capsys, lang):
+    assert main(["--lang", lang, "help"]) == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert ("new terminal" if lang == "en" else "새 터미널") in text.split("2.", 1)[0]

@@ -310,8 +310,143 @@ function shlexSplit(text) {
   return out;
 }
 
+const SCRIPT_PROGRAMS = new Set([...Object.keys(SUBCOMMANDS), "rg", "python", "python3", "py", "node", "ffmpeg", "curl", "powershell", "pwsh", "cmd"]);
+const PS_SCRIPT = /^\s*(\$[\w:]+\s*=|@['"({]|\[)/;
+const CMDLET = /^[A-Z][a-z]+-[A-Za-z]+$/;
+const ANSIC_CONTINUATION = /\$(?:\\\r?\n)+'/;
+
+function stripHereStrings(text) {
+  // normalize._strip_here_strings: PowerShell @'...'@ and @"..."@ blocks, which are data.
+  if (!text.includes("@'") && !text.includes('@"')) return text;
+  let out = "", i = 0;
+  const noCloser = { "'": false, '"': false };
+  while (i < text.length) {
+    const two = text.slice(i, i + 2);
+    if (two === "@'" || two === '@"') {
+      const q = text[i + 1];
+      if (!noCloser[q]) {
+        const end = text.indexOf(`\n${q}@`, i + 2);
+        if (end >= 0) { i = end + 3; continue; }
+        noCloser[q] = true;
+      }
+    }
+    const cands = [text.indexOf("@'", i + 1), text.indexOf('@"', i + 1)].filter((x) => x >= 0);
+    const next = cands.length ? Math.min(...cands) : text.length;
+    out += text.slice(i, next);
+    i = next;
+  }
+  return out;
+}
+
+function multilineArith(command) {
+  // normalize._has_multiline_arith: a `((` ... `))` that spans lines, outside quotes.
+  if (!command.includes("((")) return false;
+  let depth = 0, quote = null, dq = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) { if (ch === quote) quote = null; continue; } // '...' is literal
+    if (ch === "'" && !dq) { quote = ch; continue; }
+    if (ch === '"') { dq = !dq; continue; } // in "...", only $(( ... )) is arithmetic
+    if (command.startsWith("((", i) && (!dq || command[i - 1] === "$")) { depth++; i++; continue; }
+    if (depth && command.startsWith("))", i)) { depth--; i++; continue; }
+    if (depth && ch === "\n") return true;
+  }
+  return false;
+}
+
+const WINDOWS_PATH = /[A-Za-z]:\\/;
+const BODY_PREFIX = /^(?:do|then|else|elif)(?:\s+|(?=[({])|$)/;
+
+function windowsSplit(text) {
+  // shlex.split(posix=False), then quotes stripped off each word, as the CLI does for a
+  // line with a Windows path: backslashes stay, quotes only group.
+  const out = [];
+  let word = null, quote = null;
+  for (const ch of text) {
+    if (quote) { word += ch; if (ch === quote) quote = null; continue; }
+    if (/\s/.test(ch)) { if (word !== null) { out.push(word); word = null; } continue; }
+    if (word === null) word = "";
+    if (ch === "'" || ch === '"') quote = ch;
+    word += ch;
+  }
+  if (quote) return text.split(/\s+/).filter(Boolean);
+  if (word !== null) out.push(word);
+  return out.map((w) => w.replace(/^['"]+|['"]+$/g, ""));
+}
+
+function skipWrapperWords(text) {
+  // normalize._skip_wrapper_words: leading wrapper commands and their flags or assignments.
+  let words = text.trimStart();
+  for (;;) {
+    const m = /^(\S+)\s*/.exec(words);
+    if (!m || !WRAPPERS.has(programOf(m[1]))) return words;
+    words = words.slice(m[0].length);
+    for (;;) {
+      const a = /^(\S+)\s*/.exec(words);
+      if (a && (a[1].startsWith("-") || ASSIGNMENT.test(a[1]))) words = words.slice(a[0].length);
+      else break;
+    }
+  }
+}
+
+function functionHeader(segment) {
+  // normalize._match_function_header: [is a function definition, is only its header].
+  const text = skipWrapperWords(segment.replace(/\\\r?\n/g, " ").trim());
+  if (!text) return [false, false];
+  let i = 0;
+  const n = text.length;
+  let keyword = false;
+  if (text.startsWith("function") && (n === 8 || /\s/.test(text[8]))) {
+    keyword = true;
+    i = 8;
+    while (i < n && /\s/.test(text[i])) i++;
+  }
+  const nameStart = i;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === "'" || ch === '"') {
+      const close = text.indexOf(ch, i + 1);
+      const nl = text.indexOf("\n", i + 1);
+      if (close < 0 || (nl >= 0 && nl < close)) return [false, false];
+      i = close + 1;
+    } else if (/\s/.test(ch) || ";|&<>(){}#$".includes(ch)) break;
+    else i++;
+  }
+  if (i === nameStart) return [false, false];
+  while (i < n && /\s/.test(text[i])) i++;
+  let parens = false;
+  if (text[i] === "(") {
+    let j = i + 1;
+    while (j < n && /\s/.test(text[j])) j++;
+    if (text[j] === ")") {
+      parens = true;
+      i = j + 1;
+      while (i < n && /\s/.test(text[i])) i++;
+    }
+  }
+  if (!keyword && !parens) return [false, false];
+  const head = i === n;
+  return [head || "{(".includes(text[i]), head];
+}
+
+function joinsFunctionBody(current, command, nl) {
+  // A newline inside a function's header, or right after it, before its `{` or `(` body,
+  // is no separator (normalize._continues_into_function_body), continuations included.
+  let probe = (current + command.slice(nl)).replace(/\\\r?\n/g, " ");
+  const at = current.replace(/\\\r?\n/g, " ").length; // where this newline is in probe
+  const m = BODY_PREFIX.exec(probe.trimStart());
+  let lead = probe.length - probe.trimStart().length;
+  if (m) lead += m[0].length;
+  const rest = skipWrapperWords(probe.slice(lead));
+  lead = probe.length - rest.length;
+  const head = /^(?:function[ \t]+[^\s;|&<>(){}#$]+(?:\s*\(\s*\))?|[^\s;|&<>(){}#$]+\s*\(\s*\))\s*[{(]/.exec(rest);
+  return Boolean(head) && lead + head[0].length - 1 >= at;
+}
+
 function segmentsOf(command) {
-  // normalize._segments: split at ; && || and newlines outside quotes, $( ), ( ) and { }.
+  // normalize._segments: split at ; && || and newlines outside quotes, $( ), ( ) and { },
+  // a function's header kept with the body on the next line.
+  const windows = WINDOWS_PATH.test(command);
   const parts = [];
   let current = "", depth = 0, quote = null;
   for (let i = 0; i < command.length; i++) {
@@ -322,7 +457,18 @@ function segmentsOf(command) {
       current += ch;
       continue;
     }
-    if (ch === "\\" && i + 1 < command.length && command[i + 1] !== "\n") { current += ch + command[i + 1]; i++; continue; }
+    if (ch === "\\" && (command[i + 1] === "\\" || (!windows && i + 1 < command.length && command[i + 1] !== "\n"))) {
+      current += ch + command[i + 1]; i++; continue;
+    }
+    if (ch === "\\" && command[i + 1] === "$" && command[i + 2] === "'") { current += "\\$"; i++; continue; }
+    if (ch === "$" && command[i + 1] === "'") {
+      // $'...': an ANSI-C string, where a backslash escapes the next character.
+      let j = i + 2;
+      while (j < command.length && command[j] !== "'") j += command[j] === "\\" ? 2 : 1;
+      current += command.slice(i, j + 1);
+      i = j;
+      continue;
+    }
     if (ch === "'" || ch === '"' || ch === "`") {
       if (!(ch === "'" && i && /[A-Za-z0-9]/.test(command[i - 1]))) quote = ch;
       current += ch;
@@ -340,6 +486,7 @@ function segmentsOf(command) {
     else if (depth === 0) {
       const two = command.slice(i, i + 2);
       const width = two === "&&" || two === "||" ? 2 : ch === ";" || ch === "\n" ? 1 : 0;
+      if (width && ch === "\n" && joinsFunctionBody(current, command, i)) { current += ch; continue; }
       if (width) { parts.push(current); current = ""; i += width - 1; continue; }
     }
     current += ch;
@@ -421,9 +568,11 @@ function positional(tokens) {
   return out;
 }
 
-function segmentTemplate(segment) {
+function segmentTemplate(segment, script = false) {
   // normalize._segment_template: [template, skipped setup program].
-  let tokens = shlexSplit(segment).filter((t) => !ASSIGNMENT.test(t));
+  if (functionHeader(segment)[0]) return [null, null]; // `f() {...}` defines; it runs nothing
+  const split = WINDOWS_PATH.test(segment) ? windowsSplit : shlexSplit;
+  let tokens = split(segment).filter((t) => !ASSIGNMENT.test(t));
   while (tokens.length && WRAPPERS.has(programOf(tokens[0]))) {
     const takesValue = WRAPPER_VALUE_FLAGS[programOf(tokens[0])] || new Set();
     tokens = tokens.slice(1);
@@ -437,6 +586,7 @@ function segmentTemplate(segment) {
       || (tokens[1] === "(" && tokens[2] === ")") || tokens[0] === "function") return [null, null];
   const program = programOf(tokens[0]);
   if (!COMMAND_NAME.test(program) || DATA_FILE.test(program) || KEYWORDS.has(program)) return [null, null];
+  if (script && !(CMDLET.test(program) || SCRIPT_PROGRAMS.has(program))) return [null, null];
   if (SKIP_PROGRAMS.has(program)) return [null, program];
   const args = positional(tokens.slice(1));
   if (["python", "python3", "py"].includes(program) && tokens.includes("-m")) {
@@ -452,12 +602,19 @@ function segmentTemplate(segment) {
 }
 
 function pipeParts(segment) {
+  const windows = WINDOWS_PATH.test(segment);
   const parts = [];
   let start = 0, depth = 0, quote = null;
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i];
     if (quote) { if (ch === "\\" && quote === '"') i++; else if (ch === quote) quote = null; continue; }
-    if (ch === "\\") { i++; continue; }
+    if (ch === "\\" && !windows) { i++; continue; }
+    if (ch === "$" && segment[i + 1] === "'") {
+      let j = i + 2;
+      while (j < segment.length && segment[j] !== "'") j += segment[j] === "\\" ? 2 : 1;
+      i = j;
+      continue;
+    }
     if (ch === "'" || ch === '"' || ch === "`") { if (!(ch === "'" && i && /[A-Za-z0-9]/.test(segment[i - 1]))) quote = ch; continue; }
     if (ch === "(" || ch === "{") depth++;
     else if (ch === ")" || ch === "}") depth = Math.max(0, depth - 1);
@@ -475,17 +632,20 @@ function pipeParts(segment) {
 
 export function lineTemplates(line) {
   const command = String(line || "");
-  if (command.includes("<<")) return []; // a heredoc line is not read, as the CLI does not
+  // Lines the CLI does not read at all (normalize._skip_command): a heredoc, an ANSI-C
+  // string continued over lines, arithmetic over lines.
+  if (command.includes("<<") || ANSIC_CONTINUATION.test(command) || multilineArith(command)) return [];
   const found = [], piped = [];
-  let fallback = null;
-  for (const segment of commandsOf(command.replace(/^[ \t]*#.*$/gm, ""))) {
-    const [template, skipped] = segmentTemplate(segment);
+  const script = PS_SCRIPT.test(command);
+  let fallback = script && command.trim().includes("\n") ? "<script>" : null;
+  for (const segment of commandsOf(stripHereStrings(command).replace(/^[ \t]*#.*$/gm, ""))) {
+    const [template, skipped] = segmentTemplate(segment, script);
     if (template) found.push(template);
-    else if (skipped && (fallback === null || (OUTPUT_ONLY.has(skipped) && !OUTPUT_ONLY.has(fallback)))) fallback = skipped;
+    else if (skipped && (fallback === null || (OUTPUT_ONLY.has(skipped) && !OUTPUT_ONLY.has(fallback)))) fallback = fallback === "<script>" ? fallback : skipped;
     if (segment.includes("|")) {
       for (const part of pipeParts(segment).slice(1)) {
         for (const sub of commandsOf(part)) {
-          const [t, s] = segmentTemplate(sub);
+          const [t, s] = segmentTemplate(sub, script);
           if (t || OUTPUT_ONLY.has(s)) piped.push(t || s);
         }
       }

@@ -38,10 +38,11 @@ Windows는 [설치](#설치)의 PowerShell 한 줄을 쓰세요.
 curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh
 ```
 
-설치 스크립트가 faildex 폴더가 PATH에 없다고 하면, 출력된 그대로 실행되는 두 줄을 보여 줍니다.
-지금 터미널용 `export PATH=...`와 새 터미널마다 적용되는 `uv tool update-shell`입니다(스크립트가
-uv를 방금 설치했다면 `"$HOME/.local/bin/uv" tool update-shell`처럼 uv의 전체 경로로 나오며, 이 줄은
-셸 설정 파일을 고칩니다). 하나를 실행한 뒤 확인합니다.
+설치 스크립트가 faildex 폴더가 PATH에 없다고 하면, 무엇을 하는지 적은 줄 아래에 명령만 있는 줄로
+두 명령을 보여 줍니다. 그대로 붙여 넣어 실행합니다. 지금 터미널용 `export PATH=...`와 새 터미널마다
+적용되는 `uv tool update-shell`입니다(스크립트가 uv를 방금 설치했다면
+`"$HOME/.local/bin/uv" tool update-shell`처럼 uv의 전체 경로로 나오며, 셸 설정 파일을 고치고 다음에 여는
+터미널부터 적용됩니다). 하나를 실행한 뒤(두 번째라면 새 터미널을 열고) 확인합니다.
 
 ```bash
 faildex --version
@@ -252,7 +253,7 @@ Relate를 쓰는 곳:
 않습니다. faildex 폴더가 PATH에 없으면 스크립트가 그 폴더를 넣는 줄을 출력된 그대로 실행되게
 보여 줍니다. 지금 터미널용 한 줄과, 새 터미널마다 적용되는 `uv tool update-shell`(스크립트가 uv를
 설치했다면 uv의 전체 경로) 한 줄이며, 뒤의 것은 셸 설정 파일이나 사용자 PATH를 고칩니다. 먼저 읽어 보고 싶다면
-[install.sh](install.sh)와 [install.ps1](install.ps1)를 보세요. 각각 30줄 정도입니다.
+[install.sh](install.sh)와 [install.ps1](install.ps1)를 보세요. 각각 한 화면 정도입니다.
 uv가 이미 있다면 직접 이렇게 해도 됩니다.
 
 ```bash

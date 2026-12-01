@@ -87,7 +87,9 @@ def say_waiting(where) -> None:
     encoding = getattr(sys.stderr, "encoding", None) or "utf-8"
     try:
         text.encode(encoding)
-    except (UnicodeEncodeError, LookupError):
+    except LookupError:  # an encoding Python does not know: plain ASCII is safe
+        text = text.replace("…", "...").encode("ascii", errors="replace").decode("ascii")
+    except UnicodeEncodeError:
         # An ASCII console (LANG=C): the note still shows, its ellipsis as three dots.
         text = text.replace("…", "...").encode(encoding, errors="replace").decode(encoding)
     try:
@@ -377,17 +379,31 @@ def clear_set_aside(old: Path) -> list[str]:
         target = old / rel
         try:
             if _real_dir(target):
-                target.rmdir()
+                _rmdir_owned(target)
             else:
                 _unlink_owned(target)
         except OSError:
             unknown.append(rel)
     if not unknown:
         try:
-            old.rmdir()
+            _rmdir_owned(old)
         except OSError:
             unknown = sorted(entry.name for entry in os.scandir(old)) if old.exists() else []
     return sorted(set(unknown))
+
+
+def _writable_dir(folder: Path) -> None:
+    os.chmod(folder, os.stat(folder).st_mode | stat.S_IWUSR | stat.S_IXUSR | stat.S_IRUSR)
+
+
+def _rmdir_owned(target: Path) -> None:
+    """Remove an emptied folder of a store: a read-only store's folders refuse that until
+    the folder around them may be written."""
+    try:
+        target.rmdir()
+    except PermissionError:
+        _writable_dir(target.parent)
+        target.rmdir()
 
 
 def _unlink_owned(target: Path) -> None:
@@ -395,7 +411,7 @@ def _unlink_owned(target: Path) -> None:
         target.unlink()
     except PermissionError:
         # A copy of a read-only store: its folder (and on Windows the file) refuse it.
-        os.chmod(target.parent, os.stat(target.parent).st_mode | stat.S_IWUSR | stat.S_IXUSR)
+        _writable_dir(target.parent)
         os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)
         target.unlink()
 
