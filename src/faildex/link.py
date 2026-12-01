@@ -308,20 +308,29 @@ def _claude_hook(
     return Step("Claude Code", status, settings, note, "hooks")
 
 
-def program_note(word: str, program: str) -> str:
-    """What is wrong with the faildex a hook starts (`word`), as a note to append, or ""
-    when nothing is: it does not exist, or it is not the faildex that runs link (`program`)."""
+def _program_file(word: str) -> str | None:
+    """The real file a hook's program word runs: the path itself, or what PATH finds for a
+    bare name; None when there is none."""
     import os
     import shutil
 
+    path = word if os.path.isabs(word) else shutil.which(word)
+    return os.path.realpath(path) if path and os.path.isfile(path) else None
+
+
+def program_note(word: str, program: str) -> str:
+    """What is wrong with the faildex a hook starts (`word`), as a note to append, or ""
+    when nothing is: it does not exist, or it is not the faildex that runs link (`program`).
+    A bare name is looked up on PATH, and both are compared as the real files they are, so
+    `faildex` that PATH finds as this faildex is not flagged."""
     from faildex.i18n import t
 
-    exists = os.path.isfile(word) if os.path.isabs(word) else shutil.which(word) is not None
-    if not exists:
+    found = _program_file(word)
+    if found is None:
         return t("link.note.program_missing", path=word)
-    if word != program:
-        return t("link.note.program_other", path=word, current=program)
-    return ""
+    if word == program or found == _program_file(program):
+        return ""
+    return t("link.note.program_other", path=word, current=program)
 
 
 def found_note(found, program: str) -> str:

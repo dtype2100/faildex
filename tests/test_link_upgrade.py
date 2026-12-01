@@ -783,3 +783,31 @@ def test_check_shows_the_commands_on_disk_and_each_missing_program(env, capsys, 
     assert any(first in r and f"{OLD} does not exist" in r for r in rows)
     assert any(second in r and "/opt/gone/faildex does not exist" in r for r in rows)
     assert "token" not in out
+
+
+# Review r2: a hook that calls faildex by name runs this faildex when PATH finds it.
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows hooks call faildex by name")
+def test_a_hook_by_name_that_path_finds_as_this_faildex_is_not_flagged(env, capsys, monkeypatch):
+    home, rules, program, _ = env
+    Path(program).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{Path(program).parent}{os.pathsep}{os.environ['PATH']}")
+    _place(home, "claude", ["faildex hook --agent claude --log /x/l"])
+    out = _link(capsys, rules, "--check")
+    (row,) = [line for line in out.splitlines() if "settings.json" in line and "managed" in line]
+    assert "not this faildex" not in row and "does not exist" not in row
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows hooks call faildex by name")
+def test_a_hook_by_name_that_path_finds_elsewhere_is_flagged(env, capsys, monkeypatch, tmp_path):
+    home, rules, *_ = env
+    other = tmp_path / "elsewhere" / "faildex"
+    other.parent.mkdir()
+    other.write_text("#!/bin/sh\n")
+    other.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{other.parent}{os.pathsep}{os.environ['PATH']}")
+    _place(home, "claude", ["faildex hook --agent claude --log /x/l"])
+    out = _link(capsys, rules, "--check")
+    (row,) = [line for line in out.splitlines() if "settings.json" in line and "managed" in line]
+    assert "it runs faildex, not this faildex" in row
