@@ -577,3 +577,66 @@ def test_manual_approve_together_or_apart_gives_the_same_rules(tmp_path, capsys)
         results.append(_rules_of(to))
     assert len(results[0]) == 2
     assert results[0] == results[1] == results[2]
+
+
+# --- left from review r1 (review r2) ------------------------------------------------
+
+APPROVER = textwrap.dedent(
+    """
+    import sys
+    from faildex.cli import main
+    raise SystemExit(main(["rules", "--auto", "--approve", "--store", sys.argv[1], "--to", sys.argv[2]]))
+    """
+)
+
+
+def test_two_processes_auto_approving_at_once_write_each_rule_once(tmp_path):
+    store, to = _store(tmp_path), tmp_path / "rules.md"
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", APPROVER, str(store), str(to)],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(2)
+    ]
+    outs = [proc.communicate(timeout=120)[0] for proc in procs]
+    assert [proc.returncode for proc in procs] == [0, 0]
+    rules = _rules_of(to)
+    assert len(rules) == 2 and len(set(rules)) == 2  # nothing lost, nothing twice
+    added = sorted(int(out.split("added ")[1].split(" ")[0]) for out in outs)
+    assert sum(added) == 2
+
+
+def test_a_store_swap_that_fails_keeps_the_hints_valid(tmp_path, monkeypatch, capsys):
+    from faildex import hints, index
+    from faildex import store as store_module
+
+    store = _store(tmp_path)
+    before = hints.beside(store).read_bytes()
+    found = hints.usable(store, index.fingerprint(store))
+    assert found
+    monkeypatch.setattr(store_module, "_swap", lambda *args: False)
+    more = tmp_path / "more"
+    claude(more / "z.jsonl", "z", [bash("ls *.md", GLOB)], day="2026-11-29")
+    assert main(["ingest", "--store", str(store), "--claude", str(more)]) == 1
+    assert hints.beside(store).read_bytes() == before
+    assert hints.usable(store, index.fingerprint(store)) == found
+
+
+def test_a_passing_permission_error_on_the_swap_is_retried(tmp_path, monkeypatch):
+    path = tmp_path / "rules.md"
+    path.write_bytes(b"# mine\n")
+    real = os.replace
+    tries = []
+
+    def flaky(src, dst):
+        tries.append(dst)
+        if len(tries) == 1:
+            raise PermissionError("in use")  # what Windows says while a reader has it open
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky)
+    assert rulesfile.append(path, _entries("a")) == ["- rule a\n"]
+    assert len(tries) == 2
+    assert path.read_bytes() == b"# mine\n- rule a\n" and _temps(tmp_path) == []
