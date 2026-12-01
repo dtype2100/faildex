@@ -83,3 +83,19 @@ def test_approved_on_an_empty_file_is_zero_rules(public_copy, tmp_path, capsys):
     to.write_text("", encoding="utf-8")
     code, out = _run(capsys, "rules", "--store", str(public_copy), "--approved", "--to", str(to))
     assert code == 0 and out.startswith("0 rules in")
+
+
+def test_approve_on_a_store_with_no_recurring_failure_says_so(tmp_path, capsys):
+    """Review S7: it pointed at 'faildex rules --top 0', which --top refuses."""
+    from pathlib import Path
+
+    from faildex.cli import main as run
+
+    store = tmp_path / "store"
+    log = Path(__file__).parent / "fixtures" / "codex_local"
+    assert run(["ingest", "--codex-sessions", str(log), "--store", str(store)]) == 0
+    capsys.readouterr()
+    to = tmp_path / "rules.md"
+    code, out = _run(capsys, "rules", "--store", str(store), "--approve", "1", "--to", str(to))
+    assert code == 2 and "--top 0" not in out
+    assert "no failure has recurred" in out and not to.exists()

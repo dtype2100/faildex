@@ -236,6 +236,8 @@ def _approve_numbers_problem(numbers: list[int], shown: int, total: int) -> str 
     """Why `--approve` numbers cannot be read in the list of `shown` proposals (the first
     `--top` of `total`), or None. Numbers are those of the list as `faildex rules` with the
     same `--top` prints it; one that is not there writes nothing at all, never a part."""
+    if total == 0:
+        return t("err.approve_nothing")
     seen: set[int] = set()
     for number in numbers:
         if number in seen:
