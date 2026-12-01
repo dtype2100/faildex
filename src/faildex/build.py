@@ -8,7 +8,6 @@ form `<dataset name>/<path inside the dataset>:<line>`, never a local path.
 
 from __future__ import annotations
 
-import shutil
 import sys
 import time
 from collections.abc import Iterator
@@ -122,9 +121,12 @@ def build_store(data_dir: Path, out: Path) -> dict:
 
     from faildex.insight import tilde_path
     from faildex.locks import held_saying
-    from faildex.store import _write_lock, refuse_non_store, say_waiting
+    from faildex.store import _write_lock, refuse_non_store, remove_tree, say_waiting
 
     started = time.monotonic()
+    # The real folder: `--out .` has no name to put a work folder beside, and a symlinked
+    # store is rebuilt where it points, as `write_store` writes it.
+    out = Path(out).resolve()
     # Only an empty folder or a store is ever replaced: a project's own `store/` (the
     # default --out is relative to the current folder) must never be set aside and deleted.
     refuse_non_store(out)
@@ -135,16 +137,20 @@ def build_store(data_dir: Path, out: Path) -> dict:
         refuse_non_store(out)  # it may have changed while this waited
         token = secrets.token_hex(8)
         work = out.parent / f".{out.name}.building-{token}"
+        old = out.parent / f".{out.name}.old-{token}"
         try:
             found = _build_into(data_dir, work)  # counted on the new store, still ours
-        except BaseException:
-            shutil.rmtree(work, ignore_errors=True)
-            raise
-        old = out.parent / f".{out.name}.old-{token}"
-        if out.exists():
-            out.rename(old)
-        work.rename(out)
-        shutil.rmtree(old, ignore_errors=True)
+            if out.exists():
+                out.rename(old)
+            try:
+                work.rename(out)
+            except BaseException:
+                if old.exists() and not out.exists():
+                    old.rename(out)  # the old store back in its place
+                raise
+        finally:
+            remove_tree(work)
+        remove_tree(old)
         # Measured before the lock is let go: the next writer may be swapping right after.
         size = _size(out)
     return {

@@ -9,17 +9,23 @@ from faildex.i18n import t
 
 
 def _build_store(args: argparse.Namespace) -> int:
+    import relate
+
     from faildex.build import build_store, report
     from faildex.store import NotAStore
 
+    where = _display_store_path(args.out)
     try:
         result = build_store(args.data, args.out)
     except NotAStore:
-        where = _display_store_path(args.out)
         print(t("err.prefix", message=t("err.build_not_a_store", where=where)))
         return 1
     except FileNotFoundError as err:
         print(t("err.prefix", message=err))
+        return 1
+    except (OSError, relate.OperationalError) as err:
+        reason = getattr(err, "strerror", None) or err
+        print(t("err.prefix", message=t("err.build_failed", where=where, reason=reason)))
         return 1
     print(report(result, args.out))
     return 0

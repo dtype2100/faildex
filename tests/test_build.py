@@ -335,3 +335,60 @@ def test_build_store_counts_and_sizes_its_store_inside_the_lock(data_dir, tmp_pa
     result = build.build_store(data_dir, tmp_path / "store")
     assert result["counts"]["Source"] == 2
     assert state["checked"] and all(held for _, held in state["checked"]), state["checked"]
+
+
+# --- review S5: --out . and symlinks, a swap that fails, errors in one line ---------------
+
+
+def test_out_dot_builds_in_the_current_folder(data_dir, tmp_path, monkeypatch, capsys):
+    here = tmp_path / "empty"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    assert main(["build-store", "--data", str(data_dir), "--out", "."]) == 0
+    monkeypatch.chdir(tmp_path)
+    assert (here / "manifest.json").is_file()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == [".empty.write-lock"]
+
+
+def test_a_symlinked_out_is_built_where_it_points(data_dir, tmp_path):
+    real = tmp_path / "real" / "store"
+    build.build_store(data_dir, real)
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    build.build_store(data_dir, link)
+    assert link.is_symlink() and (real / "manifest.json").is_file()
+
+
+def test_a_swap_that_fails_puts_the_old_store_back(data_dir, tmp_path, monkeypatch, capsys):
+    out = tmp_path / "store"
+    build.build_store(data_dir, out)
+    before = sorted(p.name for p in (out / "nodes").iterdir())
+    real_rename = Path.rename
+
+    def rename(self, target):
+        if ".building-" in self.name:
+            raise OSError(16, "Device or resource busy")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    code = main(["build-store", "--data", str(data_dir), "--out", str(out)])
+    out_text = capsys.readouterr().out
+    assert code == 1 and out_text.startswith("error: ") and "Traceback" not in out_text
+    assert sorted(p.name for p in (out / "nodes").iterdir()) == before
+    assert [p.name for p in tmp_path.iterdir() if ".building-" in p.name or ".old-" in p.name] == []
+
+
+def test_a_build_store_os_error_is_one_line(data_dir, tmp_path, capsys):
+    import os
+
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o555)
+    try:
+        code = main(["build-store", "--data", str(data_dir), "--out", str(locked / "store")])
+    finally:
+        locked.chmod(0o755)
+    out = capsys.readouterr().out
+    assert code == 1 and out.startswith("error: could not") and "Traceback" not in out
