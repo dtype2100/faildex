@@ -10,8 +10,10 @@ already saw, tells it what they learned.
 
 Built for the Relate by Neo4j Hackathon.
 
+On macOS and Linux:
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh   # macOS, Linux
+curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh
 faildex demo
 ```
 
@@ -262,9 +264,16 @@ which does edit your shell files or user PATH. Read them first if you prefer:
 [install.sh](install.sh) and [install.ps1](install.ps1), each about a screen long.
 With uv already installed, the same thing by hand:
 
+On macOS and Linux:
+
 ```bash
-uv tool install git+https://github.com/dtype2100/faildex      # macOS, Linux
-uv tool install https://github.com/dtype2100/faildex/archive/refs/heads/main.zip   # Windows, without git
+uv tool install git+https://github.com/dtype2100/faildex
+```
+
+On Windows, without git:
+
+```bash
+uv tool install https://github.com/dtype2100/faildex/archive/refs/heads/main.zip
 ```
 
 Open a new terminal afterwards so `faildex` is on your PATH (if the installer says its folder is
@@ -272,9 +281,12 @@ not on your PATH, run one of the lines it prints first). Then, from any folder
 (the whole order is in [How to use, in order](#how-to-use-in-order)):
 
 ```bash
-faildex demo                  # rules, a notice after a failure and the numbers, on public logs
-faildex check "git status"    # what is known to go wrong with a command
+faildex demo
+faildex check "git status"
 ```
+
+The first shows rules, a notice after a failure and the numbers, on public logs; the second,
+what is known to go wrong with a command.
 
 CI installs and runs faildex on macOS, Linux and Windows. On Windows, `faildex link`
 copies the rules file into Antigravity's plugin when symlinks are not allowed;

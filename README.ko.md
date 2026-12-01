@@ -10,8 +10,10 @@ Antigravity의 세션 기록을 하나의 내장형 [Relate](https://github.com/
 
 Relate by Neo4j 해커톤 출품작입니다.
 
+macOS와 Linux:
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh   # macOS, Linux
+curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh
 faildex demo
 ```
 
@@ -256,9 +258,16 @@ Relate를 쓰는 곳:
 [install.sh](install.sh)와 [install.ps1](install.ps1)를 보세요. 각각 한 화면 정도입니다.
 uv가 이미 있다면 직접 이렇게 해도 됩니다.
 
+macOS와 Linux:
+
 ```bash
-uv tool install git+https://github.com/dtype2100/faildex      # macOS, Linux
-uv tool install https://github.com/dtype2100/faildex/archive/refs/heads/main.zip   # Windows, git 없이
+uv tool install git+https://github.com/dtype2100/faildex
+```
+
+Windows, git 없이:
+
+```bash
+uv tool install https://github.com/dtype2100/faildex/archive/refs/heads/main.zip
 ```
 
 설치 후 새 터미널을 열어야 `faildex`가 PATH에 잡힙니다(설치 스크립트가 그 폴더가 PATH에 없다고
@@ -266,9 +275,12 @@ uv tool install https://github.com/dtype2100/faildex/archive/refs/heads/main.zip
 (전체 순서는 [사용 순서](#사용-순서)에 있습니다):
 
 ```bash
-faildex demo                  # 공개 기록으로 규칙 제안, 실패 직후 알림, 수치를 보여 줌
-faildex check "git status"    # 이 명령에 알려진 실패가 있는지
+faildex demo
+faildex check "git status"
 ```
+
+앞의 것은 공개 기록으로 규칙 제안, 실패 직후 알림, 수치를 보여 주고, 뒤의 것은 이 명령에 알려진
+실패가 있는지 보여 줍니다.
 
 CI에서 macOS, Linux, Windows 모두 설치하고 실행합니다. Windows에서 심볼릭 링크를 만들 수
 없으면 `faildex link`는 규칙 파일을 Antigravity 플러그인에 복사합니다. 규칙을 새로 승인한

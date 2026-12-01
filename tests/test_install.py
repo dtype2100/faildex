@@ -99,7 +99,7 @@ def _fresh_install(tmp_path):
         "#!/bin/sh\n"
         'case "$1 $2" in\n'
         '  "tool dir") echo "$HOME/.local/bin" ;;\n'
-        "  \"tool install\") printf '#!/bin/sh\\necho faildex 0.1.0\\n' > \"$HOME/.local/bin/faildex\"; "
+        "  \"tool install\") cp \"$FAKE_FAILDEX\" \"$HOME/.local/bin/faildex\"; "
         'chmod +x "$HOME/.local/bin/faildex" ;;\n'
         "  \"tool update-shell\") echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> \"$HOME/.profile\" ;;\n"
         "esac\n"
@@ -112,7 +112,19 @@ def _fresh_install(tmp_path):
         'chmod +x "$HOME/.local/bin/uv"\n'
     )
     _stub(stubs / "curl", f"cat <<'EOS'\n{uv_installer}EOS\n")
-    env = {"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"}
+    # A faildex that, like the real one, refuses arguments it does not take (exit 2):
+    # an explanation pasted after a command reaches it as arguments in an interactive zsh.
+    fake = tmp_path / "fake-faildex"
+    _stub(fake, (
+        'case "$#:$1:$2" in\n'
+        '  "1:--version:") echo "faildex 0.1.0" ;;\n'
+        '  "1:demo:") ;;\n'
+        '  "2:check:git status") ;;\n'
+        '  "3:ingest:--claude") ;;\n'
+        '  *) echo "faildex: unexpected arguments: $*" >&2; exit 2 ;;\n'
+        "esac\n"
+    ))
+    env = {"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin", "FAKE_FAILDEX": str(fake)}
     done = subprocess.run(
         ["sh", str(ROOT / "install.sh")], env=env, capture_output=True, text=True, check=True
     )
@@ -289,3 +301,50 @@ def test_each_printed_command_line_runs_as_typed_in_each_shell(tmp_path, argv):
         capture_output=True, text=True, check=False,
     )
     assert new_terminal.stdout.strip() == "faildex 0.1.0"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["sh"], ["bash", "--norc", "--noprofile", "-i"], ["zsh", "-f", "-i"]],
+    ids=["sh", "bash-interactive", "zsh-interactive"],
+)
+def test_every_command_line_the_installer_prints_runs_as_typed(tmp_path, argv):
+    """A20-2: the examples after the install ('faildex demo # ...') kept their comments;
+    pasted into an interactive zsh, the comment reached faildex as arguments (exit 2) or
+    broke the line ('ingest ... (stays on your machine)'). Every indented command line it
+    prints now runs as typed, in each shell, once faildex is on PATH."""
+    import shutil
+
+    if os.name == "nt" or not shutil.which(argv[0]):
+        pytest.skip(f"no {argv[0]} here")
+    found = _fresh_install(tmp_path)
+    if found is None:
+        return
+    _, env, out = found
+    commands = [line.strip() for line in out.splitlines() if line.startswith("  ")]
+    assert len(commands) >= 5 and any(c.startswith("faildex demo") for c in commands)
+    put_on_path = _printed(out, "export PATH=")
+    for command in commands:
+        assert "#" not in command, command
+        said = _typed(argv, [put_on_path, command, 'echo "exit=$?"'], env)
+        assert said.count("exit=0") >= 1 and "unexpected arguments" not in said, (
+            argv, command, said,
+        )
+
+
+def test_install_ps1_prints_no_comment_after_a_command():
+    """A20-2: the same for install.ps1's examples (PowerShell reads '#' as a comment, but a
+    reader may paste them into another shell, and the two installers say the same)."""
+    script = (ROOT / "install.ps1").read_text()
+    shown = [line for line in script.splitlines() if line.strip().startswith('Write-Host "  ')]
+    assert shown and all("#" not in line for line in shown), shown
+
+
+def test_readme_install_command_lines_carry_no_comment():
+    """A20-2: the one-line install and the commands to try after it, in both READMEs."""
+    for name in ("README.md", "README.ko.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if line.startswith(("curl -fsSL", "uv tool install ", "faildex demo ", "faildex check ")):
+                assert "#" not in line, (name, line)
+

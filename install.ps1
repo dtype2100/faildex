@@ -48,5 +48,8 @@ if ($folders -contains $bin) {
     Write-Host ""
     Write-Host "Then try:"
 }
-Write-Host "  faildex demo                 # rules, a notice after a failure and the numbers, on public logs"
-Write-Host "  faildex check `"git status`"   # what is known to go wrong with a command"
+# The examples too: what each does on a line of its own, then the command alone.
+Write-Host "Rules, the notice after a failure and the numbers, on public logs:"
+Write-Host "  faildex demo"
+Write-Host "What is known to go wrong with a command:"
+Write-Host "  faildex check `"git status`""

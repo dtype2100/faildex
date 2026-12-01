@@ -54,6 +54,10 @@ case ":$USER_PATH:" in
     say "Then try:"
     ;;
 esac
-say "  faildex demo                      # rules, a notice after a failure and the numbers, on public logs"
-say "  faildex check \"git status\"        # what is known to go wrong with a command"
-say "  faildex ingest --claude ~/.claude/projects   # index your own Claude Code logs (stays on your machine)"
+# The examples too: what each does on a line of its own, then the command alone.
+say "Rules, the notice after a failure and the numbers, on public logs:"
+say "  faildex demo"
+say "What is known to go wrong with a command:"
+say "  faildex check \"git status\""
+say "Index your own Claude Code logs (they stay on your machine):"
+say "  faildex ingest --claude ~/.claude/projects"
