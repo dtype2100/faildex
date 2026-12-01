@@ -328,13 +328,18 @@ def found_note(found, program: str) -> str:
     """The note on a faildex hook link leaves as it is (`agent_hooks.Found`)."""
     from faildex.i18n import t
 
-    if found.old_event:
+    where = program_note(found.program, program)
+    if found.reason == "old_event":
         return t("link.note.old_event", event=found.event, command=found.command)
-    if found.not_kept:
-        head = t("link.note.not_kept", options=", ".join(found.not_kept), command=found.command)
-        return head + program_note(found.program, program)
-    head = t("link.note.unmanaged", command=found.command)
-    return head + program_note(found.program, program) + t("link.note.adopt")
+    if found.reason == "not_kept":
+        options = ", ".join(found.not_kept)
+        return t("link.note.not_kept", options=options, command=found.command) + where
+    if found.reason == "several":
+        return t("link.note.several", command=found.command) + where + t("link.note.several_tail")
+    head = t("link.note.unmanaged", command=found.command) + where
+    if found.reason == "conflict":
+        return head + t("link.note.conflict_tail")
+    return head + t("link.note.adopt")
 
 
 def _left(agent: str, path: Path, found: list, program: str) -> list[Step]:
@@ -639,7 +644,7 @@ def _check_hooks(agent: str, kind: str, path: Path, program: str) -> list[Step]:
     steps = []
     if path.exists() and not path.is_symlink():
         try:
-            found = inventory(kind, path)
+            found = inventory(kind, path, program)
         except (OSError, ValueError, TypeError):
             steps.append(Step(agent, "skipped", path, "could not read it as hooks", "hooks"))
             found = []

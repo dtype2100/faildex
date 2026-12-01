@@ -120,7 +120,12 @@ def test_a_link_hook_by_an_old_path_is_updated_keeping_its_options_once(env, cap
                     },
                     {
                         "matcher": "Bash",
-                        "hooks": [_claude_entry("/opt/older/faildex hook --agent claude")],
+                        "hooks": [
+                            _claude_entry(
+                                "/opt/older/faildex hook --agent claude --store /data/store"
+                                " --refresh-every 10"
+                            )
+                        ],
                     },
                 ]
             }
@@ -134,7 +139,7 @@ def test_a_link_hook_by_an_old_path_is_updated_keeping_its_options_once(env, cap
                 "hooks": {
                     _event(agent): [
                         _session_entry(agent, f"{OLD} {session} --log /data/hook.jsonl"),
-                        _session_entry(agent, f"faildex {session}"),
+                        _session_entry(agent, f"faildex {session} --log /data/hook.jsonl"),
                     ]
                 },
                 **({"version": 1} if agent == "cursor" else {}),
@@ -371,3 +376,78 @@ def test_a_symlink_named_like_a_backup_is_neither_pruned_nor_counted(env, capsys
     ]
     assert len(regular) == 3
     assert "settings.json.faildex-backup-1003" in {p.name for p in regular}
+
+
+# Review r1: only exact copies go; hooks with other options all stay, with a warning.
+
+ROWS = {"claude": "settings.json", "codex": ".codex", "cursor": ".cursor"}
+
+
+def _place(home, agent, commands):
+    """Put these faildex hook commands, in order, where `faildex link` puts its own."""
+    if agent == "claude":
+        hooks = [_claude_entry(command) for command in commands]
+        _write(
+            _settings(home),
+            {"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": hooks}]}},
+        )
+        return _settings(home), "PostToolUseFailure"
+    entries = [_session_entry(agent, command) for command in commands]
+    _write(_hooks_file(home, agent), {"hooks": {_event(agent): entries}})
+    return _hooks_file(home, agent), _event(agent)
+
+
+def _managed(agent, program, options=""):
+    if agent == "claude":
+        return f"{program} hook --agent claude{options}"
+    return f"{program} hook --agent {agent} --event session-start --rules-encoded AAAA{options}"
+
+
+def _rows(out, agent):
+    return [line for line in out.splitlines() if "not managed" in line and ROWS[agent] in line]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "cursor"])
+def test_a_hand_written_hook_beside_a_link_hook_keeps_its_options(env, capsys, agent):
+    home, rules, program, encoded = env
+    event_option = "" if agent == "claude" else " --event session-start"
+    mine = f"{OLD} hook{event_option} --store /x/store --log /x/hook.jsonl --refresh-every 10"
+    path, event = _place(home, agent, [_managed(agent, OLD), mine])
+    expected = _managed(agent, program).replace("AAAA", encoded)
+
+    outs = []
+    for options in ((), ("--adopt",)):
+        outs.append(_link(capsys, rules, *options))
+        assert _faildex_commands(path, event) == [expected, mine], options
+    for out in outs:
+        rows = _rows(out, agent)
+        assert len(rows) == 1 and mine in rows[0]
+        assert "faildex link --adopt takes it over" not in rows[0]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "cursor"])
+def test_link_hooks_with_other_options_all_stay_with_one_warning(env, capsys, agent):
+    home, rules, program, encoded = env
+    path, event = _place(
+        home, agent, [_managed(agent, OLD), _managed(agent, "/opt/older/faildex", " --log /x/l")]
+    )
+    out = _link(capsys, rules)
+    first = _managed(agent, program).replace("AAAA", encoded)
+    second = _managed(agent, program, " --log /x/l").replace("AAAA", encoded)
+    assert _faildex_commands(path, event) == [first, second]
+    rows = _rows(out, agent)
+    assert len(rows) == 1 and second in rows[0]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "cursor"])
+def test_exact_copies_of_a_link_hook_become_one(env, capsys, agent):
+    home, rules, program, encoded = env
+    path, event = _place(
+        home,
+        agent,
+        [_managed(agent, OLD, " --log /x/l"), _managed(agent, "faildex", " --log /x/l")],
+    )
+    out = _link(capsys, rules)
+    expected = _managed(agent, program, " --log /x/l").replace("AAAA", encoded)
+    assert _faildex_commands(path, event) == [expected]
+    assert _rows(out, agent) == []

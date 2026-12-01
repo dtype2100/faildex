@@ -10,7 +10,7 @@ import re
 import shutil
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 # A path made of these characters alone means the same to every shell a hook runner uses.
@@ -89,16 +89,22 @@ BACKUPS_KEPT = 3
 
 @dataclass
 class Found:
-    """A faildex hook that `faildex link` leaves as it is: written by hand (`managed` is
-    False: no `--agent` right after `hook`), or carrying options link does not carry over
-    (`not_kept`). `program` is the faildex it starts."""
+    """A faildex hook that `faildex link` leaves as it is, and why (`reason`):
+
+    - "hand": written by hand (no `--agent` right after `hook`); `--adopt` would take it over
+    - "conflict": written by hand, with options other than another faildex hook here, so
+      `--adopt` leaves it too
+    - "not_kept": with options link does not carry over (`not_kept`)
+    - "several": a link hook kept beside another with other options (both run)
+    - "old_event": a link hook before a shell command, which link takes out
+
+    `program` is the faildex it starts."""
 
     event: str
     command: str
     program: str
-    managed: bool
-    not_kept: list[str]
-    old_event: bool = False  # under the event before a shell command, which link takes out
+    reason: str
+    not_kept: list[str] = field(default_factory=list)
 
 
 def _options(raw: list[str]) -> list[tuple[str, str, str]]:
@@ -198,30 +204,72 @@ def _manage(
     found: list,
     encoded: str | None = None,
     refresh_every: int | None = None,
+    seen: list | None = None,
 ) -> tuple[list, bool]:
     """`entries` with every faildex hook `faildex link` manages rewritten to start `program`
     in the current form, its kept options as they were, where it is (its group, matcher,
-    timeout and order kept); a second copy goes. With `adopt`, hand-written faildex hooks
-    are managed too. A hook link leaves as it is goes into `found`. Return the entries and
-    whether a managed hook is in them."""
-    state = {"kept": False}
+    timeout and order kept). Only an exact copy of a rewritten hook goes; hooks that differ
+    in options all stay, and each one after the first is reported ("several").
+
+    With `adopt`, a hand-written faildex hook is taken over too, when that loses nothing:
+    when it becomes a copy of a link hook here, or, with no link hook here, when the
+    hand-written ones all become the same hook. Any other is left ("conflict").
+
+    A hook left as it is goes into `found`; `seen` gets (command as it was, its Found or
+    None) for every faildex hook. Return the entries and whether a managed hook is in them."""
+    session = encoded is not None
+
+    def canonical(kept: list[str]) -> str:
+        return _command(program, agent, kept, encoded, refresh_every)
+
+    plans = []
+
+    def scan(hook: dict):
+        plan = _plan(hook.get("command"), agent, session)
+        if plan is not None:
+            plans.append(plan)
+        return hook
+
+    _walk(entries, scan)
+    linked = {canonical(kept) for managed, kept, not_kept in plans if managed and not not_kept}
+    hand = {canonical(kept) for managed, kept, not_kept in plans if not managed and not not_kept}
+
+    def adoptable(kept: list[str]) -> bool:
+        return canonical(kept) in linked if linked else len(hand) == 1
+
+    written: list[str] = []
 
     def visit(hook: dict):
         command = hook.get("command")
-        plan = _plan(command, agent, encoded is not None)
+        plan = _plan(command, agent, session)
         if plan is None:
             return hook
         managed, kept, not_kept = plan
-        if not_kept or not (managed or adopt):
-            program_word = _hook_words(command)[0]
-            found.append(Found(event, command, program_word, managed, not_kept))
+        word = _hook_words(command)[0]
+        item = None
+        if not_kept:
+            item = Found(event, command, word, "not_kept", not_kept)
+        elif not managed and not (adopt and adoptable(kept)):
+            item = Found(event, command, word, "hand" if adoptable(kept) else "conflict")
+        if item is not None:
+            found.append(item)
+            if seen is not None:
+                seen.append((command, item))
             return hook
-        if state["kept"]:
-            return None  # a second copy
-        state["kept"] = True
-        return {**hook, "command": _command(program, agent, kept, encoded, refresh_every)}
+        new = canonical(kept)
+        if new in written:
+            if seen is not None:
+                seen.append((command, None))
+            return None  # an exact copy
+        if written:
+            item = Found(event, new, program, "several")
+            found.append(item)
+        written.append(new)
+        if seen is not None:
+            seen.append((command, item))
+        return {**hook, "command": new}
 
-    return _walk(entries, visit), state["kept"]
+    return _walk(entries, visit), bool(written)
 
 
 def backups(path: Path) -> list[Path]:
@@ -249,43 +297,44 @@ def prune_backups(path: Path, keep: int = BACKUPS_KEPT) -> int:
     return gone
 
 
-def inventory(agent: str, path: Path) -> list[tuple[str, str, Found | None]]:
+def inventory(
+    agent: str, path: Path, program: str = "faildex"
+) -> list[tuple[str, str, Found | None]]:
     """Every faildex hook in an agent's hooks file, read only: (event, command, None when
-    `faildex link` manages it as it is, else what is left as it is). Raises OSError or
-    ValueError when the file cannot be read as hooks."""
+    `faildex link` manages it as it is, else why it is left as it is), judged as `link`
+    run by `program` would judge it. Raises OSError, ValueError or TypeError when the file
+    cannot be read as hooks."""
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     hooks = data.get("hooks", {}) if isinstance(data, dict) else None
     if not isinstance(hooks, dict):
         raise TypeError("hooks must be an object")
-    events = {
+    current, before = {
         "claude": (CLAUDE_EVENT, "PreToolUse"),
         "codex": ("SessionStart", "PreToolUse"),
         "cursor": ("sessionStart", "beforeShellExecution"),
     }[agent]
     out = []
-    for n, event in enumerate(events):
+    for event in (current, before):
         entries = hooks.get(event, [])
         if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
             raise ValueError("hook event must contain objects")
-        session = agent != "claude"
-        found: list[Found] = []
-        seen = []
+        if event == current:
+            seen: list = []
+            encoded = None if agent == "claude" else "token"
+            _manage(copy.deepcopy(entries), agent, event, program, False, [], encoded, None, seen)
+            out += [(event, command, item) for command, item in seen]
+            continue
+        commands: list[str] = []
 
-        def visit(hook, found=found, seen=seen, event=event, n=n, session=session):
-            command = hook.get("command")
-            plan = _plan(command, agent, session)
-            if plan is None:
-                return hook
-            managed, _, not_kept = plan
-            seen.append(command)
-            if n or not_kept or not managed:  # the second event: link takes those out
-                program = _hook_words(command)[0]
-                found.append(Found(event, command, program, managed, not_kept, bool(n)))
+        def scan(hook, commands=commands):
+            if _hook_words(hook.get("command")) is not None:
+                commands.append(hook["command"])
             return hook
 
-        _walk(entries, visit)
-        by_command = {item.command: item for item in found}
-        out += [(event, command, by_command.get(command)) for command in seen]
+        _walk(entries, scan)
+        for command in commands:
+            item = Found(event, command, _hook_words(command)[0], "old_event")
+            out.append((event, command, item))
     return out
 
 
