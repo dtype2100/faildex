@@ -121,7 +121,8 @@ def keep(hints: dict | None, record, hint: dict | None) -> None:
         hints[record.call_key] = {
             **hint,
             "conversation": conversation(record.agent, record.session_id),
-            "ts": record.ts,
+            # Only a real time: a log's time field is not otherwise checked.
+            "ts": record.ts if moment(record.ts) is not None else None,
         }
 
 
@@ -364,8 +365,8 @@ def from_store(db, hints: dict, rules: str) -> Picks:
 
 # --- the rules a file already holds (plan S11) -------------------------------------
 
-_HELD_TEXT = re.compile(r"^- When `([^`\n]*)` fails with `(.*?)` \(seen")
-_HELD_EXIT = re.compile(r"^- When `(.*?)` exits with code (\S+) and prints nothing")
+_HELD_TEXT = re.compile(r"^- When `([^`\n]*)` fails with `(.*?)` \(seen", re.IGNORECASE)
+_HELD_EXIT = re.compile(r"^- When `(.*?)` exits with code (\S+) and prints nothing", re.IGNORECASE)
 _HELD_FAILED = """
 MATCH (e:ErrorSig)<-[:FAILED_WITH]-(f:Call)<-[:HAS_CALL]-(s:Session)
 RETURN e.sig AS sig, s.agent AS agent, s.session_id AS session, f.ts AS ts
@@ -379,7 +380,7 @@ def held_rules(text: str) -> tuple[list[tuple[str, str]], int]:
 
     found, unreadable = [], 0
     for line in text.splitlines():
-        if not line.startswith("- When "):
+        if not line.lower().startswith("- when "):
             continue
         if text_rule := _HELD_TEXT.match(line):
             sig = text_rule[2]

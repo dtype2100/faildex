@@ -293,3 +293,23 @@ def test_a_damaged_hints_file_is_not_used(tmp_path, spoil):
     claude(logs / "b.jsonl", "b", [bash("ls *.md", GLOB)])
     assert _ingest(store, logs) == 0
     assert _file(store)["complete"] is False
+
+
+@pytest.mark.parametrize(
+    "ts, kept",
+    [
+        ("2026-11-20T09:00:00.000Z", "2026-11-20T09:00:00.000Z"),
+        ("2026-11-20T09:00:00+09:00", "2026-11-20T09:00:00+09:00"),
+        ("ran at noon, see /home/someone/notes", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_a_hint_keeps_only_a_real_time(ts, kept):
+    from faildex.autorule import keep
+    from faildex.schema import CallRecord
+
+    record = CallRecord(agent="claude-code", session_id="s", seq=0, tool="act", ok=False, ts=ts)
+    found: dict = {}
+    keep(found, record, {"template": "ref", "tool": "act", "location": "", "tokens": []})
+    assert found[record.call_key]["ts"] == kept

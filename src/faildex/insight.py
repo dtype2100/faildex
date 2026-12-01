@@ -698,8 +698,13 @@ def render(
     return "\n\n".join(blocks)
 
 
-_RULE_TEXT = re.compile(r"^- When `[^`\n]*` fails with `(.*?)` \(seen", re.MULTILINE)
-_RULE_EXIT = re.compile(r"^- When `(.*?)` exits with code (\S+) and prints nothing", re.MULTILINE)
+# Rule lines are read whatever their case, so a hand-edited `FAILS WITH` still counts.
+_RULE_TEXT = re.compile(
+    r"^- When `[^`\n]*` fails with `(.*?)` \(seen", re.MULTILINE | re.IGNORECASE
+)
+_RULE_EXIT = re.compile(
+    r"^- When `(.*?)` exits with code (\S+) and prints nothing", re.MULTILINE | re.IGNORECASE
+)
 
 
 def _rule_keys(text: str) -> set[str]:

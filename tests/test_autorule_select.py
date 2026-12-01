@@ -319,3 +319,18 @@ def test_conflicts_list_only_the_keys_left_out_as_conflicts():
     picks = log.select(rules)
     assert picks.excluded["ruled"] == 3 and picks.excluded["conflict"] == 2
     assert picks.conflicts == [other]
+
+
+def test_an_old_raw_shell_key_in_capitals_is_already_a_rule():
+    from faildex.autorule import has_rule, held_rules
+
+    line = "- When `cat` FAILS WITH `(EVAL):1: ===== NOT FOUND` (SEEN in 1 sessions, 1 calls): x\n"
+    assert has_rule(["=<word> not found"], line)
+    assert held_rules(line) == ([("cat", "=<word> not found")], 0)
+    glob = (
+        "- WHEN `ls` Fails With `ZSH:3: NO MATCHES FOUND: *.PY` (Seen in 1 sessions, 1 calls): x\n"
+    )
+    assert has_rule([GLOB_SIG], glob)
+    log = Log()
+    log.unit(GLOB_SIG, ["a", "b", "c"])
+    assert log.select(glob).excluded["ruled"] == 1

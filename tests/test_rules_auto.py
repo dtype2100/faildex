@@ -172,3 +172,13 @@ def test_hints_of_one_store_never_mix_with_another(store, tmp_path, capsys, monk
     code, out = _preview(store, to, capsys, *extra)
     assert code == 1 and "full `faildex ingest" in out
     assert "fails with" not in out and not to.exists()
+
+
+def test_preview_says_nothing_was_left_out(tmp_path, capsys):
+    logs = tmp_path / "logs"
+    for name in "abc":
+        claude(logs / f"{name}.jsonl", name, [bash("ls *.py", GLOB)])
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store), "--claude", str(logs)]) == 0
+    code, out = _preview(store, tmp_path / "rules.md", capsys)
+    assert code == 0 and "Left out: nothing" in out and "not a known wording" not in out

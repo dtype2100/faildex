@@ -342,3 +342,19 @@ def test_manual_approve_of_another_key_of_a_written_unit_writes_nothing(tmp_path
     before = to.read_text()
     code, out = _run(capsys, "rules", "--approve", named, "--store", str(store), "--to", str(to))
     assert code == 0 and "added 0 rule(s)" in out and to.read_text() == before
+
+
+def test_a_missing_folder_is_made_only_when_something_is_written(tmp_path, capsys):
+    store = _store(tmp_path)
+    to = tmp_path / "new" / "deeper" / "rules.md"
+    base = ["rules", "--auto", "--approve", "--store", str(store), "--to", str(to)]
+    code, _ = _run(capsys, *base, "--expect", "00000000")
+    assert code == 1 and not (tmp_path / "new").exists()
+    code, out = _run(capsys, *base)
+    assert code == 0 and "added 2 rule(s)" in out and to.is_file()
+
+
+def test_nothing_to_add_makes_no_folder(tmp_path):
+    to = tmp_path / "new" / "rules.md"
+    assert rulesfile.append(to, lambda text: []) == []
+    assert not (tmp_path / "new").exists()

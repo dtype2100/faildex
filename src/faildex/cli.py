@@ -184,7 +184,10 @@ def _auto_rules(args: argparse.Namespace) -> int:
         for name in REASONS
         if picks.excluded[name]
     ]
-    reasons.append(t("auto.not_template", count=picks.not_template))
+    if picks.not_template:
+        reasons.append(t("auto.not_template", count=picks.not_template))
+    if not reasons:
+        reasons.append(t("auto.nothing_left_out"))
     lines.append("")
     lines.append(t("auto.left_out", reasons=", ".join(reasons)))
     if picks.conflicts:

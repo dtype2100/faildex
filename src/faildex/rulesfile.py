@@ -89,6 +89,12 @@ def append(path: str | Path, entries_for: Callable[[str], list[str]]) -> list[st
     file is as it was and no temporary file is left.
     """
     target = Path(path).resolve()
+    if not target.parent.is_dir():
+        # No folder, so no file: make the folder (the lock lives there) only when there
+        # is something to write, then decide again under the lock as always.
+        if not entries_for(""):
+            return []
+        target.parent.mkdir(parents=True, exist_ok=True)
     with held(lock_path(target)):
         before = _read(target)
         text = before.decode("utf-8") if before else ""
