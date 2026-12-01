@@ -725,3 +725,28 @@ def test_link_writes_a_non_ascii_rules_path_and_rules_as_utf8(tmp_path):
     steps = {s.agent: s.status for s in RULES(unlink(rules, home))}
     assert steps == {"Claude Code": "removed", "Antigravity": "removed"}
     assert rules.read_text(encoding="utf-8") == KOREAN
+
+
+def test_a_crlf_claude_md_keeps_its_line_ends_through_link_and_remove(tmp_path):
+    """The import line is added with the file's own line end, and --remove takes out
+    only that line: the user's lines come back byte for byte."""
+    home = _home(tmp_path)
+    claude = home / ".claude" / "CLAUDE.md"
+    original = b"# My rules\r\nkeep CRLF\r\n"
+    claude.write_bytes(original)
+    rules = tmp_path / "rules.md"
+
+    link(rules, home)
+    assert claude.read_bytes() == original + f"@{rules.resolve()}\r\n".encode()
+
+    unlink(rules, home)
+    assert claude.read_bytes() == original
+
+
+def test_a_crlf_claude_md_without_a_last_line_end_gets_a_crlf_one(tmp_path):
+    home = _home(tmp_path)
+    claude = home / ".claude" / "CLAUDE.md"
+    claude.write_bytes(b"# My rules\r\nno end")
+    rules = tmp_path / "rules.md"
+    link(rules, home)
+    assert claude.read_bytes() == f"# My rules\r\nno end\r\n@{rules.resolve()}\r\n".encode()

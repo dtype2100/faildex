@@ -145,6 +145,12 @@ def _claude_md_note(claude: Path) -> str:
     return CLAUDE_MD_READ_ONLY if _read_only(claude) else CLAUDE_MD_UNSAFE
 
 
+def _read_kept(path: Path) -> str:
+    """A text file as it is, line ends untranslated (CRLF stays CRLF)."""
+    with path.open(encoding="utf-8", newline="") as source:
+        return source.read()
+
+
 def _resolved(path: Path) -> Path | None:
     try:
         return path.resolve()
@@ -436,11 +442,7 @@ def link(
     # Claude Code: one import line.
     claude = _claude_md(home)
     line = f"@{rules}"
-    text = (
-        claude.read_text(encoding="utf-8")
-        if claude.exists() and not _symlink_path(claude, home)
-        else ""
-    )
+    text = _read_kept(claude) if claude.exists() and not _symlink_path(claude, home) else ""
     if _symlink_path(claude, home):
         steps.append(Step("Claude Code", "skipped", claude, "a symlink is there; left alone"))
     elif line in text.splitlines():
@@ -452,8 +454,11 @@ def link(
     else:
         try:
             claude.parent.mkdir(parents=True, exist_ok=True)
-            with claude.open("a", encoding="utf-8") as out:
-                out.write(("" if not text or text.endswith("\n") else "\n") + line + "\n")
+            # The file's own line end (CRLF if it has any), and newline="" so that
+            # nothing is translated on the way: the user's lines stay as they are.
+            end = "\r\n" if "\r\n" in text else "\n" if text else os.linesep
+            with claude.open("a", encoding="utf-8", newline="") as out:
+                out.write(("" if not text or text.endswith("\n") else end) + line + end)
             steps.append(Step("Claude Code", "linked", claude, line))
         except OSError:
             steps.append(Step("Claude Code", "skipped", claude, _claude_md_note(claude)))
@@ -613,11 +618,11 @@ def unlink(
     claude = _claude_md(home)
     line = f"@{rules}"
     lines = (
-        claude.read_text(encoding="utf-8").splitlines(keepends=True)
+        _read_kept(claude).splitlines(keepends=True)
         if claude.exists() and not _symlink_path(claude, home)
         else []
     )
-    kept = [x for x in lines if x.rstrip("\n") != line]
+    kept = [x for x in lines if x.rstrip("\r\n") != line]
     if len(kept) == len(lines):
         steps.append(Step("Claude Code", "absent", claude))
     elif dry_run:
@@ -630,7 +635,8 @@ def unlink(
             if not leftover and owned is not None and ".claude/CLAUDE.md" in owned["files"]:
                 _remove_file(claude, home, owned)
             else:
-                claude.write_text(leftover, encoding="utf-8")
+                with claude.open("w", encoding="utf-8", newline="") as out:
+                    out.write(leftover)
             steps.append(Step("Claude Code", "removed", claude, line))
         except OSError:
             steps.append(Step("Claude Code", "skipped", claude, _claude_md_note(claude)))
