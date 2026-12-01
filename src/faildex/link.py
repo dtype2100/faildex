@@ -288,6 +288,9 @@ def _claude_hook(
     dry_run: bool,
     owned: dict[str, list[str]] | None = None,
     program: str = "faildex",
+    adopt: bool = False,
+    refresh_every: int | None = None,
+    found: list | None = None,
 ) -> Step:
     """faildex's PostToolUseFailure hook in ~/.claude/settings.json (`configure_claude`);
     a settings file that faildex link created goes again once nothing else is in it."""
@@ -299,8 +302,60 @@ def _claude_hook(
             "Claude Code", "skipped", settings, "settings.json is a symlink; left alone", "hooks"
         )
     created = owned is not None and ".claude/settings.json" in owned["files"]
-    status, note = configure_claude(settings, remove, dry_run, created, program)
+    status, note = configure_claude(
+        settings, remove, dry_run, created, program, adopt, refresh_every, found
+    )
     return Step("Claude Code", status, settings, note, "hooks")
+
+
+def program_note(word: str, program: str) -> str:
+    """What is wrong with the faildex a hook starts (`word`), as a note to append, or ""
+    when nothing is: it does not exist, or it is not the faildex that runs link (`program`)."""
+    import os
+    import shutil
+
+    from faildex.i18n import t
+
+    exists = os.path.isfile(word) if os.path.isabs(word) else shutil.which(word) is not None
+    if not exists:
+        return t("link.note.program_missing", path=word)
+    if word != program:
+        return t("link.note.program_other", path=word, current=program)
+    return ""
+
+
+def found_note(found, program: str) -> str:
+    """The note on a faildex hook link leaves as it is (`agent_hooks.Found`)."""
+    from faildex.i18n import t
+
+    if found.old_event:
+        return t("link.note.old_event", event=found.event, command=found.command)
+    if found.not_kept:
+        head = t("link.note.not_kept", options=", ".join(found.not_kept), command=found.command)
+        return head + program_note(found.program, program)
+    head = t("link.note.unmanaged", command=found.command)
+    return head + program_note(found.program, program) + t("link.note.adopt")
+
+
+def _left(agent: str, path: Path, found: list, program: str) -> list[Step]:
+    return [Step(agent, "not managed", path, found_note(item, program), "hooks") for item in found]
+
+
+def _prune(paths: Iterable[Path], home: Path) -> None:
+    """Keep only the newest backups link made of these hooks files (`prune_backups`)."""
+    from faildex.agent_hooks import prune_backups
+
+    for path in paths:
+        if path.parent.is_dir() and not _symlink_path(path.parent, home):
+            prune_backups(path)
+
+
+def _hook_files(home: Path) -> list[Path]:
+    return [
+        home / ".claude" / "settings.json",
+        home / ".codex" / "hooks.json",
+        home / ".cursor" / "hooks.json",
+    ]
 
 
 def link(
@@ -309,9 +364,17 @@ def link(
     dry_run: bool = False,
     program: str = "faildex",
     hooks_off: Iterable[str] | None = None,
+    adopt: bool = False,
+    refresh_every: int | None = None,
 ) -> list[Step]:
     """Wire faildex into every agent found under `home`; hooks and the Antigravity MCP
     server start `program` (`faildex` by name, or the path `hook_program` gives).
+
+    A faildex hook an earlier `faildex link` wrote is brought up to date, its --store,
+    --log and --refresh-every kept; one written by hand, or with other options, stays and
+    gets a "not managed" step saying why. `adopt` takes hand-written ones over too;
+    `refresh_every` gives the Claude Code hook `--refresh-every N`. Afterwards only the
+    newest BACKUPS_KEPT backups link made of each hooks file are kept.
 
     `hooks_off` names the agents (of HOOK_AGENTS) that get no faildex hook: theirs are
     taken out, other tools' hooks kept, and the choice is kept in `~/.faildex-link.json`,
@@ -354,7 +417,10 @@ def link(
     if "claude" in off:
         steps.append(_off(_claude_hook(home, True, dry_run, owned), CLAUDE_OFF))
     else:
-        steps.append(_claude_hook(home, False, dry_run, program=program))
+        found: list = []
+        step = _claude_hook(home, False, dry_run, None, program, adopt, refresh_every, found)
+        steps.append(step)
+        steps += _left("Claude Code", step.where, found, program)
 
     # Antigravity: a plugin whose rules file is a link to ours.
     plugin = _plugin(home)
@@ -437,10 +503,14 @@ def link(
                 status, note = configure(agent.lower(), path, rules, True, dry_run)
                 steps.append(_off(Step(agent, status, path, note, "hooks"), SESSION_OFF))
             else:
-                status, note = configure(agent.lower(), path, rules, False, dry_run, program)
+                found = []
+                status, note = configure(
+                    agent.lower(), path, rules, False, dry_run, program, adopt, found
+                )
                 if agent == "Cursor" and status != "skipped" and _cursor_ignores(path):
                     note = CURSOR_URL
                 steps.append(Step(agent, status, path, note, "hooks"))
+                steps += _left(agent, path, found, program)
     if (home / ".codex").is_dir():
         steps.append(_install_skill("Codex", home / ".codex" / "skills" / "faildex", dry_run, home))
     if (home / ".cursor").is_dir():
@@ -448,6 +518,7 @@ def link(
             _install_skill("Cursor", home / ".cursor" / "skills" / "faildex", dry_run, home)
         )
     if not dry_run:
+        _prune(_hook_files(home), home)
         created = {
             key: sorted(
                 set((owned or {}).get(key, []))
@@ -536,6 +607,8 @@ def unlink(rules: Path, home: Path | None = None, dry_run: bool = False) -> list
         if not _symlink_path(manifest, home):
             _remove_file(manifest, home, owned)
         steps.append(Step("Antigravity", "removed", plugin, "rules, skill and MCP server"))
+    if not dry_run:
+        _prune(_hook_files(home), home)
     if not dry_run and owned is not None:
         for name in sorted(owned["dirs"], key=lambda name: len(Path(name).parts), reverse=True):
             folder = home / name
@@ -545,6 +618,106 @@ def unlink(rules: Path, home: Path | None = None, dry_run: bool = False) -> list
                 except OSError:
                     pass  # A user file added after link keeps its containing folders.
         (home / ".faildex-link.json").unlink()
+    return steps
+
+
+def _check_skill(agent: str, dest: Path) -> Step:
+    if not dest.exists():
+        return Step(agent, "absent", dest, what="skill")
+    if not _is_faildex_skill(dest):
+        return Step(agent, "skipped", dest, "a different skill is there; not replaced", "skill")
+    try:
+        same = dest.read_text(encoding="utf-8") == skill_source().read_text(encoding="utf-8")
+    except OSError:
+        same = False
+    return Step(agent, "present" if same else "differs", dest, what="skill")
+
+
+def _check_hooks(agent: str, kind: str, path: Path, program: str) -> list[Step]:
+    from faildex.agent_hooks import backups, inventory
+
+    steps = []
+    if path.exists() and not path.is_symlink():
+        try:
+            found = inventory(kind, path)
+        except (OSError, ValueError, TypeError):
+            steps.append(Step(agent, "skipped", path, "could not read it as hooks", "hooks"))
+            found = []
+        for event, command, left in found:
+            if left is None:
+                note = f"{event}: {command}" + program_note(command_program(command), program)
+                steps.append(Step(agent, "managed", path, note, "hooks"))
+            else:
+                steps.append(Step(agent, "not managed", path, found_note(left, program), "hooks"))
+        if not found and not steps:
+            steps.append(Step(agent, "absent", path, what="hooks"))
+    elif path.is_symlink():
+        steps.append(Step(agent, "skipped", path, "a symlink is there; left alone", "hooks"))
+    else:
+        steps.append(Step(agent, "absent", path, what="hooks"))
+    count = len(backups(path))
+    if count:
+        steps.append(Step(agent, "backups", path, str(count), "hooks"))
+    return steps
+
+
+def command_program(command: str) -> str:
+    from faildex.agent_hooks import _hook_words
+
+    words = _hook_words(command)
+    return words[0] if words else command
+
+
+def check(rules: Path, home: Path | None = None, program: str = "faildex") -> list[Step]:
+    """What faildex has put where, for each agent, read only (`faildex link --check`): the
+    rules import line, the skills, the hooks (managed by link or not, and whether the
+    faildex they start exists and is this one), the Antigravity plugin and its MCP server,
+    and how many backups link made of each hooks file. Nothing is written."""
+    home = home or Path.home()
+    rules = rules.expanduser().resolve()
+    steps: list[Step] = []
+
+    claude = _claude_md(home)
+    line = f"@{rules}"
+    try:
+        text = claude.read_text(encoding="utf-8") if claude.is_file() else ""
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    present = line in text.splitlines()
+    steps.append(Step("Claude Code", "present" if present else "absent", claude, line))
+    steps.append(_check_skill("Claude Code", home / ".claude" / "skills" / "faildex" / "SKILL.md"))
+    steps += _check_hooks("Claude Code", "claude", home / ".claude" / "settings.json", program)
+
+    plugin = _plugin(home)
+    if not plugin.exists():
+        steps.append(Step("Antigravity", "absent", plugin))
+    elif not _ours(plugin):
+        steps.append(
+            Step("Antigravity", "skipped", plugin, "a different plugin already uses this folder")
+        )
+    else:
+        target = plugin / "rules" / "AGENTS.md"
+        if target.is_symlink():
+            steps.append(Step("Antigravity", "present", target, f"-> {_resolved(target)}"))
+        elif target.exists():
+            status = "present" if _is_copy(target, rules) else "differs"
+            steps.append(Step("Antigravity", status, target, "rules copy"))
+        else:
+            steps.append(Step("Antigravity", "absent", target))
+        steps.append(_check_skill("Antigravity", plugin / "skills" / "faildex" / "SKILL.md"))
+        mcp = plugin / MCP_CONFIG
+        try:
+            server = json.loads(mcp.read_text(encoding="utf-8"))["mcpServers"]["faildex"]
+            command = f"{server['command']} {' '.join(server.get('args', []))}"
+            note = command + program_note(server["command"], program)
+            steps.append(Step("Antigravity", "present", mcp, note, "mcp"))
+        except (OSError, ValueError, KeyError, TypeError):
+            steps.append(Step("Antigravity", "absent", mcp, what="mcp"))
+
+    for agent, folder in (("Codex", ".codex"), ("Cursor", ".cursor")):
+        if (home / folder).is_dir():
+            steps += _check_hooks(agent, agent.lower(), home / folder / "hooks.json", program)
+            steps.append(_check_skill(agent, home / folder / "skills" / "faildex" / "SKILL.md"))
     return steps
 
 

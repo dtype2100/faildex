@@ -10,6 +10,7 @@ import re
 import shutil
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 # A path made of these characters alone means the same to every shell a hook runner uses.
@@ -56,15 +57,6 @@ def _ours(entry: dict) -> bool:
     return words is not None and words[2:3] == ["--agent"]
 
 
-def _session_hook(entry: dict, agent: str) -> bool:
-    """The session-start hook `faildex link` writes, in the one form every version has
-    written: `<faildex> hook --agent <agent> --event session-start --rules-encoded <token>`.
-    A faildex hook with other options was written by hand, and link leaves it alone."""
-    words = _hook_words(entry.get("command"))
-    expected = ["hook", "--agent", agent, "--event", "session-start", "--rules-encoded"]
-    return words is not None and len(words) == 8 and words[1:7] == expected
-
-
 def _children(entry: dict) -> list:
     children = entry["hooks"]
     if not isinstance(children, list) or any(not isinstance(e, dict) for e in children):
@@ -89,42 +81,229 @@ def _without(entries: list, drop) -> list:
     return kept
 
 
-def _point(entries: list, agent: str, command: str) -> tuple[list, bool]:
-    """`entries` with the session-start hook `faildex link` wrote running `command`, where it
-    is (its group, matcher, timeout and order kept); a second copy goes. Return the entries
-    and whether the hook was there."""
-    found = False
-    kept = []
+# The options of a faildex hook that `faildex link` carries over when it rewrites the hook.
+KEPT = ("--store", "--log", "--refresh-every")
+# How many of its own backups of a hooks file `faildex link` keeps.
+BACKUPS_KEPT = 3
+
+
+@dataclass
+class Found:
+    """A faildex hook that `faildex link` leaves as it is: written by hand (`managed` is
+    False: no `--agent` right after `hook`), or carrying options link does not carry over
+    (`not_kept`). `program` is the faildex it starts."""
+
+    event: str
+    command: str
+    program: str
+    managed: bool
+    not_kept: list[str]
+    old_event: bool = False  # under the event before a shell command, which link takes out
+
+
+def _options(raw: list[str]) -> list[tuple[str, str, str]]:
+    """(name, value, text as written) of each option after `hook`: `--name value` or
+    `--name=value`. Anything else comes back as a name with no value, which no rule keeps."""
+    words = [word.strip("'\"") for word in raw]
+    out, i = [], 2
+    while i < len(words):
+        word = words[i]
+        if word.startswith("--") and "=" in word:
+            name, value = word.split("=", 1)
+            out.append((name, value, raw[i]))
+            i += 1
+        elif word.startswith("--") and i + 1 < len(words) and not words[i + 1].startswith("--"):
+            out.append((word, words[i + 1], f"{raw[i]} {raw[i + 1]}"))
+            i += 2
+        else:
+            out.append((word, "", raw[i]))
+            i += 1
+    return out
+
+
+def _plan(command: object, agent: str, session: bool) -> tuple[bool, list[str], list[str]] | None:
+    """For a faildex hook command: (written by `faildex link`, the options link keeps as
+    written, the options it does not carry over); None for any other command.
+
+    `faildex link` writes `<faildex> hook --agent <agent>`, and for a session-start hook
+    `--event session-start --rules-encoded <token>` too, which it writes anew. --store,
+    --log and --refresh-every are kept as written; any other option, a repeated one, or
+    `--agent` or `--event` with another value is not carried over."""
+    raw = _raw_hook_words(command)
+    if raw is None:
+        return None
+    managed = [word.strip("'\"") for word in raw[2:3]] == ["--agent"]
+    fixed = {"--agent": {agent}, "--event": {"session-start"} if session else {"tool"}}
+    if session:
+        fixed["--rules-encoded"] = None  # any token: link writes the rules file's own
+    kept, not_kept, seen = [], [], set()
+    for name, value, text in _options(raw):
+        if name in seen:
+            not_kept.append(name)
+            continue
+        seen.add(name)
+        if name in KEPT and value:
+            kept.append(text)
+        elif name in fixed and value and (fixed[name] is None or value in fixed[name]):
+            pass
+        else:
+            not_kept.append(f"{name} {value}".strip() if name in fixed else name)
+    return managed, kept, not_kept
+
+
+def _option_name(text: str) -> str:
+    return text.split("=", 1)[0].split(" ", 1)[0].strip("'\"")
+
+
+def _command(
+    program: str,
+    agent: str,
+    kept: list[str],
+    encoded: str | None = None,
+    refresh_every: int | None = None,
+) -> str:
+    """The hook `faildex link` writes, with the kept options after it, as written."""
+    words = [program, "hook", "--agent", agent]
+    if encoded is not None:
+        words += ["--event", "session-start", "--rules-encoded", encoded]
+    if refresh_every is not None:
+        kept = [text for text in kept if _option_name(text) != "--refresh-every"]
+        kept.append(f"--refresh-every {refresh_every}")
+    return " ".join(words + kept)
+
+
+def _walk(entries: list, visit) -> list:
+    """`entries` with each hook, at the top level or inside an entry's `hooks`, replaced by
+    `visit(hook)` (None drops it); an entry left with no hooks goes too."""
+    out = []
     for entry in entries:
-        if _session_hook(entry, agent):
-            if found:
-                continue
-            found = True
-            entry = {**entry, "command": command}
-        elif "hooks" in entry:
-            children = []
-            for child in _children(entry):
-                if _session_hook(child, agent):
-                    if found:
-                        continue
-                    found = True
-                    child = {**child, "command": command}
-                children.append(child)
+        if "hooks" in entry and not isinstance(entry.get("command"), str):
+            children = [c for c in (visit(child) for child in _children(entry)) if c is not None]
             if not children and entry["hooks"]:
-                continue  # it held only a second copy
-            entry = {**entry, "hooks": children}
-        kept.append(entry)
-    return kept, found
+                continue
+            out.append({**entry, "hooks": children})
+        else:
+            hook = visit(entry)
+            if hook is not None:
+                out.append(hook)
+    return out
+
+
+def _manage(
+    entries: list,
+    agent: str,
+    event: str,
+    program: str,
+    adopt: bool,
+    found: list,
+    encoded: str | None = None,
+    refresh_every: int | None = None,
+) -> tuple[list, bool]:
+    """`entries` with every faildex hook `faildex link` manages rewritten to start `program`
+    in the current form, its kept options as they were, where it is (its group, matcher,
+    timeout and order kept); a second copy goes. With `adopt`, hand-written faildex hooks
+    are managed too. A hook link leaves as it is goes into `found`. Return the entries and
+    whether a managed hook is in them."""
+    state = {"kept": False}
+
+    def visit(hook: dict):
+        command = hook.get("command")
+        plan = _plan(command, agent, encoded is not None)
+        if plan is None:
+            return hook
+        managed, kept, not_kept = plan
+        if not_kept or not (managed or adopt):
+            program_word = _hook_words(command)[0]
+            found.append(Found(event, command, program_word, managed, not_kept))
+            return hook
+        if state["kept"]:
+            return None  # a second copy
+        state["kept"] = True
+        return {**hook, "command": _command(program, agent, kept, encoded, refresh_every)}
+
+    return _walk(entries, visit), state["kept"]
+
+
+def backups(path: Path) -> list[Path]:
+    """The backups `faildex link` made of a hooks file (`<name>.faildex-backup-<ns>`),
+    oldest first; no other file."""
+    pattern = re.compile(re.escape(path.name) + r"\.faildex-backup-(\d+)")
+    try:
+        names = [(m, p) for p in path.parent.iterdir() if (m := pattern.fullmatch(p.name))]
+    except OSError:
+        return []
+    return [p for m, p in sorted(names, key=lambda pair: int(pair[0].group(1))) if p.is_file()]
+
+
+def prune_backups(path: Path, keep: int = BACKUPS_KEPT) -> int:
+    """Remove all but the newest `keep` backups `faildex link` made of `path`; how many went."""
+    gone = 0
+    for old in backups(path)[: max(len(backups(path)) - keep, 0)]:
+        try:
+            old.unlink()
+            gone += 1
+        except OSError:
+            pass
+    return gone
+
+
+def inventory(agent: str, path: Path) -> list[tuple[str, str, Found | None]]:
+    """Every faildex hook in an agent's hooks file, read only: (event, command, None when
+    `faildex link` manages it as it is, else what is left as it is). Raises OSError or
+    ValueError when the file cannot be read as hooks."""
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+    if not isinstance(hooks, dict):
+        raise TypeError("hooks must be an object")
+    events = {
+        "claude": (CLAUDE_EVENT, "PreToolUse"),
+        "codex": ("SessionStart", "PreToolUse"),
+        "cursor": ("sessionStart", "beforeShellExecution"),
+    }[agent]
+    out = []
+    for n, event in enumerate(events):
+        entries = hooks.get(event, [])
+        if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
+            raise ValueError("hook event must contain objects")
+        session = agent != "claude"
+        found: list[Found] = []
+        seen = []
+
+        def visit(hook, found=found, seen=seen, event=event, n=n, session=session):
+            command = hook.get("command")
+            plan = _plan(command, agent, session)
+            if plan is None:
+                return hook
+            managed, _, not_kept = plan
+            seen.append(command)
+            if n or not_kept or not managed:  # the second event: link takes those out
+                program = _hook_words(command)[0]
+                found.append(Found(event, command, program, managed, not_kept, bool(n)))
+            return hook
+
+        _walk(entries, visit)
+        by_command = {item.command: item for item in found}
+        out += [(event, command, by_command.get(command)) for command in seen]
+    return out
 
 
 def configure(
-    agent: str, path: Path, rules: Path, remove: bool, dry_run: bool, program: str = "faildex"
+    agent: str,
+    path: Path,
+    rules: Path,
+    remove: bool,
+    dry_run: bool,
+    program: str = "faildex",
+    adopt: bool = False,
+    found: list | None = None,
 ) -> tuple[str, str]:
     """Install faildex's session-start hook (the rules file) for Codex or Cursor, or take
     every faildex hook out. Return (status, note); invalid or linked configs stay untouched.
     The hook starts `program` (see `hook_program`); the one an earlier `faildex link` wrote,
-    by name or by another path, is pointed at it where it is ("updated"). Taking hooks out
-    takes every faildex hook, by name or by path.
+    by name or by another path and with whatever options it keeps (`_plan`), is rewritten
+    where it is ("updated"), and a second copy goes. With `adopt`, a hand-written faildex
+    session-start hook is taken over the same way. A faildex hook left as it is goes into
+    `found`. Taking hooks out takes every faildex hook, by name or by path.
 
     No hook that runs before a shell command is installed for any agent, and a faildex
     one from an earlier `faildex link` (Codex `PreToolUse`, Cursor `beforeShellExecution`)
@@ -148,6 +327,7 @@ def configure(
             )
         )
         added = False
+        left: list[Found] = []
         for event, kind in zip(events, ("session-start", "pre-shell")):
             entries = hooks.get(event, [])
             if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
@@ -162,9 +342,9 @@ def configure(
             else:
                 # Only shell-safe tokens: Windows hook runners use different shells.
                 encoded = base64.urlsafe_b64encode(str(rules).encode("utf-8")).decode("ascii")
-                command = f"{program} hook --agent {agent} --event {kind} --rules-encoded {encoded}"
-                kept, found = _point(entries, agent, command)
-                if not found:
+                command = _command(program, agent, [], encoded)
+                kept, managed = _manage(entries, agent, event, program, adopt, left, encoded)
+                if not managed:
                     entry = {"command": command}
                     if agent == "codex":
                         entry = {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
@@ -176,6 +356,8 @@ def configure(
                 hooks.pop(event, None)
         if agent == "cursor" and not remove:
             data.setdefault("version", 1)
+        if found is not None:
+            found.extend(left)
         if data == original:
             return ("absent" if remove else "already"), ""
         status = "removed" if remove else ("installed" if added else "updated")
@@ -214,6 +396,12 @@ def _hook_words(command: object) -> list[str] | None:
     hook`, an absolute path to it (`/x/.venv/bin/faildex hook --store ...`), `faildex.exe`.
     None for anything else, including a line that runs more than faildex (`&`, `&&`, `||`,
     `;`, `|`, a line break, `$(...)` or backticks): link neither moves nor removes it."""
+    raw = _raw_hook_words(command)
+    return None if raw is None else [word.strip("'\"") for word in raw]
+
+
+def _raw_hook_words(command: object) -> list[str] | None:
+    """`_hook_words`, each word as written, its quotes kept."""
     import shlex
     from pathlib import PureWindowsPath
 
@@ -222,47 +410,22 @@ def _hook_words(command: object) -> list[str] | None:
     ):
         return None
     try:
-        words = shlex.split(command, posix=False)
+        raw = shlex.split(command, posix=False)
     except ValueError:
         return None
-    words = [word.strip("'\"") for word in words]
+    words = [word.strip("'\"") for word in raw]
     if (
         len(words) >= 2
         and PureWindowsPath(words[0]).name.lower() in ("faildex", "faildex.exe")
         and words[1] == "hook"
     ):
-        return words
+        return raw
     return None
 
 
 def _faildex_hook_command(command: object) -> bool:
     """A `faildex hook ...` command line, however faildex is named (see `_hook_words`)."""
     return _hook_words(command) is not None
-
-
-def _retarget(groups: list, program: str) -> tuple[list, bool]:
-    """Point the hook `faildex link` writes (`<faildex> hook --agent claude`, by name or by
-    another path) at `program`; a faildex hook with other options, written by hand, stays."""
-    command = f"{program} {CLAUDE_ARGS}"
-    changed = False
-    out = []
-    for group in groups:
-        if "hooks" not in group:
-            out.append(group)
-            continue
-        children = []
-        for child in group["hooks"]:
-            words = _hook_words(child.get("command"))
-            if (
-                words is not None
-                and words[1:] == CLAUDE_ARGS.split()
-                and child["command"] != command
-            ):
-                child = {**child, "command": command}
-                changed = True
-            children.append(child)
-        out.append({**group, "hooks": children})
-    return out, changed
 
 
 class _Unsafe(Exception):
@@ -297,17 +460,26 @@ def _split(groups: list) -> tuple[list, list]:
 
 
 def configure_claude(
-    path: Path, remove: bool, dry_run: bool, created: bool = False, program: str = "faildex"
+    path: Path,
+    remove: bool,
+    dry_run: bool,
+    created: bool = False,
+    program: str = "faildex",
+    adopt: bool = False,
+    refresh_every: int | None = None,
+    found: list | None = None,
 ) -> tuple[str, str]:
     """Put faildex's hook under PostToolUseFailure in Claude Code's settings.json, or take
     it out of PostToolUseFailure and PreToolUse. Return (status, note). The hook starts
     `program` (see `hook_program`); the one an earlier `faildex link` wrote, by name or by
-    another path, is pointed at it in place ("updated").
+    another path and with whatever options it keeps (`_plan`), is rewritten in place
+    ("updated"), and a second copy goes. With `adopt`, a hand-written faildex hook is taken
+    over the same way; with `refresh_every`, the managed hook gets `--refresh-every N`.
 
     A faildex hook under PreToolUse (the earlier setting) never stays: it moves to
     PostToolUseFailure with its command unchanged, or, when one is there already, is
-    just taken out; the other hooks of its group stay behind. A faildex hook already
-    under PostToolUseFailure alone is left as it is. Other keys, hooks and their order are
+    just taken out; the other hooks of its group stay behind. A faildex hook link leaves as
+    it is (`found` gets it) means no hook is added beside it. Other keys, hooks and their order are
     kept; the file is written only when it changes, after a backup, through a temporary
     file. A symlink, invalid JSON or an unexpected shape is left alone, with the reason.
     With `created` (faildex link made the file), a removal that leaves nothing else in
@@ -345,23 +517,28 @@ def configure_claude(
                     hooks.pop(event, None)
             if (post_ours or pre_ours) and not hooks:
                 data.pop("hooks")  # it held only faildex's hook
-        elif pre_ours:  # faildex no longer runs before a Claude Code call
-            if pre_kept:
-                hooks["PreToolUse"] = pre_kept
+        else:
+            if pre_ours:  # faildex no longer runs before a Claude Code call
+                if pre_kept:
+                    hooks["PreToolUse"] = pre_kept
+                else:
+                    hooks.pop("PreToolUse", None)
+                if not post_ours:
+                    post = post + pre_ours
+            left: list[Found] = []
+            post, managed = _manage(
+                post, "claude", CLAUDE_EVENT, program, adopt, left, refresh_every=refresh_every
+            )
+            if not managed and not left:  # no faildex hook at all: add ours
+                command = _command(program, "claude", [], refresh_every=refresh_every)
+                entry = {"type": "command", "command": command, "timeout": 5}
+                post = post + [{"matcher": "Bash", "hooks": [entry]}]
             else:
-                hooks.pop("PreToolUse", None)
-            if post_ours:
-                status = "updated"
-            else:
-                status = "moved"
-                hooks[CLAUDE_EVENT] = post + pre_ours
-        elif not post_ours:
-            entry = {"type": "command", "command": f"{program} {CLAUDE_ARGS}", "timeout": 5}
-            hooks[CLAUDE_EVENT] = post + [{"matcher": "Bash", "hooks": [entry]}]
-        if not remove and CLAUDE_EVENT in hooks:
-            hooks[CLAUDE_EVENT], retargeted = _retarget(hooks[CLAUDE_EVENT], program)
-            if retargeted and post_ours and not pre_ours:
-                status = "updated"
+                status = "moved" if pre_ours and not post_ours else "updated"
+            if post:
+                hooks[CLAUDE_EVENT] = post
+            if found is not None:
+                found.extend(left)
         if not hooks and "hooks" not in original:
             data.pop("hooks")
         if data == original:

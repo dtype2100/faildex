@@ -43,7 +43,12 @@ def _backups(home: Path) -> list[Path]:
 
 
 def _step(steps):
-    (step,) = [s for s in steps if s.agent == "Claude Code" and s.what == "hooks"]
+    """The hooks step; a hand-written faildex hook adds a "not managed" one after it."""
+    (step,) = [
+        s
+        for s in steps
+        if s.agent == "Claude Code" and s.what == "hooks" and s.status != "not managed"
+    ]
     return step
 
 

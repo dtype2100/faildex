@@ -380,8 +380,13 @@ def _link(args: argparse.Namespace) -> int:
     import sys
 
     from faildex.agent_hooks import find_faildex, hook_program
-    from faildex.link import HOOK_AGENTS, link, render, unlink
+    from faildex.link import HOOK_AGENTS, check, link, render, unlink
 
+    if args.check:
+        program, _ = hook_program(sys.argv[0], shutil.which("faildex"))
+        print(t("link.check.program", program=program))
+        print(render(check(args.rules, program=program)))
+        return 0
     if args.remove:
         steps = unlink(args.rules, dry_run=args.dry_run)
         print(render(steps))
@@ -394,7 +399,14 @@ def _link(args: argparse.Namespace) -> int:
         hooks_off = set(args.no_hooks) or set(HOOK_AGENTS)
     elif args.hooks:
         hooks_off = set()
-    steps = link(args.rules, dry_run=args.dry_run, program=program, hooks_off=hooks_off)
+    steps = link(
+        args.rules,
+        dry_run=args.dry_run,
+        program=program,
+        hooks_off=hooks_off,
+        adopt=args.adopt,
+        refresh_every=args.refresh_every,
+    )
     print(render(steps))
     if reason == "unsafe":
         print(t("link.hook_by_name", path=find_faildex(sys.argv[0], found)))
@@ -402,6 +414,25 @@ def _link(args: argparse.Namespace) -> int:
         where = str(args.rules.expanduser().resolve()).replace(str(Path.home()), "~", 1)
         print(t("link.rules_file", path=where))
     return 0
+
+
+def _check_link_options(args: argparse.Namespace, parser) -> None:
+    """`--check` only looks, and `--remove` only takes out: neither goes with options that
+    change what link writes."""
+    writing = [
+        name
+        for name, given in (
+            ("--adopt", args.adopt),
+            ("--refresh-every", args.refresh_every is not None),
+            ("--no-hooks", args.no_hooks is not None),
+            ("--hooks", args.hooks),
+        )
+        if given
+    ]
+    if args.check and (writing or args.remove or args.dry_run):
+        parser.error(t("err.link_check_alone"))
+    if args.remove and writing:
+        parser.error(t("err.link_remove_with", options=", ".join(writing)))
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -968,6 +999,11 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
         help=t("opt.link.no_hooks"),
     )
     hooks.add_argument("--hooks", action="store_true", help=t("opt.link.hooks"))
+    linker.add_argument("--adopt", action="store_true", help=t("opt.link.adopt"))
+    linker.add_argument(
+        "--refresh-every", type=_positive, default=None, metavar="N", help=t("opt.link.refresh")
+    )
+    linker.add_argument("--check", action="store_true", help=t("opt.link.check"))
     linker.set_defaults(run=_link)
 
     check = add("check")
@@ -1138,6 +1174,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "rules":
         _check_rules_options(args, commands["rules"])
+    if args.command == "link":
+        _check_link_options(args, commands["link"])
     args.lang_option = option
     args.store_given = getattr(args, "store", None) is not None
     if getattr(args, "store", "set") is None and args.command != "hook":

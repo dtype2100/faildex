@@ -83,6 +83,8 @@ faildex link
 
 What changes: for each agent on this machine, Claude Code gets an `@` import line for the rules file in `~/.claude/CLAUDE.md`, the skill in `~/.claude/skills/faildex/` and the hook of step 6 in `~/.claude/settings.json`; Antigravity gets a `faildex-rules` plugin with the rules, the skill and faildex's MCP server; Codex and Cursor get the skill and a session-start hook in their `hooks.json` that loads the rules (a faildex hook before shell commands from an earlier version is taken out). It creates `~/faildex-rules.md` if it is missing, so it can run before you approve anything, and records what it added in `~/.faildex-link.json`. Hooks and the MCP server start faildex by its full path, the faildex that ran `faildex link` (on Windows, by name), so apps that start without your shell's PATH, like the desktop apps on macOS, still find it; run `faildex link` again after moving faildex. To link the rules and the skill without faildex's hooks, run `faildex link --no-hooks` (or name agents: `--no-hooks cursor`); later runs keep them off until `faildex link --hooks`. For Codex and Cursor, no hook also means no rules at session start. In Codex, review and trust the new hooks with `/hooks` before opening a new session.
 
+After upgrading or moving faildex, run `faildex link` again: the hooks an earlier `faildex link` wrote (each has `--agent`) start the new faildex, keep their `--store`, `--log` and `--refresh-every`, and a second copy goes. A faildex hook you wrote yourself, or one with other options, stays as it is and is listed as `not managed`, with a warning when the faildex it starts no longer exists; `faildex link --adopt` takes hand-written ones over, keeping those three options (try it with `--dry-run` first). `faildex link --check` lists what faildex has put where for each agent (hooks, the import line, skills, the Antigravity plugin and backups) and changes nothing. `faildex link --refresh-every 10` gives the Claude Code hook `--refresh-every 10`. Each time link changes a hooks file it saves a backup next to it (`<file>.faildex-backup-<number>`) and keeps the newest three.
+
 **6. Failure notices in Claude Code**
 
 `faildex link` (step 5) has added this hook to `~/.claude/settings.json` (as `faildex hook --agent claude`, with faildex's full path), and took any `faildex hook` out of `PreToolUse`, keeping its command here if there was none yet. To use it in one project only instead, add it to that project's `.claude/settings.json` (into its `PostToolUseFailure` list if it has `hooks`):
@@ -344,7 +346,7 @@ faildex ingest    # reads every default folder it finds; or pass --claude, --cod
 faildex rules
 faildex rules --auto --to ~/faildex-rules.md   # the automatic picks; it prints the command that writes them
 cd ~ && faildex rules --approve 1 3   # write the ones you want to ~/faildex-rules.md
-faildex link      # install the skill and rules, the Claude Code hook after a failure and Codex/Cursor session-start hooks; --no-hooks leaves the hooks out, --remove undoes it
+faildex link      # install the skill and rules, the Claude Code hook after a failure and Codex/Cursor session-start hooks; --no-hooks leaves the hooks out, --check only looks, --adopt takes over hand-written hooks, --remove undoes it
 ```
 
 Example `faildex rules --top 2` output (on the public store):

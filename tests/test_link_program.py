@@ -28,7 +28,10 @@ def _exe(folder: Path, name: str = "faildex") -> str:
 
 
 def _hooks_step(steps, agent):
-    (step,) = [s for s in steps if s.agent == agent and s.what == "hooks"]
+    """The hooks step; a hand-written faildex hook adds a "not managed" one after it."""
+    (step,) = [
+        s for s in steps if s.agent == agent and s.what == "hooks" and s.status != "not managed"
+    ]
     return step
 
 
