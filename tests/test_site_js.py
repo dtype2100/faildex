@@ -20,13 +20,15 @@ SITE = Path(__file__).resolve().parents[1] / "site"
 def _node(script: str, payload) -> object:
     if not shutil.which("node"):
         pytest.skip("needs Node")
+    # The input goes on stdin: a long list would pass Windows' command-line limit.
     code = (
         "import * as g from " + json.dumps((SITE / "graph.js").as_uri()) + ";\n"
-        "const input = JSON.parse(process.argv[1]);\n" + script
+        'import { readFileSync } from "node:fs";\n'
+        'const input = JSON.parse(readFileSync(0, "utf8"));\n' + script
     )
     out = subprocess.run(
-        ["node", "--input-type=module", "-e", code, json.dumps(payload)],
-        capture_output=True, text=True, check=True, timeout=60,
+        ["node", "--input-type=module", "-e", code], input=json.dumps(payload),
+        capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
     )
     return json.loads(out.stdout)
 
