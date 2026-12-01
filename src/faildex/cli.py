@@ -386,7 +386,13 @@ def _rules(args: argparse.Namespace) -> int:
         return _auto_rules(args)
 
     from faildex import index
-    from faildex.insight import proposals, render, safe_console_text, use_color
+    from faildex.insight import (
+        attach_templates,
+        proposals,
+        render,
+        safe_console_text,
+        use_color,
+    )
 
     fingerprint = index.fingerprint(args.store) if args.approve else None
     db = _open(args)
@@ -394,6 +400,7 @@ def _rules(args: argparse.Namespace) -> int:
         return 1
     try:
         all_items = proposals(db, args.min_sessions)
+        attach_templates(db, args.store, all_items)
         items = all_items[: args.top]
         if args.approve:
             problem = _approve_numbers_problem(args.approve, len(items), len(all_items))
@@ -521,7 +528,10 @@ def _check(args: argparse.Namespace) -> int:
     db = _open(args)
     if db is None:
         return 1
+    from faildex.insight import attach_templates
+
     _, pairs = warnings_for_line(db, args.command_line, args.min_sessions)
+    attach_templates(db, args.store, [item for _, item in pairs])
     _note_if_public(db, args.store)
     db.close()
     from faildex.i18n import current

@@ -421,7 +421,10 @@ within the next 5 calls; "21 of 38 recoveries" says how many of those took the s
 the Action line. The Action says "retry" only for failures that pass on their own
 (timeouts, refused or reset connections, rate limits and server errors, locks); for any
 other failure it says to fix the cause before running the command again. A zsh glob or
-`=` failure gets its fixed cure: quote the word.
+`=` failure gets its fixed cure: quote the word. A failure faildex can write an exact fix for
+(see [automatic rules](#automatic-rules)) gets that fix as its Action, in `faildex check`,
+in the MCP tools' `rule` and in the rule `--approve` writes, never "no recovery on record
+yet; stop and check".
 `--evidence` prints the evidence pointers (up to 3 sessions) in full.
 
 #### Automatic rules

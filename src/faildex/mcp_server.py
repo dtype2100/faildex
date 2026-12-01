@@ -19,7 +19,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from faildex.insight import Failure, failures, proposals, warnings_for_line
+from faildex.insight import Failure, attach_templates, failures, proposals, warnings_for_line
 from faildex.normalize import command_templates, has_unquoted_equals, has_unquoted_glob, shell_sig
 from faildex.store import open_store
 
@@ -46,6 +46,7 @@ def preflight(store: Path, command: str, min_sessions: int = 2) -> dict:
     db = open_store(store)
     try:
         _, pairs = warnings_for_line(db, command, min_sessions)
+        attach_templates(db, store, [item for _, item in pairs])
     finally:
         db.close()
     return {
@@ -62,6 +63,8 @@ def evidence(store: Path, failure: str) -> dict:
     try:
         known = failures(db)
         item = known.get(key) or known.get(failure)
+        if item is not None:
+            attach_templates(db, store, [item])
     finally:
         db.close()
     if item is None:
@@ -73,7 +76,9 @@ def recurring(store: Path, top: int = 10, min_sessions: int = 2) -> list[dict]:
     top = max(0, top)  # a negative slice would count from the end
     db = open_store(store)
     try:
-        return [_summary(item) for item in proposals(db, min_sessions)[:top]]
+        items = proposals(db, min_sessions)[:top]
+        attach_templates(db, store, items)
+        return [_summary(item) for item in items]
     finally:
         db.close()
 

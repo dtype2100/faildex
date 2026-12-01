@@ -453,3 +453,22 @@ def held_stats(db) -> dict[str, tuple[int, object]]:
         if (when := moment(row["ts"])) is not None:
             times.append(when)
     return {key: (len(c), max(t) if t else None) for key, (c, t) in seen.items()}
+
+
+def template_units(db, store) -> dict:
+    """{failure key: the unit whose exact fix is that key's rule}, for the store's current
+    hints (none when they are missing or older than the store): the keys faildex has a
+    template fix for, as `faildex rules --auto` and `--approve N` write them."""
+    from faildex import hints, index
+
+    found = hints.usable(store, index.fingerprint(store))
+    if not found:
+        return {}
+    grouped = units(store_rows(db)[0], found)
+    table = {}
+    for unit in grouped:
+        for sig in unit.sigs:
+            if unit_for(grouped, sig) is unit:
+                table[sig] = unit
+    return table
+

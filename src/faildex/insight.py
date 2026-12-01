@@ -186,6 +186,9 @@ class Failure:
     # the session it is in.
     session_calls: Counter = field(default_factory=Counter)
     session_fixes: dict = field(default_factory=dict)
+    # The automatic rule's unit when faildex has an exact fix for this key (A21): then the
+    # wording gives that fix, never "no recovery on record yet; stop and check".
+    template: object = field(default=None, compare=False, repr=False)
 
     @property
     def command(self) -> str | None:
@@ -254,6 +257,8 @@ class Failure:
             return t("rule.compound", lang, head=head, seen=seen)
         if self.sig in SHELL_FIXES:
             return t("rule.shell", lang, head=head, seen=seen, fix=shell_fix(self.sig, lang))
+        if not self.fix and self.template is not None:
+            return t("rule.template", lang, head=head, seen=seen, fix=self.template.fix(lang))
         if not self.fix:
             return t("rule.none", lang, head=head, seen=seen)
         top = self.fixes.most_common(1)[0][1]
@@ -606,6 +611,10 @@ def _action_line(item: Failure) -> str:
 
     if item.sig in SHELL_FIXES:
         return t("action.shell", fix=shell_fix(item.sig))
+    if not item.fix and item.template is not None:
+        from faildex.i18n import current
+
+        return t("action.template", fix=item.template.fix(current()))
     if not item.fix:
         return t("action.none")
     top = item.fixes.most_common(1)[0][1]
@@ -754,3 +763,14 @@ def approve(items: list[Failure], numbers: list[int], path, found_units=None) ->
         return out
 
     return [entry.split("\n", 1)[0][2:] for entry in append(path, entries_for)]
+
+
+def attach_templates(db, store, items) -> None:
+    """Give each failure faildex has an exact fix for its automatic rule's unit (`template`),
+    so every place that words it says that fix (A21)."""
+    from faildex.autorule import template_units
+
+    table = template_units(db, store)
+    for item in items:
+        item.template = table.get(item.key)
+
