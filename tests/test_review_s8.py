@@ -135,3 +135,25 @@ def test_help_says_to_open_a_new_terminal_after_update_shell(capsys, lang):
     assert main(["--lang", lang, "help"]) == 0
     text = " ".join(capsys.readouterr().out.split())
     assert ("new terminal" if lang == "en" else "새 터미널") in text.split("2.", 1)[0]
+
+
+# --- A20-3: the kept-folder note survives any console ------------------------------------
+
+
+@pytest.mark.parametrize("encoding", ["ascii", "no-such-encoding"])
+def test_the_kept_note_shows_a_non_ascii_path_on_any_console(monkeypatch, encoding):
+    raw = io.BytesIO()
+
+    class Unknown(io.StringIO):
+        pass
+
+    Unknown.encoding = encoding
+    if encoding == "ascii":
+        console = io.TextIOWrapper(raw, encoding="ascii", errors="strict", newline="\n")
+    else:
+        console = Unknown()
+    monkeypatch.setattr(sys, "stderr", console)
+    store.say_kept(Path("/tmp/내 폴더/.store.old-1"), ["메모.txt"])
+    console.flush()
+    text = raw.getvalue().decode("ascii") if encoding == "ascii" else console.getvalue()
+    assert text.startswith("kept ") and ".store.old-1" in text and "faildex did not write" in text

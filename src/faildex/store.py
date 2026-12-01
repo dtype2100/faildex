@@ -616,9 +616,19 @@ def say_kept(old: Path, names: list[str]) -> None:
     from faildex.i18n import t
 
     shown = ", ".join(names[:5]) + (f", +{len(names) - 5}" if len(names) > 5 else "")
+    text = t("note.kept_old", path=old, names=shown)
+    encoding = getattr(sys.stderr, "encoding", None) or "utf-8"
     try:
-        print(t("note.kept_old", path=old, names=shown), file=sys.stderr, flush=True)
-    except (OSError, ValueError, UnicodeEncodeError):
+        text.encode(encoding)
+    except LookupError:  # an encoding Python does not know: plain ASCII is safe
+        encoding = "ascii"
+    except UnicodeEncodeError:
+        pass
+    # A path or name the console cannot show keeps its place as '?', never the whole note.
+    text = text.encode(encoding, errors="replace").decode(encoding)
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
         pass
 
 
