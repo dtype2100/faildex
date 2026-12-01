@@ -401,14 +401,14 @@ def prune_backups(
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
             continue
         if entry["name"] in seen:
-            continue  # the same backup recorded twice counts once
-        seen.add(entry["name"])
+            continue  # a backup that counted already counts once
         match = pattern.fullmatch(entry["name"])
         identity = {key: entry.get(key) for key in IDENTITY}
         if not match or any(type(v) is not int for v in identity.values()) or not identity["ino"]:
             continue
         if _identity(path.parent / entry["name"]) != identity:
             continue  # gone, or someone else's file now: not link's backup any more
+        seen.add(entry["name"])  # only a record that holds hides a later one of its name
         found.append((int(match.group(1)), {"name": entry["name"], **identity}))
     found.sort(key=lambda pair: pair[0])
     kept, failed = [], []

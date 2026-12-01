@@ -152,7 +152,7 @@ What changes: nothing is written. It counts calls and failures in your store bef
 faildex link --remove
 ```
 
-- That command takes out faildex's entries (the import line, the hooks) and faildex's own copies (skills, the Antigravity plugin) while they are byte for byte what faildex wrote: a copy you changed stays, and `mcp_config.json` loses only faildex's server; settings files (`CLAUDE.md`, `settings.json`, `hooks.json`) and every backup stay, even ones link made, and it lists what is left so you can delete what you do not need. `~/faildex-rules.md` stays.
+- That command takes out faildex's entries (the import line, the hooks) and faildex's own copies (skills, the Antigravity plugin) only while their bytes are what faildex wrote (a copy you changed stays, listed as `left`; `mcp_config.json` with other servers loses only faildex's entry); settings files (`CLAUDE.md`, `settings.json`, `hooks.json`) and every backup stay, even ones link made, and it lists what is left so you can delete what you do not need. `~/faildex-rules.md` stays.
 - It also takes the faildex hooks `faildex link` wrote out of `PostToolUseFailure` and `PreToolUse` in `~/.claude/settings.json`, keeping every other hook and setting; a `faildex hook` you wrote yourself stays (listed as `not managed`), and so does one in a project's `.claude/settings.json`.
 - Deleting `~/.faildex` removes your private store and the saved language; commands without `--store` then use the public demo store, unless `FAILDEX_STORE` or `./store` applies.
 

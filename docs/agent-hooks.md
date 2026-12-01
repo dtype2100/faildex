@@ -18,14 +18,19 @@ read-only or unreadable file or folder, text that is not UTF-8) is skipped with 
 too, and the other agents are still linked; when `~/.faildex-link.json` cannot be
 written, link says so, since `--remove` then does not know what that run made. Repeating the command does not add duplicate entries. `faildex link
 --remove` takes out faildex's entries (the hooks link wrote, the `CLAUDE.md` import line,
-with the line end link added before it) and faildex's own copies, only while they are
-what faildex wrote: a skill or the Antigravity rules copy byte for byte (the rules copy
-also by the SHA-256 link recorded when it wrote it), `plugin.json` exactly as link writes
-it. `mcp_config.json` loses only faildex's server entry and goes only when nothing else
-is in it; link keeps your other servers there too. A copy you changed stays and is
-listed (`left`, "changed since faildex wrote it"). The plugin's `plugin.json` goes last,
-only when nothing else of the plugin stays, so a removal that left something behind can
-be run again. A skill an earlier faildex wrote with other text stays as well. It deletes no settings file and no
+with the line end link added before it) and faildex's own copies (the skills and the
+Antigravity plugin's rules copy, `plugin.json` and `mcp_config.json`). A whole copy goes
+only when its bytes are what this faildex writes there with this `--rules`, or match
+the SHA-256 link recorded in `~/.faildex-link.json` when it wrote the file; nothing
+else (structure, pattern, marker, prefix) counts. Otherwise `mcp_config.json` loses only
+faildex's server entry, and only when that entry is exactly the one this faildex writes
+(or the one link recorded); the file stays, even with no server left, written whole
+beside itself and swapped in. Every other copy stays as it is, listed as `left
+(changed by you; left alone)`. `plugin.json` goes last, and only when nothing else of the
+plugin stays, so a removal that left something behind can be run again. `--dry-run`
+judges every file the same way (`would remove`, `would leave`). `faildex link` itself
+installs and updates the copies as before (it still writes `mcp_config.json` with
+faildex's server alone). It deletes no settings file and no
 backup: `settings.json`, `hooks.json` and `CLAUDE.md` stay, even when link made them and
 nothing else is left in them, and so does every `*.faildex-backup-*`. It lists what is
 left (`left`, `backups kept`) so you can delete what you do not need. On Windows the
