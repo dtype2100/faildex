@@ -55,7 +55,8 @@ def test_unlink_removes_only_what_link_added(tmp_path):
     link(rules, home)
     steps = {s.agent: s.status for s in RULES(unlink(rules, home))}
     assert steps == {"Claude Code": "removed", "Antigravity": "removed"}
-    assert (home / ".claude" / "CLAUDE.md").read_text() == "@/somewhere/working-rules.md\n"
+    # back as it was, with no line end at its end
+    assert (home / ".claude" / "CLAUDE.md").read_text() == "@/somewhere/working-rules.md"
     assert not (home / ".gemini/config/plugins/faildex-rules").exists()
     assert rules.exists()  # the rules themselves are kept
     assert {s.status for s in unlink(rules, home) if s.what == "rules"} == {"absent"}
@@ -863,3 +864,15 @@ def test_remove_deletes_only_the_backups_link_recorded(tmp_path):
 
     assert _files_in(home, ".codex") == ["hooks.json.faildex-backup-1"]
     assert mine.read_text() == "my own copy\n"
+
+
+@pytest.mark.parametrize("original", [b"# My rules\nno end", b"# My rules\r\nno end"])
+def test_link_and_remove_give_back_a_claude_md_with_no_last_line_end(tmp_path, original):
+    """link adds a line end to set its import line apart; --remove takes it out again."""
+    home = _home(tmp_path)
+    claude = home / ".claude" / "CLAUDE.md"
+    claude.write_bytes(original)
+    link(tmp_path / "rules.md", home)
+    assert claude.read_bytes() != original
+    unlink(tmp_path / "rules.md", home)
+    assert claude.read_bytes() == original

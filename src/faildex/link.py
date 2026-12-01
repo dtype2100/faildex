@@ -232,6 +232,13 @@ def _ownership(home: Path) -> dict[str, list[str]] | None:
     off = data.get("hooks_off", [])
     if not isinstance(off, list) or any(name not in HOOK_AGENTS for name in off):
         raise ValueError("invalid faildex link ownership file")
+    joined = data.get("joined")
+    if joined is not None and not (
+        isinstance(joined, dict)
+        and isinstance(joined.get("line"), str)
+        and joined.get("end") in ("\n", "\r\n")
+    ):
+        raise ValueError("invalid faildex link ownership file")
     ids, kept = data.get("ids", {}), data.get("backups", {})
     if (
         not isinstance(ids, dict)
@@ -497,6 +504,8 @@ def link(
     before = {name for name in files | dirs if (home / name).exists() or (home / name).is_symlink()}
     steps: list[Step] = []
     made: dict[str, list[str]] = {}  # hooks file -> backups link made of it in this run
+    # The line end link put before its import line in a CLAUDE.md that had none at its end.
+    joined = (owned or {}).get("joined")
     wrote: dict[str, str] = {}  # hooks file -> the status of link's step on it
     if not rules.exists() and not dry_run:
         rules.parent.mkdir(parents=True, exist_ok=True)
@@ -520,8 +529,11 @@ def link(
             # The file's own line end (CRLF if it has any), and newline="" so that
             # nothing is translated on the way: the user's lines stay as they are.
             end = "\r\n" if "\r\n" in text else "\n" if text else os.linesep
+            apart = "" if not text or text.endswith("\n") else end
             with claude.open("a", encoding="utf-8", newline="") as out:
-                out.write(("" if not text or text.endswith("\n") else end) + line + end)
+                out.write(apart + line + end)
+            if apart:  # recorded, so that --remove gives the file back as it was
+                joined = {"line": line, "end": apart}
             steps.append(Step("Claude Code", "linked", claude, line))
         except OSError:
             steps.append(Step("Claude Code", "skipped", claude, _claude_md_note(claude)))
@@ -675,6 +687,8 @@ def link(
     if not dry_run:
         _prune(_hook_files(home), home)
         record = _record(home, owned, files, dirs, before, wrote, made)
+        if joined and joined["line"] == line:
+            record["joined"] = joined
         if off:
             record["hooks_off"] = sorted(off)
         (home / ".faildex-link.json").write_text(
@@ -760,6 +774,14 @@ def unlink(
         steps.append(Step("Claude Code", "would remove", claude, line))
     else:
         leftover = "".join(kept)
+        joined = (owned or {}).get("joined")
+        if (
+            joined
+            and joined["line"] == line
+            and lines[-1].rstrip("\r\n") == line
+            and leftover.endswith(joined["end"])
+        ):
+            leftover = leftover[: -len(joined["end"])]  # the line end link added goes too
         try:
             if not leftover and owned is not None and ".claude/CLAUDE.md" in owned["files"]:
                 _remove_file(claude, home, owned)
@@ -849,6 +871,8 @@ def _keep_skipped(home: Path, owned: dict, steps: list[Step]) -> None:
         "ids": {rel: v for rel, v in owned.get("ids", {}).items() if rel in skipped},
         "backups": {rel: v for rel, v in owned.get("backups", {}).items() if rel in skipped},
     }
+    if ".claude/CLAUDE.md" in skipped and owned.get("joined"):
+        record["joined"] = owned["joined"]
     state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
 
