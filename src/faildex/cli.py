@@ -266,28 +266,39 @@ def _approved_rules(args: argparse.Namespace) -> int:
     conversations hit its failure and when it last did, as far as the store knows."""
     import sys
 
-    from faildex.autorule import held_rules, held_stats
+    from faildex import hints, index
+    from faildex.autorule import held_lines, held_stats, store_rows, unit_stats, units
     from faildex.insight import safe_console_text
 
     target = Path(args.to).resolve()
     text = target.read_bytes().decode("utf-8", errors="replace") if target.is_file() else ""
-    found, unreadable = held_rules(text)
+    found, unreadable = held_lines(text)
     where = _display_store_path(args.to)
     lines = [t("approved.head", count=len(found), path=where)]
     if found:
+        # The units as `--auto` makes them, of one generation of the store (`hints.usable`).
+        fingerprint = index.fingerprint(args.store)
+        usable = hints.usable(args.store, fingerprint)
         db = _open(args)
         if db is None:
             return 1
         try:
             stats = held_stats(db)
+            grouped = units(store_rows(db)[0], usable) if usable is not None else None
         finally:
             db.close()
-        for number, (tool, key) in enumerate(found, start=1):
-            sessions, last = stats.get(key.lower(), (0, None))
+        if grouped is not None and index.fingerprint(args.store) != fingerprint:
+            grouped = None  # an ingest came in while reading
+        for number, (tool, key, fix) in enumerate(found, start=1):
+            counted = unit_stats(grouped, key, fix) if grouped is not None else None
+            sessions, last = counted or stats.get(key.lower(), (0, None))
             day = last.strftime("%Y-%m-%d") if last else "-"
             lines.append(
                 t("approved.line", number=number, key=key, tool=tool, sessions=sessions, last=day)
             )
+        if grouped is None:
+            store_suffix = f" --store {_shell_path(args.store)}" if args.store_given else ""
+            lines.append(t("approved.no_hints", command=f"faildex ingest{store_suffix}"))
     if unreadable:
         lines.append(t("approved.unreadable", count=unreadable))
     print(safe_console_text("\n".join(lines), sys.stdout))

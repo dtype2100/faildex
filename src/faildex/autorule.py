@@ -390,6 +390,9 @@ def from_store(db, hints: dict, rules: str) -> Picks:
 # --- the rules a file already holds (plan S11) -------------------------------------
 
 _HELD_TEXT = re.compile(r"^- When `([^`\n]*)` fails with `(.*?)` \(seen", re.IGNORECASE)
+_HELD_FIX = re.compile(
+    r"^- When `[^`\n]*` fails with `.*?` \(seen in [^)\n]*\): (.*)$", re.IGNORECASE
+)
 _HELD_EXIT = re.compile(r"^- When `(.*?)` exits with code (\S+) and prints nothing", re.IGNORECASE)
 _HELD_FAILED = """
 MATCH (e:ErrorSig)<-[:FAILED_WITH]-(f:Call)<-[:HAS_CALL]-(s:Session)
@@ -400,6 +403,12 @@ RETURN e.sig AS sig, s.agent AS agent, s.session_id AS session, f.ts AS ts
 def held_rules(text: str) -> tuple[list[tuple[str, str]], int]:
     """((tool, failure key) of each rule line, number of `- When` lines that are not one).
     An older raw zsh key reads as the pooled one (`normalize.shell_sig`)."""
+    found, unreadable = held_lines(text)
+    return [(tool, key) for tool, key, _ in found], unreadable
+
+
+def held_lines(text: str) -> tuple[list[tuple[str, str, str | None]], int]:
+    """`held_rules`, with the Fix sentence of each rule line too (None for an exit rule)."""
     from faildex.normalize import shell_sig
 
     found, unreadable = [], 0
@@ -408,12 +417,26 @@ def held_rules(text: str) -> tuple[list[tuple[str, str]], int]:
             continue
         if text_rule := _HELD_TEXT.match(line):
             sig = text_rule[2]
-            found.append((text_rule[1], shell_sig(sig) or sig))
+            fix = _HELD_FIX.match(line)
+            found.append((text_rule[1], shell_sig(sig) or sig, fix[1] if fix else None))
         elif exit_rule := _HELD_EXIT.match(line):
-            found.append((exit_rule[1], f"{exit_rule[1]} exited {exit_rule[2]}"))
+            found.append((exit_rule[1], f"{exit_rule[1]} exited {exit_rule[2]}", None))
         else:
             unreadable += 1
     return found, unreadable
+
+
+def unit_stats(found: list[Unit], key: str, fix: str | None) -> tuple[int, object] | None:
+    """(conversations, last failure or None) of an automatic rule, counted as its line
+    was (`Unit.rule`): over every key of its unit. A rule line is one when exactly one
+    unit has its key and the line's Fix is that unit's (`Unit.fix`). None for any other
+    rule (a plain or hand-written one, or a key two units claim): it counts by its key."""
+    if fix is None:
+        return None
+    claiming = [unit for unit in found if key.lower() in {sig.lower() for sig in unit.sigs}]
+    if len(claiming) != 1 or claiming[0].fix() != fix.strip():
+        return None
+    return len(claiming[0].conversations), claiming[0].last
 
 
 def held_stats(db) -> dict[str, tuple[int, object]]:

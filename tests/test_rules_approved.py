@@ -112,3 +112,71 @@ def test_usage_errors(tmp_path, argv):
     with pytest.raises(SystemExit) as stop:
         main(["rules", *argv, *to])
     assert stop.value.code == 2
+
+
+# An automatic rule counts as it was written: over every key of its unit (`Unit.rule`).
+
+FIELD_K1 = (
+    "invalid arguments for act: action: unknown field `action`, "
+    "expected one of `page`, `kind`, `ref`, `fields`"
+)
+FIELD_K2 = FIELD_K1.replace("action", "mode")  # another key, the same unit
+
+
+@pytest.fixture
+def unit_store(tmp_path):
+    """One unit with two failure keys: K1 in one conversation (the newest), K2 in five
+    others."""
+    logs = tmp_path / "logs"
+    for n, name in enumerate("abcde"):
+        claude(logs / f"{name}.jsonl", name, [tool("act", FIELD_K2)], day=f"2026-11-2{n}")
+    claude(logs / "f.jsonl", "f", [tool("act", FIELD_K1)], day="2026-11-26")
+    path = tmp_path / "store"
+    assert main(["ingest", "--store", str(path), "--claude", str(logs)]) == 0
+    return path
+
+
+def _auto(capsys, store, to, *extra) -> str:
+    capsys.readouterr()
+    assert main(["rules", "--auto", "--store", str(store), "--to", str(to), *extra]) == 0
+    return capsys.readouterr().out
+
+
+def test_an_automatic_rule_counts_every_key_of_its_unit(unit_store, tmp_path, capsys):
+    to = tmp_path / "rules.md"
+    preview = _auto(capsys, unit_store, to)
+    assert "6 sessions, 6 calls" in preview
+    _auto(capsys, unit_store, to, "--approve")
+    assert "(seen in 6 sessions, 6 calls)" in to.read_text()
+
+    code, out = _run(capsys, unit_store, to)
+
+    (line,) = [line for line in out.splitlines() if "unknown field" in line]
+    assert code == 0 and "6 sessions" in line and "2026-11-26" in line
+    assert "faildex ingest" not in out
+
+
+def test_a_plain_rule_on_a_unit_key_counts_that_key_only(unit_store, tmp_path, capsys):
+    to = tmp_path / "rules.md"
+    _auto(capsys, unit_store, to, "--approve")
+    held = to.read_text().split("(seen in")[0]  # "- When `act` fails with `<K2>` "
+    to.write_text(f"{held}(seen in 5 sessions, 5 calls): my own words, not the template\n")
+
+    code, out = _run(capsys, unit_store, to)
+
+    (line,) = [line for line in out.splitlines() if "unknown field" in line]
+    assert code == 0 and "5 sessions" in line and "2026-11-24" in line
+
+
+def test_without_hints_a_rule_counts_its_key_and_says_so(unit_store, tmp_path, capsys):
+    from faildex import hints
+
+    to = tmp_path / "rules.md"
+    _auto(capsys, unit_store, to, "--approve")
+    hints.beside(unit_store).unlink()
+
+    code, out = _run(capsys, unit_store, to)
+
+    (line,) = [line for line in out.splitlines() if "unknown field" in line]
+    assert code == 0 and "5 sessions" in line
+    assert sum("faildex ingest" in line for line in out.splitlines()) == 1
