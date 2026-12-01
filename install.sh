@@ -5,7 +5,8 @@
 #   1. installs uv (Astral's Python package manager) if it is missing, into ~/.local/bin,
 #      with UV_NO_MODIFY_PATH=1 so uv's installer leaves your shell files alone;
 #   2. installs the faildex command with `uv tool install` (uv fetches Python if needed);
-#   3. tells you how to put that folder on your PATH if it is not there, and how to try it.
+#   3. if that folder is not on your PATH, prints the commands that put it there, ready to
+#      run as printed (uv by its full path when it was just installed), and how to try it.
 # It never edits ~/.profile, ~/.bashrc, ~/.zshrc or any other shell file.
 # Read it first: curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh
 set -eu
@@ -29,13 +30,26 @@ say "faildex: installing from $SOURCE"
 uv tool install --force "$SOURCE"
 
 BIN_DIR="$(uv tool dir --bin 2>/dev/null || printf '%s' "$HOME/.local/bin")"
+UV_PATH="$(command -v uv)"
+# uv as you can run it after this script: by name if it is on your PATH, else by full path.
 case ":$USER_PATH:" in
-  *":$BIN_DIR:"*) ;;
-  *) say "faildex: add $BIN_DIR to your PATH (or run: uv tool update-shell, which edits your shell files), then open a new terminal" ;;
+  *":$(dirname "$UV_PATH"):"*) UV_CMD="uv" ;;
+  *) UV_CMD="\"$UV_PATH\"" ;;
 esac
 
 say ""
-say "Installed. Try it:"
+case ":$USER_PATH:" in
+  *":$BIN_DIR:"*)
+    say "Installed. Try it:"
+    ;;
+  *)
+    say "faildex: installed in $BIN_DIR, which is not on your PATH yet. Run one of these:"
+    say "  export PATH=\"$BIN_DIR:\$PATH\"   # this terminal only"
+    say "  $UV_CMD tool update-shell   # every new terminal (it edits your shell files)"
+    say ""
+    say "Then try:"
+    ;;
+esac
 say "  faildex demo                      # rules, a notice after a failure and the numbers, on public logs"
 say "  faildex check \"git status\"        # what is known to go wrong with a command"
 say "  faildex ingest --claude ~/.claude/projects   # index your own Claude Code logs (stays on your machine)"

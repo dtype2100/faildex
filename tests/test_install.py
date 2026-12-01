@@ -78,28 +78,34 @@ def _stub(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-def test_install_sh_installs_uv_without_touching_shell_files(tmp_path):
-    """uv's installer runs with UV_NO_MODIFY_PATH=1, and install.sh itself then says how
-    to put the folder on PATH (it used to test a PATH it had just extended itself)."""
+def _fresh_install(tmp_path):
+    """Run install.sh where uv is missing and ~/.local/bin is not on PATH, with stand-ins
+    for uv's installer and uv: `uv tool install` puts a `faildex` there, and
+    `uv tool update-shell` adds ~/.local/bin to ~/.profile, as the real ones do."""
     import os
     import shutil
     import subprocess
 
     if os.name == "nt" or not shutil.which("sh"):
-        return
+        return None
     home, stubs = tmp_path / "home", tmp_path / "stubs"
     home.mkdir()
     stubs.mkdir()
-    profile = home / ".profile"
-    profile.write_text("# mine\n", encoding="utf-8")
-    # A stand-in for `curl https://astral.sh/uv/install.sh | sh`: it records whether it
-    # was told to leave PATH alone, and edits ~/.profile unless it was.
+    (home / ".profile").write_text("# mine\n", encoding="utf-8")
+    uv = (
+        "#!/bin/sh\n"
+        'case "$1 $2" in\n'
+        '  "tool dir") echo "$HOME/.local/bin" ;;\n'
+        "  \"tool install\") printf '#!/bin/sh\\necho faildex 0.1.0\\n' > \"$HOME/.local/bin/faildex\"; "
+        'chmod +x "$HOME/.local/bin/faildex" ;;\n'
+        "  \"tool update-shell\") echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> \"$HOME/.profile\" ;;\n"
+        "esac\n"
+    )
     uv_installer = (
         'mkdir -p "$HOME/.local/bin"\n'
         'echo "UV_NO_MODIFY_PATH=${UV_NO_MODIFY_PATH:-}" > "$HOME/seen"\n'
         '[ -n "${UV_NO_MODIFY_PATH:-}" ] || echo \'. "$HOME/.local/bin/env"\' >> "$HOME/.profile"\n'
-        "cat > \"$HOME/.local/bin/uv\" <<'UV'\n#!/bin/sh\n"
-        'if [ "$1 $2" = "tool dir" ]; then echo "$HOME/.local/bin"; fi\nexit 0\nUV\n'
+        f"cat > \"$HOME/.local/bin/uv\" <<'UV'\n{uv}UV\n"
         'chmod +x "$HOME/.local/bin/uv"\n'
     )
     _stub(stubs / "curl", f"cat <<'EOS'\n{uv_installer}EOS\n")
@@ -107,16 +113,58 @@ def test_install_sh_installs_uv_without_touching_shell_files(tmp_path):
     done = subprocess.run(
         ["sh", str(ROOT / "install.sh")], env=env, capture_output=True, text=True, check=True
     )
+    return home, env, done.stdout
+
+
+def _printed(out: str, words: str) -> str:
+    """The command line install.sh printed with these words in it, as the reader copies it."""
+    (line,) = [line for line in out.splitlines() if words in line]
+    return line.strip()
+
+
+def test_install_sh_installs_uv_without_touching_shell_files(tmp_path):
+    """uv's installer runs with UV_NO_MODIFY_PATH=1: no shell file changes."""
+    found = _fresh_install(tmp_path)
+    if found is None:
+        return
+    home, _, out = found
     assert (home / "seen").read_text().strip() == "UV_NO_MODIFY_PATH=1"
-    assert profile.read_text(encoding="utf-8") == "# mine\n"
+    assert (home / ".profile").read_text(encoding="utf-8") == "# mine\n"
     assert sorted(p.name for p in home.iterdir()) == [".local", ".profile", "seen"]
-    assert f"add {home}/.local/bin to your PATH" in done.stdout
+    assert "Try it:" not in out and "not on your PATH" in out
+
+
+def test_the_printed_path_commands_run_as_printed(tmp_path):
+    """Review S2: the 'uv tool update-shell' it suggested failed, uv not being on PATH.
+    Each line it prints runs as printed, and then faildex runs."""
+    import subprocess
+
+    found = _fresh_install(tmp_path)
+    if found is None:
+        return
+    _, env, out = found
+    for_now = _printed(out, "export PATH=")
+    done = subprocess.run(
+        ["sh", "-c", f"{for_now}\nfaildex --version"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert done.returncode == 0 and done.stdout.strip() == "faildex 0.1.0", (for_now, done)
+    for_good = _printed(out, "tool update-shell")
+    assert subprocess.run(["sh", "-c", for_good], env=env, check=False).returncode == 0, for_good
+    fresh = subprocess.run(
+        ["sh", "-c", '. "$HOME/.profile"; faildex --version'],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert fresh.stdout.strip() == "faildex 0.1.0"
 
 
 def test_install_ps1_leaves_path_alone():
     script = (ROOT / "install.ps1").read_text()
     assert '$env:UV_NO_MODIFY_PATH = "1"' in script
     assert "uv tool update-shell |" not in script  # it says how, and does not do it
+    # Review S2: a uv it just installed is not on PATH, so it is named by its full path.
+    assert "tool update-shell" in script and "$uvCmd" in script
+    assert "Then try:" in script
 
 
 # --- QA1 A04: a cache folder faildex cannot write -----------------------------------------

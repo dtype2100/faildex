@@ -4,7 +4,8 @@
 #
 # What it does: installs uv (https://docs.astral.sh/uv/) if it is missing, with
 # UV_NO_MODIFY_PATH=1 so uv's installer leaves your PATH setting alone, then installs the
-# `faildex` command with `uv tool install`, and says how to put its folder on your PATH.
+# `faildex` command with `uv tool install`, and prints the commands that put its folder on
+# your PATH, ready to run as printed (uv by its full path when it was just installed).
 # Nothing else is changed: not your PATH, not your PowerShell profile.
 # It installs from the GitHub archive, so git is not needed.
 # Set FAILDEX_SOURCE to install from somewhere else (a folder, a wheel, a git URL).
@@ -28,13 +29,21 @@ Write-Host "faildex: installing from $source"
 uv tool install --force $source
 if ($LASTEXITCODE -ne 0) { Fail "uv tool install" }
 $bin = uv tool dir --bin
+$uvExe = (Get-Command uv).Source
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
-if (-not (($userPath -split ";") -contains $bin)) {
-    Write-Host "faildex: add $bin to your PATH (or run: uv tool update-shell, which changes your user PATH), then open a new terminal"
-    Write-Host "         for this window only: `$env:Path = `"$bin;`$env:Path`""
-}
+$folders = $userPath -split ";"
+# uv as you can run it after this script: by name if it is on your PATH, else by full path.
+$uvCmd = if ($folders -contains (Split-Path $uvExe)) { "uv" } else { "& `"$uvExe`"" }
 
 Write-Host ""
-Write-Host "faildex is installed. Once it is on your PATH, open a new terminal and try:"
+if ($folders -contains $bin) {
+    Write-Host "faildex is installed. Open a new terminal and try:"
+} else {
+    Write-Host "faildex: installed in $bin, which is not on your PATH yet. Run one of these:"
+    Write-Host "  `$env:Path = `"$bin;`$env:Path`"   # this window only"
+    Write-Host "  $uvCmd tool update-shell   # every new window (it changes your user PATH)"
+    Write-Host ""
+    Write-Host "Then try:"
+}
 Write-Host "  faildex demo                 # rules, a notice after a failure and the numbers, on public logs"
 Write-Host "  faildex check `"git status`"   # what is known to go wrong with a command"

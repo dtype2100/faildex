@@ -38,8 +38,10 @@ Windows는 [설치](#설치)의 PowerShell 한 줄을 쓰세요.
 curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh
 ```
 
-설치 스크립트가 PATH에 폴더를 추가하라고 하면 먼저 `uv tool update-shell`을 실행합니다. 그다음
-새 터미널을 열어 `faildex`가 PATH에 잡히게 한 뒤 확인합니다.
+설치 스크립트가 faildex 폴더가 PATH에 없다고 하면, 출력된 그대로 실행되는 두 줄을 보여 줍니다.
+지금 터미널용 `export PATH=...`와 새 터미널마다 적용되는 `uv tool update-shell`입니다(스크립트가
+uv를 방금 설치했다면 `"$HOME/.local/bin/uv" tool update-shell`처럼 uv의 전체 경로로 나오며, 이 줄은
+셸 설정 파일을 고칩니다). 하나를 실행한 뒤 확인합니다.
 
 ```bash
 faildex --version
@@ -247,8 +249,9 @@ Relate를 쓰는 곳:
 각 스크립트는 [uv](https://docs.astral.sh/uv/)가 없으면 먼저 설치하고, 이어서 `faildex`
 명령을 설치합니다. 다른 것은 바꾸지 않습니다. uv 설치기를 `UV_NO_MODIFY_PATH=1`로 실행하므로
 두 스크립트 모두 `~/.profile`, `~/.bashrc`, `~/.zshrc`, PowerShell 프로필, PATH 설정을 고치지
-않습니다. uv 폴더가 PATH에 없으면 스크립트가 알려 주고, `uv tool update-shell`이 그 폴더를
-추가합니다(이 명령은 셸 설정 파일이나 사용자 PATH를 고칩니다). 먼저 읽어 보고 싶다면
+않습니다. faildex 폴더가 PATH에 없으면 스크립트가 그 폴더를 넣는 줄을 출력된 그대로 실행되게
+보여 줍니다. 지금 터미널용 한 줄과, 새 터미널마다 적용되는 `uv tool update-shell`(스크립트가 uv를
+설치했다면 uv의 전체 경로) 한 줄이며, 뒤의 것은 셸 설정 파일이나 사용자 PATH를 고칩니다. 먼저 읽어 보고 싶다면
 [install.sh](install.sh)와 [install.ps1](install.ps1)를 보세요. 각각 30줄 정도입니다.
 uv가 이미 있다면 직접 이렇게 해도 됩니다.
 
@@ -257,8 +260,8 @@ uv tool install git+https://github.com/dtype2100/faildex      # macOS, Linux
 uv tool install https://github.com/dtype2100/faildex/archive/refs/heads/main.zip   # Windows, git 없이
 ```
 
-설치 후 새 터미널을 열어야 `faildex`가 PATH에 잡힙니다(설치 스크립트가 PATH에 폴더를 추가하라고
-하면 먼저 `uv tool update-shell`을 실행합니다). 그다음 어느 폴더에서든
+설치 후 새 터미널을 열어야 `faildex`가 PATH에 잡힙니다(설치 스크립트가 그 폴더가 PATH에 없다고
+하면 출력한 줄 중 하나를 먼저 실행합니다). 그다음 어느 폴더에서든
 (전체 순서는 [사용 순서](#사용-순서)에 있습니다):
 
 ```bash
@@ -298,10 +301,10 @@ faildex ingest
 `no agent logs in the default folders`를 출력하고 종료 코드 1을 반환합니다.
 `--claude`, `--codex-sessions`, `--cursor`, `--antigravity`로 실제 폴더를 지정하세요.
 
-설치 스크립트는 PATH를 바꾸지 않습니다. 폴더를 추가하라고 하거나 새 창에서 `faildex`를 못
-찾으면 `uv tool update-shell`(uv 도구 폴더를 사용자 PATH에 추가)을 실행하고 PowerShell을
-다시 여세요. 현재 창에만 적용하려면 `$env:Path = "$(uv tool dir --bin);$env:Path"`를
-실행하세요. PowerShell 5.1의 `>`는 UTF-16으로 저장하므로 UTF-8 도구에 넘길 출력은
+설치 스크립트는 PATH를 바꾸지 않습니다. faildex 폴더가 PATH에 없으면 출력된 그대로 실행되는
+두 줄을 보여 줍니다. 지금 창용 `$env:Path = "...;$env:Path"`와, 새 창마다 적용되도록 사용자 PATH에
+폴더를 넣는 `tool update-shell` 줄입니다(스크립트가 uv를 방금 설치했다면
+`& "...\uv.exe" tool update-shell`처럼 uv의 전체 경로). PowerShell 5.1의 `>`는 UTF-16으로 저장하므로 UTF-8 도구에 넘길 출력은
 `| Set-Content -Encoding UTF8`로 저장하세요(PowerShell 5.1에서는 BOM 포함).
 외부 명령 직후 `$LASTEXITCODE`를 확인하세요.
 `| Select-Object -First N`은 출력을 중간에 끊어 종료 코드가 0이 아니게 만들 수 있습니다.

@@ -38,8 +38,10 @@ copy and what it changes. More on each command is under [Setup and run](#setup-a
 curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh
 ```
 
-If the installer says to add a folder to your PATH, run `uv tool update-shell` first. Then open a
-new terminal so `faildex` is on your PATH, and check it:
+If the installer says faildex's folder is not on your PATH, it prints two lines that run as
+printed: `export PATH=...` for the terminal you are in, and `uv tool update-shell` for every new
+terminal (with uv's full path, `"$HOME/.local/bin/uv" tool update-shell`, when the installer has
+just installed uv; this one edits your shell files). Run one, then check it:
 
 ```bash
 faildex --version
@@ -251,9 +253,10 @@ masked signatures, and each call keeps a pointer to its log line.
 Each script installs [uv](https://docs.astral.sh/uv/) if you do not have it, then
 the `faildex` command, and changes nothing else: uv's own installer runs with
 `UV_NO_MODIFY_PATH=1`, so neither script edits `~/.profile`, `~/.bashrc`, `~/.zshrc`, your
-PowerShell profile or your PATH setting. When uv's folder is not on your PATH, the script
-says so; `uv tool update-shell` adds it (that command does edit your shell files or user
-PATH). Read them first if you prefer:
+PowerShell profile or your PATH setting. When faildex's folder is not on your PATH, the
+script prints the lines that add it, ready to run as printed: one for this terminal, and
+`uv tool update-shell` (uv by its full path when the script installed it) for every new one,
+which does edit your shell files or user PATH. Read them first if you prefer:
 [install.sh](install.sh) and [install.ps1](install.ps1), about thirty lines each.
 With uv already installed, the same thing by hand:
 
@@ -262,8 +265,8 @@ uv tool install git+https://github.com/dtype2100/faildex      # macOS, Linux
 uv tool install https://github.com/dtype2100/faildex/archive/refs/heads/main.zip   # Windows, without git
 ```
 
-Open a new terminal afterwards so `faildex` is on your PATH (if the installer says to add a folder
-to your PATH, run `uv tool update-shell` first). Then, from any folder
+Open a new terminal afterwards so `faildex` is on your PATH (if the installer says its folder is
+not on your PATH, run one of the lines it prints first). Then, from any folder
 (the whole order is in [How to use, in order](#how-to-use-in-order)):
 
 ```bash
@@ -305,9 +308,10 @@ store to `~/.faildex/store`. If no default log folders exist, it prints
 `no agent logs in the default folders` and exits with code 1; pass an existing
 folder with `--claude`, `--codex-sessions`, `--cursor` or `--antigravity`.
 
-The installer does not change your PATH. If it says to add a folder, or a new window
-cannot find `faildex`, run `uv tool update-shell` (it adds uv's tool folder to your user
-PATH) and reopen PowerShell. For the current window, use `$env:Path = "$(uv tool dir --bin);$env:Path"`.
+The installer does not change your PATH. When faildex's folder is not on it, the installer
+prints two lines that run as printed: `$env:Path = "...;$env:Path"` for the window you are in,
+and the `tool update-shell` line, with uv's full path (`& "...\uv.exe" tool update-shell`)
+when it has just installed uv, which adds the folder to your user PATH for new windows.
 PowerShell 5.1's `>` writes UTF-16; use `| Set-Content -Encoding UTF8` when saving
 UTF-8 output (with a BOM on PowerShell 5.1).
 Check `$LASTEXITCODE` immediately after a native command;
