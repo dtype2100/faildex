@@ -39,6 +39,11 @@ def _isolated_home(tmp_path_factory, monkeypatch, _shared_cache):
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("XDG_CACHE_HOME", str(_shared_cache))
     monkeypatch.delenv("FAILDEX_LANG", raising=False)
+    # The public store's spare copy (when a test makes the cache unwritable) goes in a
+    # temporary folder of the test's own, never the machine's.
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path_factory.mktemp("tmp")))
     i18n.use("en", "default")
     yield home
     i18n.use("en", "default")

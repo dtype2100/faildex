@@ -75,9 +75,8 @@ def _shell_path(store: Path) -> str:
 
 def _store_overview(db, store_path: Path) -> tuple[str, bool, int, int]:
     """(human label for store, is_public, session count, failed call count)."""
-    import os
 
-    from faildex.store import PRIVATE_STORE, _shipped_store
+    from faildex.store import PRIVATE_STORE, _cache_roots, _shipped_store
 
     sessions = next(iter(db.execute("MATCH (s:Session) RETURN count(s) AS n")))["n"]
     failed = next(iter(db.execute("MATCH (c:Call) WHERE c.ok = false RETURN count(c) AS n")))["n"]
@@ -89,10 +88,8 @@ def _store_overview(db, store_path: Path) -> tuple[str, bool, int, int]:
         return t("rules.label.yours"), False, sessions, failed
 
     shipped = _shipped_store()
-    cache_root = (
-        Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser().resolve() / "faildex"
-    )
-    is_cached_public = resolved.parent == cache_root and resolved.name.startswith("store-")
+    cache_roots = [root.expanduser().resolve() for root in _cache_roots()]
+    is_cached_public = resolved.parent in cache_roots and resolved.name.startswith("store-")
     is_public = bool(
         sources or is_cached_public or (shipped is not None and resolved == shipped.resolve())
     )
@@ -1222,6 +1219,18 @@ def main(argv: list[str] | None = None) -> int:
         _check_rules_options(args, commands["rules"])
     if args.command == "link":
         _check_link_options(args, commands["link"])
+    from faildex.store import CacheUnwritable
+
+    try:
+        return _run_command(args, option)
+    except CacheUnwritable as err:
+        # The public demo store could be copied nowhere: one line, not a traceback.
+        print(t("err.prefix", message=err))
+        return 1
+
+
+def _run_command(args: argparse.Namespace, option: str | None) -> int:
+    """Pick the store a command reads when none is named, then run the command."""
     args.lang_option = option
     args.store_given = getattr(args, "store", None) is not None
     if getattr(args, "store", "set") is None and args.command != "hook":

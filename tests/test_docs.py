@@ -418,3 +418,11 @@ def test_nothing_offers_a_warning_before_a_command(capsys):
         if phrase.lower() in line.lower()
     ]
     assert found == []
+
+
+def test_readme_says_demo_copies_the_public_store_into_the_cache():
+    """QA1 A19: demo copies the shipped store into the cache folder on its first run."""
+    for name, words in (("README.md", "into your cache folder"), ("README.ko.md", "캐시 폴더")):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        step = text.split("**2. ", 1)[1].split("**3. ", 1)[0]  # First install, step 2: demo
+        assert "faildex demo" in step and words in step, name

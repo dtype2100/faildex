@@ -354,12 +354,40 @@ def _shipped_store() -> Path | None:
 
 def _public_cache(shipped: Path) -> Path:
     """Where `public_store` keeps its copy of the shipped store."""
+    return _public_caches(shipped)[0]
+
+
+def _cache_roots() -> list[Path]:
+    """The folders a copy of the public store may live in, in the order tried: the user's
+    cache folder, then a folder of this user's own in the temporary folder, for when the
+    cache folder cannot be written (a read-only home, a sandbox)."""
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    spare = "faildex" if uid is None else f"faildex-{uid}"
+    return [
+        Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "faildex",
+        Path(tempfile.gettempdir()) / spare,
+    ]
+
+
+def _own_folder(root: Path) -> bool:
+    """Whether `root` (in a temporary folder other users can write) is this user's alone:
+    a copy someone else put there is never read."""
+    if not hasattr(os, "getuid"):
+        return True
+    try:
+        info = root.lstat()
+    except OSError:
+        return False
+    return root.is_dir() and info.st_uid == os.getuid() and not info.st_mode & 0o022
+
+
+def _public_caches(shipped: Path) -> list[Path]:
     digest = hashlib.sha256((shipped / "manifest.json").read_bytes()).hexdigest()[:12]
-    return (
-        Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser()
-        / "faildex"
-        / f"store-{digest}"
-    )
+    return [root / f"store-{digest}" for root in _cache_roots()]
+
+
+class CacheUnwritable(OSError):
+    """No folder could take the copy of the public store."""
 
 
 def is_public(path: Path) -> bool:
@@ -368,21 +396,53 @@ def is_public(path: Path) -> bool:
     if shipped is None:
         return False
     path = Path(path).resolve()
-    return path in (shipped.resolve(), _public_cache(shipped).resolve())
+    return path in (shipped.resolve(), *(cache.resolve() for cache in _public_caches(shipped)))
 
 
 def public_store() -> Path:
     """A ready-to-open copy of the public demo store.
 
     The shipped files are copied once into a cache folder named after their
-    manifest, so opening never writes inside the installed package.
+    manifest, so opening never writes inside the installed package. When the cache
+    folder cannot be written, the copy goes into a folder of this user's own in the
+    temporary folder; when neither can, `CacheUnwritable` says why, for one line.
     """
     shipped = _shipped_store()
     if shipped is None:
         from faildex.i18n import t
 
         raise FileNotFoundError(t("err.no_public_store"))
-    cache = _public_cache(shipped)
+    caches = _public_caches(shipped)
+    first, spare = caches[0], caches[1]
+    if (first / "manifest.json").is_file():
+        return first
+    problems = []
+    try:
+        return _copy_public(shipped, first)
+    except OSError as err:
+        problems.append(f"{first.parent}: {err.strerror or err}")
+    # The cache folder cannot be written: a folder of this user's own in the temporary
+    # folder, made only now, and read only when nobody else could have put it there.
+    try:
+        spare.parent.mkdir(mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+    if not _own_folder(spare.parent):
+        problems.append(f"{spare.parent}: not a folder of this user's own")
+    elif (spare / "manifest.json").is_file():
+        return spare
+    else:
+        try:
+            return _copy_public(shipped, spare)
+        except OSError as err:
+            problems.append(f"{spare.parent}: {err.strerror or err}")
+    from faildex.i18n import t
+
+    raise CacheUnwritable(t("err.cache_unwritable", problems="; ".join(problems)))
+
+
+def _copy_public(shipped: Path, cache: Path) -> Path:
+    """Copy the shipped store into `cache`, unless another process got there first."""
     if not (cache / "manifest.json").is_file():
         # A private temporary folder per process, so two first runs cannot trip each other.
         cache.parent.mkdir(parents=True, exist_ok=True)

@@ -55,7 +55,7 @@ shell file and no PATH setting: it tells you when a folder has to go on your PAT
 faildex demo
 ```
 
-What changes: nothing is written. It shows rules, the notice after a failed command and the numbers on the public logs that ship with faildex.
+What changes: the first run copies the public store that ships with faildex into your cache folder (`~/.cache/faildex/store-<id>`, about 1 MB; under `$XDG_CACHE_HOME` when it is set), so it is never opened inside the installed package; nothing else is written. It shows rules, the notice after a failed command and the numbers on those public logs.
 
 **3. Index your own logs**
 
@@ -274,7 +274,11 @@ copies the rules file into Antigravity's plugin when symlinks are not allowed;
 run it again after approving new rules.
 
 `faildex demo` needs no download, no API key and no setup: the public store ships
-inside the package. It takes a few seconds.
+inside the package. It takes a few seconds. The first run copies that store into
+`~/.cache/faildex/store-<id>` (or `$XDG_CACHE_HOME/faildex/`); when that folder cannot be
+written (a read-only home, a sandbox), into a folder of your own in the system's
+temporary folder, and when neither can, it says so in one line. `check`, `rules` and the
+other commands that fall back to the public store use the same copy.
 
 #### Windows (PowerShell)
 

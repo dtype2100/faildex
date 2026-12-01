@@ -117,3 +117,56 @@ def test_install_ps1_leaves_path_alone():
     script = (ROOT / "install.ps1").read_text()
     assert '$env:UV_NO_MODIFY_PATH = "1"' in script
     assert "uv tool update-shell |" not in script  # it says how, and does not do it
+
+
+# --- QA1 A04: a cache folder faildex cannot write -----------------------------------------
+
+
+def _read_only_cache(tmp_path, monkeypatch):
+    import os
+    import tempfile
+
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return None  # chmod does not stop writes there
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cache.chmod(0o555)
+    spare = tmp_path / "tmp"
+    spare.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    monkeypatch.setattr(tempfile, "tempdir", str(spare))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FAILDEX_STORE", raising=False)
+    return spare
+
+
+def test_demo_and_check_run_when_the_cache_folder_is_read_only(tmp_path, monkeypatch, capsys):
+    spare = _read_only_cache(tmp_path, monkeypatch)
+    if spare is None:
+        return
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    try:
+        assert main(["demo"]) == 0
+        assert "faildex: `git status` failed with" in capsys.readouterr().out
+        assert main(["check", "git status"]) == 0
+        assert "When `git status` fails" in capsys.readouterr().out
+        assert main(["rules", "--top", "1"]) == 0
+        assert capsys.readouterr().out.startswith("Public demo logs (built-in)")
+    finally:
+        (tmp_path / "cache").chmod(0o755)
+    assert any(p.name.startswith("faildex") for p in spare.iterdir())
+
+
+def test_no_writable_cache_anywhere_is_one_line(tmp_path, monkeypatch, capsys):
+    spare = _read_only_cache(tmp_path, monkeypatch)
+    if spare is None:
+        return
+    spare.chmod(0o555)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    try:
+        assert main(["demo"]) == 1
+        out = capsys.readouterr().out
+        assert out.startswith("error: ") and "Traceback" not in out and "XDG_CACHE_HOME" in out
+    finally:
+        (tmp_path / "cache").chmod(0o755)
+        spare.chmod(0o755)
