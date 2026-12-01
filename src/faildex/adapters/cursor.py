@@ -23,6 +23,7 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
+from faildex.autorule import hint_of, keep
 from faildex.normalize import command_template, error_signature, is_compound
 from faildex.schema import CallRecord
 
@@ -69,8 +70,9 @@ def _parts(con) -> Iterator[tuple[int, dict]]:
                 yield rowid, part
 
 
-def read_store(path: str | Path) -> list[CallRecord]:
-    """One record per tool call that has a result, in the order the calls were made."""
+def read_store(path: str | Path, hints: dict | None = None) -> list[CallRecord]:
+    """One record per tool call that has a result, in the order the calls were made;
+    with `hints`, each failed call's template hint is filed there."""
     con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
     try:
         meta = _meta(con)
@@ -103,26 +105,27 @@ def read_store(path: str | Path) -> list[CallRecord]:
         failed = bool(code) or output.startswith("Error:")
         raw = args.get("command") if tool == SHELL_TOOL and isinstance(args, dict) else None
         raw = raw if isinstance(raw, str) else None
-        records.append(
-            CallRecord(
-                agent=AGENT,
-                session_id=session_id,
-                seq=seq,
-                tool=tool,
-                ok=not failed,
-                ts=ts,
-                command=command_template(raw) if raw else None,
-                error_sig=error_signature(output) if failed else None,
-                source_path=str(path),
-                source_line=rowid,
-                exit_code=code if failed else None,
-                compound=is_compound(raw) if raw else False,
-            )
+        record = CallRecord(
+            agent=AGENT,
+            session_id=session_id,
+            seq=seq,
+            tool=tool,
+            ok=not failed,
+            ts=ts,
+            command=command_template(raw) if raw else None,
+            error_sig=error_signature(output) if failed else None,
+            source_path=str(path),
+            source_line=rowid,
+            exit_code=code if failed else None,
+            compound=is_compound(raw) if raw else False,
         )
+        if record.error_sig and hints is not None:
+            keep(hints, record, hint_of(output, shell=tool == SHELL_TOOL))
+        records.append(record)
     return records
 
 
-def read_dir(root: str | Path) -> Iterator[CallRecord]:
+def read_dir(root: str | Path, hints: dict | None = None) -> Iterator[CallRecord]:
     """Yield the records of every `store.db` under root, in path order."""
     for path in sorted(Path(root).rglob("store.db")):
-        yield from read_store(path)
+        yield from read_store(path, hints)

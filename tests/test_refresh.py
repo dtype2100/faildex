@@ -256,7 +256,7 @@ def test_ingest_keeps_what_the_store_had(tmp_path, capsys):
     codex = str(FIXTURES / "codex" / "trajectories.sample.jsonl")
     assert main(["ingest", "--codex", codex, "--store", str(store)]) == 0
     assert "calls 13" in capsys.readouterr().out
-    assert _left(tmp_path) == ["s", "s-index.json"]  # no work folders left
+    assert _left(tmp_path) == ["s", "s-hints.json", "s-index.json"]  # no work folders left
 
 
 def test_a_store_that_cannot_be_swapped_is_kept(tmp_path, capsys, monkeypatch):
@@ -280,7 +280,7 @@ def test_a_store_that_cannot_be_swapped_is_kept(tmp_path, capsys, monkeypatch):
         assert counts(db)["Call"] == 6
     finally:
         db.close()
-    assert _left(tmp_path) == ["s", "s-index.json"]  # the first ingest's index
+    assert _left(tmp_path) == ["s", "s-hints.json", "s-index.json"]  # the first ingest's index
 
 
 def test_a_refresh_logs_its_end_and_frees_the_lock(tmp_path, capsys):
@@ -391,7 +391,7 @@ def test_a_store_left_aside_by_a_killed_writer_is_put_back(tmp_path, capsys):
     assert main(["ingest", "--codex", codex, "--store", str(store)]) == 0
     assert "calls 13" in capsys.readouterr().out  # the old store's calls are still there
     # Put back, not deleted; the unmarked folder is left as it was.
-    assert _left(tmp_path) == [".s.writing-abc", "s", "s-index.json"]
+    assert _left(tmp_path) == [".s.writing-abc", "s", "s-hints.json", "s-index.json"]
 
 
 def test_ingest_refuses_a_folder_that_is_not_a_store(tmp_path, capsys):

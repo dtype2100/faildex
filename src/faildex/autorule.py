@@ -89,3 +89,20 @@ def hint_of(text: str, shell: bool) -> dict | None:
     if missing := _MISSING.match(rest):
         return _hint("missing", tool, _parent(path, missing["x"]), [missing["x"]])
     return None
+
+
+def conversation(agent: str, session_id: str) -> str:
+    """The conversation a session belongs to: a Claude Code subagent's transcript
+    (`<session>/agent-<id>`) counts with the session that started it."""
+    return f"{agent}:{session_id.split('/agent-', 1)[0]}"
+
+
+def keep(hints: dict | None, record, hint: dict | None) -> None:
+    """File the hint of a failed call under the call's key, when the reader collects them."""
+    if hints is not None and hint:
+        hints[record.call_key] = {
+            **hint,
+            "conversation": conversation(record.agent, record.session_id),
+            "ts": record.ts,
+        }
+

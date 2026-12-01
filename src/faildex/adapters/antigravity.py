@@ -22,6 +22,7 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
+from faildex.autorule import hint_of, keep
 from faildex.normalize import command_template, error_signature, is_compound
 from faildex.schema import CallRecord
 
@@ -73,8 +74,9 @@ def _log(folder: Path) -> Path | None:
     return None
 
 
-def read_session(folder: str | Path) -> list[CallRecord]:
-    """One record per answered tool call of one conversation folder."""
+def read_session(folder: str | Path, hints: dict | None = None) -> list[CallRecord]:
+    """One record per answered tool call of one conversation folder; with `hints`, each
+    failed call's template hint is filed there."""
     folder = Path(folder)
     path = _log(folder)
     if path is None:
@@ -107,28 +109,29 @@ def read_session(folder: str | Path) -> list[CallRecord]:
             raw = args.get("CommandLine") if tool == SHELL_TOOL and isinstance(args, dict) else None
             raw = raw if isinstance(raw, str) else None
             ts = step.get("created_at")
-            records.append(
-                CallRecord(
-                    agent=AGENT,
-                    session_id=folder.name,
-                    seq=number,
-                    tool=tool,
-                    ok=not failed,
-                    ts=ts if isinstance(ts, str) else None,
-                    command=command_template(raw) if raw else None,
-                    error_sig=error_signature(failure) if failed and failure else None,
-                    source_path=str(path),
-                    source_line=line,
-                    exit_code=code if failed else None,
-                    compound=is_compound(raw) if raw else False,
-                )
+            record = CallRecord(
+                agent=AGENT,
+                session_id=folder.name,
+                seq=number,
+                tool=tool,
+                ok=not failed,
+                ts=ts if isinstance(ts, str) else None,
+                command=command_template(raw) if raw else None,
+                error_sig=error_signature(failure) if failed and failure else None,
+                source_path=str(path),
+                source_line=line,
+                exit_code=code if failed else None,
+                compound=is_compound(raw) if raw else False,
             )
+            if record.error_sig and hints is not None:
+                keep(hints, record, hint_of(failure, shell=tool == SHELL_TOOL))
+            records.append(record)
     return records
 
 
-def read_dir(root: str | Path) -> Iterator[CallRecord]:
+def read_dir(root: str | Path, hints: dict | None = None) -> Iterator[CallRecord]:
     """Every conversation under an Antigravity data folder (or its `brain` folder)."""
     root = Path(root)
     brain = root / "brain" if (root / "brain").is_dir() else root
     for folder in sorted(p for p in brain.iterdir() if p.is_dir()) if brain.is_dir() else []:
-        yield from read_session(folder)
+        yield from read_session(folder, hints)

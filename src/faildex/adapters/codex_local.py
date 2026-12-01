@@ -20,6 +20,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 
+from faildex.autorule import hint_of, keep
 from faildex.normalize import command_template, error_signature, is_compound
 from faildex.schema import CallRecord
 
@@ -36,8 +37,9 @@ def _script(command: object) -> str | None:
     return None
 
 
-def read_session(path: str | Path) -> list[CallRecord]:
-    """One record per executed command, in file order."""
+def read_session(path: str | Path, hints: dict | None = None) -> list[CallRecord]:
+    """One record per executed command, in file order; with `hints`, each failed call's
+    template hint is filed there (`claude_code.read_session`)."""
     session_id = None
     found: list[tuple[int, str | None, dict]] = []
     with open(path, encoding="utf-8", errors="replace") as handle:
@@ -65,26 +67,28 @@ def read_session(path: str | Path) -> list[CallRecord]:
         code = code if isinstance(code, int) and not isinstance(code, bool) else None
         ok = code == 0 if code is not None else item.get("status") != "failed"
         output = item.get("aggregated_output")
-        records.append(
-            CallRecord(
-                agent=AGENT,
-                session_id=session_id,
-                seq=seq,
-                tool=TOOL,
-                ok=ok,
-                ts=ts,
-                command=command_template(script) if script else None,
-                error_sig=None if ok or not isinstance(output, str) else error_signature(output),
-                source_path=str(path),
-                source_line=line,
-                exit_code=None if ok else code,
-                compound=is_compound(script) if script else False,
-            )
+        failed = not ok and isinstance(output, str)
+        record = CallRecord(
+            agent=AGENT,
+            session_id=session_id,
+            seq=seq,
+            tool=TOOL,
+            ok=ok,
+            ts=ts,
+            command=command_template(script) if script else None,
+            error_sig=error_signature(output) if failed else None,
+            source_path=str(path),
+            source_line=line,
+            exit_code=None if ok else code,
+            compound=is_compound(script) if script else False,
         )
+        if record.error_sig and hints is not None:
+            keep(hints, record, hint_of(output, shell=True))
+        records.append(record)
     return records
 
 
-def read_dir(root: str | Path) -> Iterator[CallRecord]:
+def read_dir(root: str | Path, hints: dict | None = None) -> Iterator[CallRecord]:
     """Yield the records of every `*.jsonl` file under root, in path order."""
     for path in sorted(Path(root).rglob("*.jsonl")):
-        yield from read_session(path)
+        yield from read_session(path, hints)

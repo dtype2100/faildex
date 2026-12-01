@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from faildex.autorule import hint_of, keep
 from faildex.normalize import command_template, error_signature, is_compound
 from faildex.schema import CallRecord
 
@@ -132,17 +133,20 @@ def count_tool_uses(path: str | Path) -> int:
     )
 
 
-def read_session(path: str | Path) -> list[CallRecord]:
+def read_session(path: str | Path, hints: dict | None = None) -> list[CallRecord]:
     """Return one record per tool call that has a result, in file order.
+
+    With `hints`, the template hint of each failed call that has one (`autorule`) is
+    filed there under the call's key; the records themselves never carry it.
 
     `seq` numbers every tool_use block of the file from 0, so a call that never
     got a result leaves a gap in `seq` instead of shifting the calls after it.
     """
     session_id = None
     calls: list[_Call] = []
-    # tool_use_id -> (failed, error signature, exit code, time the result arrived);
+    # tool_use_id -> (failed, error signature, exit code, time the result arrived, hint);
     # the first result of an id wins.
-    results: dict[object, tuple[bool, str | None, int | None, str | None]] = {}
+    results: dict[object, tuple[bool, str | None, int | None, str | None, dict | None]] = {}
     tools: dict[object, str] = {}
 
     for number, record in _records(Path(path)):
@@ -171,17 +175,19 @@ def read_session(path: str | Path) -> list[CallRecord]:
             if not isinstance(tool_use_id, str) or tool_use_id in results:
                 continue
             failed = bool(block.get("is_error"))
-            sig = code = None
+            sig = code = hint = None
             if failed:
-                sig, code = result_failure(
-                    _text(block.get("content")), tools.get(tool_use_id) == SHELL_TOOL
-                )
+                text = _text(block.get("content"))
+                shell = tools.get(tool_use_id) == SHELL_TOOL
+                sig, code = result_failure(text, shell)
+                hint = hint_of(text, shell) if sig and hints is not None else None
             arrived = record.get("timestamp")
             results[tool_use_id] = (
                 failed,
                 sig,
                 code,
                 arrived if isinstance(arrived, str) else None,
+                hint,
             )
 
     session_id = session_id or Path(path).stem
@@ -189,31 +195,31 @@ def read_session(path: str | Path) -> list[CallRecord]:
     for call in calls:
         if not isinstance(call.tool_use_id, str) or call.tool_use_id not in results:
             continue
-        failed, sig, code, arrived = results[call.tool_use_id]
-        out.append(
-            CallRecord(
-                agent=AGENT,
-                session_id=session_id,
-                seq=call.seq,
-                tool=call.tool,
-                ok=not failed,
-                # When the outcome became known: a call may return long after it was made.
-                ts=arrived or call.ts,
-                command=call.command,
-                error_sig=sig,
-                source_path=str(path),
-                source_line=call.line,
-                exit_code=code,
-                compound=call.compound,
-            )
+        failed, sig, code, arrived, hint = results[call.tool_use_id]
+        record = CallRecord(
+            agent=AGENT,
+            session_id=session_id,
+            seq=call.seq,
+            tool=call.tool,
+            ok=not failed,
+            # When the outcome became known: a call may return long after it was made.
+            ts=arrived or call.ts,
+            command=call.command,
+            error_sig=sig,
+            source_path=str(path),
+            source_line=call.line,
+            exit_code=code,
+            compound=call.compound,
         )
+        keep(hints, record, hint)
+        out.append(record)
     return out
 
 
-def read_dir(root: str | Path) -> Iterator[CallRecord]:
+def read_dir(root: str | Path, hints: dict | None = None) -> Iterator[CallRecord]:
     """Yield the records of every `*.jsonl` file under root, in path order."""
     for path in sorted(Path(root).rglob("*.jsonl")):
         try:
-            yield from read_session(path)
+            yield from read_session(path, hints)
         except OSError:
             continue

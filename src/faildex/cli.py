@@ -341,7 +341,7 @@ def _ingest(args: argparse.Namespace) -> int:
 
 
 def _ingest_logs(args: argparse.Namespace) -> int:
-    from faildex import index
+    from faildex import hints, index
     from faildex.adapters import antigravity, claude_code, codex, codex_local, cursor
     from faildex.build import counts
     from faildex.schema import ingest
@@ -353,8 +353,10 @@ def _ingest_logs(args: argparse.Namespace) -> int:
     except NotAStore:
         print(t("err.prefix", message=t("err.not_a_store", where=where)))
         return 1
-    if not (args.claude or args.codex or args.codex_sessions or args.cursor or args.antigravity):
-        # No source given: use every agent's default folder that exists on this machine.
+    # No source given: every agent's default folder that exists on this machine. Such an
+    # ingest reads every log there is, so it rebuilds the hints file from nothing.
+    full = not (args.claude or args.codex or args.codex_sessions or args.cursor or args.antigravity)
+    if full:
         home = Path.home()
         found_any = False
         for attr, rel in DEFAULT_SOURCES:
@@ -375,14 +377,22 @@ def _ingest_logs(args: argparse.Namespace) -> int:
     if missing:
         print(t("err.prefix", message=t("err.not_found", paths=", ".join(missing))))
         return 1
-    records = [r for root in args.claude for r in claude_code.read_dir(root)]
-    records += [r for root in args.codex_sessions for r in codex_local.read_dir(root)]
-    records += [r for root in args.cursor for r in cursor.read_dir(root)]
-    records += [r for root in args.antigravity for r in antigravity.read_dir(root)]
-    records += list(codex.read_files(args.codex)) if args.codex else []
+    found_hints: dict = {}
+    records = [r for root in args.claude for r in claude_code.read_dir(root, found_hints)]
+    records += [r for root in args.codex_sessions for r in codex_local.read_dir(root, found_hints)]
+    records += [r for root in args.cursor for r in cursor.read_dir(root, found_hints)]
+    records += [r for root in args.antigravity for r in antigravity.read_dir(root, found_hints)]
+    records += list(codex.read_files(args.codex, found_hints)) if args.codex else []
     result: dict = {}
 
     def write(db) -> None:
+        # Under the write lock, before the copy is swapped in: the store this ingest adds
+        # to, and the hints made for it.
+        before = Path(args.store).resolve()
+        reread = {record.call_key for record in records}
+        result["hints"] = hints.merge(
+            hints.load(before), index.fingerprint(before), found_hints, reread, full
+        )
         result["written"] = ingest(db, records, local_paths=True)
         db.commit()
         db.flush()
@@ -395,6 +405,11 @@ def _ingest_logs(args: argparse.Namespace) -> int:
             index.write(index.beside(out), index.fingerprint(out), result["index"])
         except Exception as err:  # noqa: BLE001 - the store is written; the hook falls back
             print(t("err.prefix", message=t("err.no_index", reason=err)))
+        try:
+            found, complete = result["hints"]
+            hints.write(hints.beside(out), index.fingerprint(out), complete, found)
+        except Exception as err:  # noqa: BLE001 - an old hints file no longer matches the store
+            print(t("err.prefix", message=t("err.no_hints", reason=err)))
 
     # Written on a copy and swapped in, then the hook's index: store first, index second,
     # both before the write lock is let go, so no other ingest can come in between.

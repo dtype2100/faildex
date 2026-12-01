@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from os import PathLike
 from typing import NamedTuple
 
+from faildex.autorule import hint_of, keep
 from faildex.normalize import command_template, error_signature, is_compound
 from faildex.schema import CallRecord
 
@@ -42,6 +43,7 @@ class _Call(NamedTuple):
     exit_code: int | None = None
     compound: bool = False
     call_id: str | None = None
+    hint: dict | None = None
 
 
 class _Row(NamedTuple):
@@ -110,8 +112,18 @@ def _calls(messages) -> list[_Call]:
                 command = command_template(raw)
                 compound = is_compound(raw)
                 error_sig = None if ok else error_signature(output)
+            hint = hint_of(output, shell=True) if error_sig else None
             calls.append(
-                _Call(tool, ok, command, error_sig, None if ok else code, compound, tool_call["id"])
+                _Call(
+                    tool,
+                    ok,
+                    command,
+                    error_sig,
+                    None if ok else code,
+                    compound,
+                    tool_call["id"],
+                    hint,
+                )
             )
     return calls
 
@@ -134,7 +146,9 @@ def _order(timestamp, segment, line: int) -> tuple:
     return (2, 0.0, segment, line)
 
 
-def _records(numbered: Iterable[tuple[str, int, object]]) -> Iterator[CallRecord]:
+def _records(
+    numbered: Iterable[tuple[str, int, object]], hints: dict | None = None
+) -> Iterator[CallRecord]:
     sessions: dict[str, list[_Row]] = {}
     for source_path, line, row in numbered:
         if not isinstance(row, dict):
@@ -159,7 +173,7 @@ def _records(numbered: Iterable[tuple[str, int, object]]) -> Iterator[CallRecord
                 if call.call_id in seen:
                     continue
                 seen.add(call.call_id)
-                yield CallRecord(
+                record = CallRecord(
                     agent=AGENT,
                     session_id=session_id,
                     seq=seq,
@@ -173,13 +187,17 @@ def _records(numbered: Iterable[tuple[str, int, object]]) -> Iterator[CallRecord
                     exit_code=call.exit_code,
                     compound=call.compound,
                 )
+                keep(hints, record, call.hint)
+                yield record
                 seq += 1
 
 
-def read_rows(rows: Iterable[object], source_path: str | PathLike[str]) -> Iterator[CallRecord]:
+def read_rows(
+    rows: Iterable[object], source_path: str | PathLike[str], hints: dict | None = None
+) -> Iterator[CallRecord]:
     """Yield records for already-parsed rows; row N of `rows` is reported as line N."""
     path = str(source_path)
-    return _records((path, line, row) for line, row in enumerate(rows, start=1))
+    return _records(((path, line, row) for line, row in enumerate(rows, start=1)), hints)
 
 
 def _parsed_lines(path: str | PathLike[str]) -> Iterator[tuple[int, object]]:
@@ -198,10 +216,13 @@ def read_file(path: str | PathLike[str]) -> Iterator[CallRecord]:
     return read_files([path])
 
 
-def read_files(paths: Iterable[str | PathLike[str]]) -> Iterator[CallRecord]:
+def read_files(
+    paths: Iterable[str | PathLike[str]], hints: dict | None = None
+) -> Iterator[CallRecord]:
     """Read several files as one log.
 
     A session may be spread over files, so its calls are numbered once across
     all of them; numbering each file alone would give two calls the same key.
     """
-    return _records((str(path), line, row) for path in paths for line, row in _parsed_lines(path))
+    rows = ((str(path), line, row) for path in paths for line, row in _parsed_lines(path))
+    return _records(rows, hints)
