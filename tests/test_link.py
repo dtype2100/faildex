@@ -797,3 +797,25 @@ def test_remove_keeps_a_link_made_hooks_file_that_holds_another_hook(tmp_path):
         "Stop": [{"hooks": [{"type": "command", "command": "/opt/mine.sh"}]}]
     }
     assert not (home / ".cursor" / "hooks.json").exists()
+
+
+@pytest.mark.parametrize("folder", [".codex", ".cursor"])
+def test_a_hooks_file_keeps_the_users_non_ascii_text_as_written(tmp_path, folder):
+    home = _agent_home(tmp_path)
+    path = home / folder / "hooks.json"
+    path.write_text('{"note": "한글 메모", "hooks": {}}\n', encoding="utf-8")
+    link(tmp_path / "rules.md", home)
+    text = path.read_text(encoding="utf-8")
+    assert '"note": "한글 메모"' in text and "\\u" not in text
+
+
+@pytest.mark.parametrize("folder", [".codex", ".cursor"])
+def test_a_hooks_file_with_text_utf8_cannot_hold_is_left_alone(tmp_path, folder):
+    home = _agent_home(tmp_path)
+    path = home / folder / "hooks.json"
+    path.write_text('{"note": "\\ud800", "hooks": {}}\n', encoding="utf-8")  # a lone surrogate
+    before = path.read_bytes()
+    steps = {s.agent: s for s in link(tmp_path / "rules.md", home) if s.what == "hooks"}
+    agent = "Codex" if folder == ".codex" else "Cursor"
+    assert steps[agent].status == "skipped"
+    assert path.read_bytes() == before

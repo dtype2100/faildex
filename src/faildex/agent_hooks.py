@@ -508,9 +508,15 @@ def configure(
         if remove and created and data in ({"hooks": {}}, {"hooks": {}, "version": 1}):
             _delete_with_backups(path)  # it held only faildex's hook
             return "removed", ""
+        # The user's text as written, not as \u escapes; encoded first, so that text
+        # UTF-8 cannot hold (a lone surrogate) stops here, before any backup or write.
+        try:
+            body = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        except UnicodeError:
+            return "skipped", "hooks.json holds text that cannot be written as UTF-8; left alone"
         if path.exists():
             shutil.copy2(path, path.with_name(f"{path.name}.faildex-backup-{time.time_ns()}"))
-        write(path, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
+        write(path, body)
         note = (
             "review and trust new hooks in Codex /hooks" if agent == "codex" and not remove else ""
         )
