@@ -264,3 +264,58 @@ def test_evidence_is_one_pointer_per_conversation_up_to_three():
     (unit,) = log.select().picked
     assert len(unit.evidence) == 3
     assert len({p.split(":")[0] for p in unit.evidence}) == 3
+
+
+# The failure key is cut at 90 characters, so an `unknown field` error at one path gives
+# one key for every list of five names or more: units that differ in their names or
+# their place share it.
+CUT_SIG = (
+    "invalid arguments for act: action: unknown field <s>, expected one of <s>, <s>, <s>, <s>, "
+)
+
+
+def test_a_long_list_key_is_cut_and_shared():
+    from faildex.autorule import hint_of
+    from faildex.normalize import error_signature
+
+    def text(field, count):
+        names = ", ".join(f"`f{i}`" for i in range(count))
+        return (
+            f"Invalid arguments for act: action: unknown field `{field}`, expected one of {names}"
+        )
+
+    found = [text("action", 19), text("action", 20), text("kind", 6)]
+    assert {error_signature(t) for t in found} == {CUT_SIG}
+    assert len({repr(hint_of(t, shell=False)) for t in found}) == 3
+
+
+def _cut_units(log, sessions):
+    for n, (location, count) in enumerate((("(root)", 19), ("(root)", 20), ("action", 6))):
+        names = [f"f{i}" for i in range(count)]
+        group = [f"{s}{n}" for s in sessions]
+        log.unit(CUT_SIG, group, template="field", tool="act", location=location, tokens=names)
+
+
+def test_units_that_share_a_ruled_key_each_count_as_already_a_rule():
+    log = Log()
+    _cut_units(log, "abc")
+    log.unit("=<word> not found", list("abc"), template="equals")
+    rules = (
+        f"- When `act` fails with `{CUT_SIG}` (seen in 9 sessions, 9 calls): x\n"
+        "- When `cat` fails with `(eval):<n>: ===== not found` (seen in 9 sessions, 9 calls): y\n"
+    )
+    picks = log.select(rules)
+    assert picks.excluded["ruled"] == 4 and picks.excluded["conflict"] == 0
+    assert picks.conflicts == []  # a key whose units are all already a rule is no conflict
+
+
+def test_conflicts_list_only_the_keys_left_out_as_conflicts():
+    log = Log()
+    _cut_units(log, "abc")
+    other = "invalid arguments for t: (root): unknown field <s>, expected one of <s>, <s>, <s>"
+    log.unit(other, list("def"), template="field", tool="t", location="(root)", tokens="abc")
+    log.unit(other, list("ghi"), template="field", tool="t", location="(root)", tokens="abd")
+    rules = f"- When `act` fails with `{CUT_SIG}` (seen in 9 sessions, 9 calls): x\n"
+    picks = log.select(rules)
+    assert picks.excluded["ruled"] == 3 and picks.excluded["conflict"] == 2
+    assert picks.conflicts == [other]

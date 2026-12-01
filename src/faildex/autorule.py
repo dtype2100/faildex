@@ -281,12 +281,12 @@ def select(rows: dict, hints: dict, rules: str, latest) -> Picks:
     for unit in grouped:
         for sig in unit.sigs:
             claims.setdefault(sig, set()).add(unit.id)
-    conflicts = sorted(sig for sig, ids in claims.items() if len(ids) > 1)
+    claimed_twice = {sig for sig, ids in claims.items() if len(ids) > 1}
 
     def reason(unit: Unit) -> str | None:
         if has_rule(unit.sigs, rules):
             return "ruled"
-        if any(sig in conflicts for sig in unit.sigs):
+        if any(sig in claimed_twice for sig in unit.sigs):
             return "conflict"
         if unit.last is None or latest is None:
             return "unmeasurable"
@@ -304,6 +304,9 @@ def select(rows: dict, hints: dict, rules: str, latest) -> Picks:
 
     excluded = Counter({name: 0 for name in REASONS})
     picked = []
+    # The keys shown as conflicts are those of units left out as conflicts: a key whose
+    # units are all already a rule is not listed.
+    conflicts: set[str] = set()
     for unit in sorted(grouped, key=order):
         why = reason(unit)
         if why is None and len(picked) >= MAX_PICKS:
@@ -312,13 +315,15 @@ def select(rows: dict, hints: dict, rules: str, latest) -> Picks:
             picked.append(unit)
         else:
             excluded[why] += 1
+        if why == "conflict":
+            conflicts |= set(unit.sigs) & claimed_twice
 
     # Keys that recur across sessions and that no unit covers: not a known wording.
     sessions: dict[str, set] = {}
     for row in rows.values():
         sessions.setdefault(shell_sig(row["sig"]) or row["sig"], set()).add(row["session"])
     not_template = sum(1 for sig, seen in sessions.items() if len(seen) >= 2 and sig not in claims)
-    return Picks(picked, dict(excluded), conflicts, not_template)
+    return Picks(picked, dict(excluded), sorted(conflicts), not_template)
 
 
 _FAILED = """
