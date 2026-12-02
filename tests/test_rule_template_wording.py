@@ -97,3 +97,14 @@ def test_without_hints_the_wording_is_as_before(store, capsys):
     out = _out(capsys, "rules", "--store", str(store))
     block = out.split("mcp__browser__act", 1)[1].split("evidence", 1)[0]
     assert NONE_ACTION in block  # no template known: nothing claims one
+
+
+def test_attaching_to_no_failure_reads_nothing(store, monkeypatch):
+    """Review 1 of PR #63 (agy P2): a check of a command with no known failure does not
+    read the hints and every row of the store for nothing."""
+    from faildex import autorule
+    from faildex.insight import attach_templates
+
+    monkeypatch.setattr(autorule, "template_units", lambda db, path: 1 / 0)
+    attach_templates(None, store, [])
+

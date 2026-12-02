@@ -327,3 +327,48 @@ def test_the_kept_note_says_what_could_not_be_proven(data_dir, tmp_path, capsys)
     _, said = _build(data_dir, out, capsys)
     assert "could not prove" in said.err and "did not write" not in said.err
 
+
+# --- review 1 of PR #63 (agy P2): the list proves only what it matches -------------------
+
+
+def test_a_listed_file_whose_hash_differs_stays(tmp_path, capsys):
+    """Listed by path, but its content changed: the list proves nothing about it."""
+    out = _ingested(tmp_path / "store", capsys)
+    (out / "notes.txt").write_text("listed later by hand\n", encoding="utf-8")
+    listed = json.loads((out / FILES_LIST).read_text(encoding="utf-8"))
+    listed["files"].append({"path": "notes.txt", "size": 3, "sha256": "0" * 64})
+    (out / FILES_LIST).write_text(json.dumps(listed), encoding="utf-8")
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+    assert (_kept(tmp_path) / "notes.txt").read_text(encoding="utf-8") == "listed later by hand\n"
+
+
+def test_a_list_that_is_not_in_faildex_s_form_proves_nothing(tmp_path, capsys):
+    out = _ingested(tmp_path / "store", capsys)
+    (out / "notes.txt").write_text("mine\n", encoding="utf-8")
+    import hashlib
+
+    data = (out / "notes.txt").read_bytes()
+    forged = {"made_by": "faildex", "files": [{"path": "notes.txt", "size": len(data),
+              "sha256": hashlib.sha256(data).hexdigest(), "extra": 1}]}
+    (out / FILES_LIST).write_text(json.dumps(forged), encoding="utf-8")
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+    assert (_kept(tmp_path) / "notes.txt").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_listed_path_that_is_a_symlink_stays(tmp_path, capsys):
+    out = _ingested(tmp_path / "store", capsys)
+    target = tmp_path / "outside.txt"
+    target.write_text("outside\n", encoding="utf-8")
+    (out / "link.txt").symlink_to(target)
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+    assert (_kept(tmp_path) / "link.txt").is_symlink() and target.is_file()
+
+
+def test_a_list_too_large_to_be_faildex_s_is_ignored(tmp_path):
+    from faildex.store import _file_list
+
+    out = _lookalike(tmp_path / "store")
+    (out / FILES_LIST).write_text('{"made_by": "faildex", "files": []}' + " " * (17 << 20))
+    assert _file_list(out) is None
+

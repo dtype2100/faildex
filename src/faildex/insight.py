@@ -768,6 +768,8 @@ def approve(items: list[Failure], numbers: list[int], path, found_units=None) ->
 def attach_templates(db, store, items) -> None:
     """Give each failure faildex has an exact fix for its automatic rule's unit (`template`),
     so every place that words it says that fix (A21)."""
+    if not items:
+        return  # nothing to word: no need to read the hints or the store's rows
     from faildex.autorule import template_units
 
     table = template_units(db, store)

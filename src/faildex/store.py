@@ -207,6 +207,8 @@ class NotAStore(Exception):
 STORE_MARK = ".faildex-store"
 # Beside it: each file faildex wrote there, with its size and SHA-256 (A20).
 FILES_LIST = ".faildex-files.json"
+# A store's list holds a line per file: a few KB. Anything past this is not faildex's.
+MAX_FILES_LIST = 16 << 20
 MARK_MAKER = "faildex"
 # Finder leaves this in any folder it shows; it is never a user's work.
 FINDER_FILE = ".DS_Store"
@@ -443,6 +445,8 @@ def _file_list(path: Path) -> dict[str, tuple[int, str]] | None:
     if not _regular(target):
         return None
     try:
+        if os.lstat(target).st_size > MAX_FILES_LIST:
+            return None  # far past any list faildex writes: not read
         data = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
