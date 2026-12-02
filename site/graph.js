@@ -672,6 +672,13 @@ export function cellText(value) {
   return String(value);
 }
 
+// The console draws at most SHOWN_ROWS rows; `cut` says how many it left out, so the page
+// can say so instead of letting 200 rows pass for all of them.
+export const SHOWN_ROWS = 200;
+export function shownRows(rows, limit = SHOWN_ROWS) {
+  return { rows: rows.slice(0, limit), cut: Math.max(0, rows.length - limit) };
+}
+
 // ---- a failure's command label: the most frequent command, and how many others the CLI
 // counts (export-web's failure_commands, from insight.failures), so both say the same.
 export function commandLabel(list, cliCount, plusMore) {

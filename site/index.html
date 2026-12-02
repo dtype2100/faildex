@@ -397,7 +397,7 @@
 
 <script type="module">
 import init, { RelateDb } from "./vendor/relate.js";
-import { load, run, evaluate, notices, shellSig, Q, lineNotices, cellText, commandLabel } from "./graph.js";
+import { load, run, evaluate, notices, shellSig, Q, lineNotices, cellText, commandLabel, shownRows } from "./graph.js";
 import { LANGS, applyStatic, lang, switchTo, t } from "./i18n.js";
 
 applyStatic();
@@ -449,7 +449,9 @@ function table(rows) {
 async function main() {
   await init();
   $("status-text").textContent = t("status.downloading");
-  const data = await (await fetch("./data.json")).json();
+  // Ask the server each time (a 304 when unchanged): after `make site` rewrites data.json,
+  // a reload must not draw the numbers of the copy the browser kept.
+  const data = await (await fetch("./data.json", { cache: "no-cache" })).json();
   $("status-text").textContent = t("status.building");
   await paint();
   const db = new RelateDb();
@@ -786,7 +788,10 @@ async function main() {
       <div class="pane"><p class="sub"><span class="k">c</span>${t("sub.when")} <small>${list.length ? t("sub.whenSum", { a: day(list[0]), b: day(list[list.length - 1]), n: r.calls }) : t("sub.whenHint")}</small></p>${timeline(r.failure)}</div>
       <details class="ev"><summary>${t("sub.evidence")} <small>${t("sub.evidenceHint")}</small></summary>${evidence(r.failure)}</details>`;
     $("next2").innerHTML = cmd ? t("s2.next", { cmd: esc(cmd) }) : t("s2.nextPlain");
-    if (cmd && typeof checkFor === "function") checkFor(cmd);
+    // Step 3 is redrawn for every pick. A failure with no shell command (an unparsed block,
+    // an Edit call) keeps the typed line, and the note is worked out again for this failure,
+    // so it never calls the failure picked before "the same as Steps 1–2".
+    if (typeof checkFor === "function") checkFor(cmd || $("cmd").value);
   };
   let checkFor = null;
   drawMap();
@@ -868,8 +873,10 @@ async function main() {
     const t0q = performance.now();
     try {
       const rows = run(db, $("cypher").value);
-      $("result").innerHTML = table(rows.slice(0, 200));
-      $("took").textContent = t("query.took", { n: rows.length, ms: Math.round(performance.now() - t0q) });
+      const shown = shownRows(rows);
+      $("result").innerHTML = table(shown.rows);
+      $("took").textContent = t("query.took", { n: rows.length, ms: Math.round(performance.now() - t0q) })
+        + (shown.cut ? t("query.cut", { n: shown.rows.length }) : "");
     } catch (err) {
       $("result").innerHTML = `<p class="err">${esc(err.message)}</p>`;
       $("took").textContent = "";

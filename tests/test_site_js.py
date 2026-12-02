@@ -224,3 +224,21 @@ def test_the_page_reads_every_command_line_the_tests_hold_as_the_cli_does():
     wrong = [(line, js, command_templates(line)) for line, js in zip(lines, shown)
              if js != command_templates(line)]
     assert wrong == [], wrong[:10]
+
+
+def test_the_query_console_says_when_it_shows_only_the_first_rows():
+    """R11-02: a query with 1,000 rows showed 200 in the table and said only "1000 rows"."""
+    cut = _node(
+        "console.log(JSON.stringify([input.big, input.small].map((rows) => {"
+        " const s = g.shownRows(rows); return [s.rows.length, s.rows[s.rows.length - 1], s.cut]; })));",
+        {"big": list(range(1, 1001)), "small": list(range(1, 11))},
+    )
+    assert cut == [[200, 200, 800], [10, 10, 0]]
+
+
+def test_the_page_asks_the_server_for_data_json_on_every_load():
+    """R11-03: after `make site` rewrote data.json, a reload still showed the old numbers:
+    the browser reused its copy without asking the server. `no-cache` makes it ask first
+    (a 304 when nothing changed)."""
+    html = (SITE / "index.html").read_text(encoding="utf-8")
+    assert 'fetch("./data.json", { cache: "no-cache" })' in html
