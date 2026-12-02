@@ -455,15 +455,11 @@ def held_stats(db) -> dict[str, tuple[int, object]]:
     return {key: (len(c), max(t) if t else None) for key, (c, t) in seen.items()}
 
 
-def template_units(db, store) -> dict:
-    """{failure key: the unit whose exact fix is that key's rule}, for the store's current
-    hints (none when they are missing or older than the store): the keys faildex has a
-    template fix for, as `faildex rules --auto` and `--approve N` write them."""
-    from faildex import hints, index
-
-    found = hints.usable(store, index.fingerprint(store))
-    if not found:
-        return {}
+def template_units(db, found: dict) -> dict:
+    """{failure key: the unit whose exact fix is that key's rule}, for the hints `found`
+    (`hints.usable`, read before `db` was opened): the keys faildex has a template fix for,
+    as `faildex rules --auto` and `--approve N` write them. The caller checks the store's
+    fingerprint again after this, as `insight.attach_templates` does."""
     grouped = units(store_rows(db)[0], found)
     table = {}
     for unit in grouped:

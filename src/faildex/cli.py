@@ -385,22 +385,24 @@ def _rules(args: argparse.Namespace) -> int:
     if args.auto:
         return _auto_rules(args)
 
-    from faildex import index
     from faildex.insight import (
         attach_templates,
         proposals,
         render,
         safe_console_text,
+        template_generation,
         use_color,
     )
 
-    fingerprint = index.fingerprint(args.store) if args.approve else None
+    # Before the store is opened: its fingerprint and the hints made for it (one generation).
+    generation = template_generation(args.store)
+    fingerprint = generation[0]
     db = _open(args)
     if db is None:
         return 1
     try:
         all_items = proposals(db, args.min_sessions)
-        attach_templates(db, args.store, all_items)
+        attach_templates(db, args.store, all_items, generation)
         items = all_items[: args.top]
         if args.approve:
             problem = _approve_numbers_problem(args.approve, len(items), len(all_items))
@@ -523,15 +525,14 @@ def _check_link_options(args: argparse.Namespace, parser) -> None:
 
 
 def _check(args: argparse.Namespace) -> int:
-    from faildex.insight import warnings_for_line
+    from faildex.insight import attach_templates, template_generation, warnings_for_line
 
+    generation = template_generation(args.store)  # before the store is opened
     db = _open(args)
     if db is None:
         return 1
-    from faildex.insight import attach_templates
-
     _, pairs = warnings_for_line(db, args.command_line, args.min_sessions)
-    attach_templates(db, args.store, [item for _, item in pairs])
+    attach_templates(db, args.store, [item for _, item in pairs], generation)
     _note_if_public(db, args.store)
     db.close()
     from faildex.i18n import current

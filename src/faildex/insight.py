@@ -765,14 +765,34 @@ def approve(items: list[Failure], numbers: list[int], path, found_units=None) ->
     return [entry.split("\n", 1)[0][2:] for entry in append(path, entries_for)]
 
 
-def attach_templates(db, store, items) -> None:
+def template_generation(store) -> tuple[str | None, dict | None]:
+    """Read before the store is opened: its fingerprint and the hints made for it (None
+    when missing or of another generation). `attach_templates` takes the pair."""
+    from faildex import hints, index
+
+    fingerprint = index.fingerprint(store)
+    return fingerprint, hints.usable(store, fingerprint)
+
+
+def attach_templates(db, store, items, generation: tuple[str | None, dict | None]) -> None:
     """Give each failure faildex has an exact fix for its automatic rule's unit (`template`),
-    so every place that words it says that fix (A21)."""
-    if not items:
-        return  # nothing to word: no need to read the hints or the store's rows
+    so every place that words it says that fix (A21).
+
+    `generation` is `template_generation(store)`, read before `db` was opened. After the
+    store's rows are read the fingerprint is read again: if an ingest replaced the store and
+    its hints in between, rows and hints are not of one generation and no failure gets a
+    template (each keeps the wording it has without one)."""
+    for item in items:
+        item.template = None
+    fingerprint, found = generation
+    if not items or not found:
+        return  # nothing to word, or no hints of this store: no need to read its rows
+    from faildex import index
     from faildex.autorule import template_units
 
-    table = template_units(db, store)
+    table = template_units(db, found)
+    if index.fingerprint(store) != fingerprint:
+        return  # an ingest came in while reading
     for item in items:
         item.template = table.get(item.key)
 

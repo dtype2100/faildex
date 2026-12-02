@@ -19,7 +19,14 @@ from typing import Annotated
 
 from pydantic import Field
 
-from faildex.insight import Failure, attach_templates, failures, proposals, warnings_for_line
+from faildex.insight import (
+    Failure,
+    attach_templates,
+    failures,
+    proposals,
+    template_generation,
+    warnings_for_line,
+)
 from faildex.normalize import command_templates, has_unquoted_equals, has_unquoted_glob, shell_sig
 from faildex.store import open_store
 
@@ -43,10 +50,11 @@ def preflight(store: Path, command: str, min_sessions: int = 2) -> dict:
     templates = command_templates(command)
     if not templates and not (has_unquoted_glob(command) or has_unquoted_equals(command)):
         return {"command": None, "commands": [], "known_failures": []}
+    generation = template_generation(store)  # before the store is opened
     db = open_store(store)
     try:
         _, pairs = warnings_for_line(db, command, min_sessions)
-        attach_templates(db, store, [item for _, item in pairs])
+        attach_templates(db, store, [item for _, item in pairs], generation)
     finally:
         db.close()
     return {
@@ -59,12 +67,13 @@ def preflight(store: Path, command: str, min_sessions: int = 2) -> dict:
 def evidence(store: Path, failure: str) -> dict:
     key = failure.strip().lower()
     key = shell_sig(key) or key
+    generation = template_generation(store)  # before the store is opened
     db = open_store(store)
     try:
         known = failures(db)
         item = known.get(key) or known.get(failure)
         if item is not None:
-            attach_templates(db, store, [item])
+            attach_templates(db, store, [item], generation)
     finally:
         db.close()
     if item is None:
@@ -74,10 +83,11 @@ def evidence(store: Path, failure: str) -> dict:
 
 def recurring(store: Path, top: int = 10, min_sessions: int = 2) -> list[dict]:
     top = max(0, top)  # a negative slice would count from the end
+    generation = template_generation(store)  # before the store is opened
     db = open_store(store)
     try:
         items = proposals(db, min_sessions)[:top]
-        attach_templates(db, store, items)
+        attach_templates(db, store, items, generation)
         return [_summary(item) for item in items]
     finally:
         db.close()

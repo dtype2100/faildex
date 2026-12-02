@@ -105,6 +105,42 @@ def test_attaching_to_no_failure_reads_nothing(store, monkeypatch):
     from faildex import autorule
     from faildex.insight import attach_templates
 
-    monkeypatch.setattr(autorule, "template_units", lambda db, path: 1 / 0)
-    attach_templates(None, store, [])
+    monkeypatch.setattr(autorule, "template_units", lambda db, found: 1 / 0)
+    attach_templates(None, store, [], ("fp", {"calls": {}}))
 
+
+
+# --- review 2 of PR #63 (Codex P1): never a template from another generation of the store --
+
+
+def _swap_in_between(store, tmp_path, monkeypatch, module):
+    """Make an ingest replace the store and its hints after the store was opened and its
+    failures read, before templates are attached: the hints are then of another generation."""
+    logs = tmp_path / "more"
+    claude(logs / "x.jsonl", "x", [bash("git status", "fatal: not a git repository")], day="2026-12-01")
+    real = module.proposals
+
+    def proposals_then_ingest(db, *args, **kwargs):
+        found = real(db, *args, **kwargs)
+        assert main(["ingest", "--claude", str(logs), "--store", str(store)]) == 0
+        return found
+
+    monkeypatch.setattr(module, "proposals", proposals_then_ingest)
+
+
+def test_the_rules_list_attaches_no_template_across_a_swap(store, tmp_path, capsys, monkeypatch):
+    from faildex import insight
+
+    _swap_in_between(store, tmp_path, monkeypatch, insight)
+    out = _out(capsys, "rules", "--store", str(store))
+    block = out.split("mcp__browser__act", 1)[1].split("evidence", 1)[0]
+    assert FIX not in block and NONE_ACTION in block
+
+
+def test_mcp_recurring_attaches_no_template_across_a_swap(store, tmp_path, monkeypatch):
+    from faildex import mcp_server
+
+    _swap_in_between(store, tmp_path, monkeypatch, mcp_server)
+    rules = {r["failure"]: r["rule"] for r in mcp_server.recurring(store, 10)}
+    act = next(rule for sig, rule in rules.items() if "unknown field" in sig)
+    assert FIX not in act and NONE_EN in act
