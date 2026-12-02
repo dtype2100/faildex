@@ -337,7 +337,7 @@ def test_a_listed_file_whose_hash_differs_stays(tmp_path, capsys):
     import hashlib
 
     out = _ingested(tmp_path / "store", capsys)
-    (out / "notes.txt").write_text("listed later by hand\n", encoding="utf-8")
+    (out / "notes.txt").write_bytes(b"listed later by hand\n")
     other = b"LISTED LATER BY HAND\n"
     assert len(other) == (out / "notes.txt").stat().st_size
     listed = json.loads((out / FILES_LIST).read_text(encoding="utf-8"))
@@ -346,7 +346,7 @@ def test_a_listed_file_whose_hash_differs_stays(tmp_path, capsys):
     )
     (out / FILES_LIST).write_text(json.dumps(listed), encoding="utf-8")
     assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
-    assert (_kept(tmp_path) / "notes.txt").read_text(encoding="utf-8") == "listed later by hand\n"
+    assert (_kept(tmp_path) / "notes.txt").read_bytes() == b"listed later by hand\n"
 
 
 def test_a_list_that_is_not_in_faildex_s_form_proves_nothing(tmp_path, capsys):

@@ -3,6 +3,8 @@ described as having no fix ('no recovery on record yet; stop and check before re
 in any place that words it: the rules list, the automatic preview, the file --approve
 writes, faildex check, and the MCP tools. A failure without such a fix keeps its wording."""
 
+import os
+
 import pytest
 from autolog import FIELD, GLOB, bash, claude, tool
 
@@ -122,7 +124,14 @@ def _swap_in_between(store, tmp_path, monkeypatch, module):
 
     def proposals_then_ingest(db, *args, **kwargs):
         found = real(db, *args, **kwargs)
-        assert main(["ingest", "--claude", str(logs), "--store", str(store)]) == 0
+        if os.name == "nt":
+            # Windows does not let an ingest swap a store that is open ("in use"): only
+            # the fingerprint read again can tell, so it is made to see another one.
+            from faildex import index
+
+            monkeypatch.setattr(index, "fingerprint", lambda path: "another generation")
+        else:
+            assert main(["ingest", "--claude", str(logs), "--store", str(store)]) == 0
         return found
 
     monkeypatch.setattr(module, "proposals", proposals_then_ingest)
