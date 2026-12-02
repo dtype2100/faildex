@@ -71,7 +71,7 @@ What changes: the first run copies the public store that ships with faildex into
 faildex ingest
 ```
 
-What changes: writes your private store at `~/.faildex/store` from the agent log folders it finds; it never leaves this machine. Later commands read it, unless `FAILDEX_STORE` is set or you run them inside a faildex checkout, which has its own `./store`.
+What changes: writes your private store at `~/.faildex/store` from the agent log folders it finds; it never leaves this machine. Later commands read it, unless `FAILDEX_STORE` is set or you run them inside a faildex checkout, which has its own `./store`. When the default folders hold no agent logs yet, it says so, writes nothing and exits 1: give it a folder with `--claude`, `--codex-sessions`, `--cursor` or `--antigravity`, or run it again after a few agent sessions.
 
 **4. See the proposed rules, then approve the ones you want**
 
@@ -82,7 +82,7 @@ faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-What changes: `rules --auto` writes nothing and lists the rules faildex can write an exact fix for (seen in 3 or more sessions within 30 days), with why the others were left out; `--auto --approve` appends that whole list to `~/faildex-rules.md` (copy the command it prints: its `--expect` writes only the list you saw). `faildex rules` numbers every failure that recurred across sessions; `--approve` appends the ones you pick (here 1 and 3). The numbers are those of the list `faildex rules` printed with the same `--top` (10 by default): a number that is not in it, 0 or one given twice writes nothing and exits 2, and when every pick already has a rule in the file it exits 1. See [automatic rules](#automatic-rules).
+What changes: `rules --auto` writes nothing and lists the rules faildex can write an exact fix for (seen in 3 or more sessions within 30 days), with why the others were left out; `--auto --approve` appends that whole list to `~/faildex-rules.md` (copy the command it prints: its `--expect` writes only the list you saw). `faildex rules` numbers every failure that recurred across sessions; `--approve` appends the ones you pick (here 1 and 3). The numbers are those of the list `faildex rules` printed with the same `--top` (10 by default): a number that is not in it, 0 or one given twice writes nothing and exits 2, and when every pick already has a rule in the file it exits 1. Until step 3 has made a store of your own, `faildex rules` lists the public demo logs and says so, and `--approve` and `--auto` write nothing from them: the rules file reaches your agents in step 5. See [automatic rules](#automatic-rules).
 
 **5. Connect your agents**
 
@@ -340,8 +340,10 @@ all three installation methods, CLI checks, default ingest and isolated
 
 ### From a checkout
 
-Requirements: git, Python 3.10 or later and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-Tested on macOS, Linux and Windows in CI.
+Requirements: git, make and [uv](https://docs.astral.sh/uv/getting-started/installation/); uv fetches Python 3.10 or later
+when there is none. On macOS make comes with the Xcode command line tools; on Linux install it with
+your package manager (`sudo apt install make` on Debian and Ubuntu). Windows has no make: run the
+command each target runs in the [Makefile](Makefile), as CI does. Tested on macOS, Linux and Windows in CI.
 
 ```bash
 git clone https://github.com/dtype2100/faildex && cd faildex
@@ -405,14 +407,16 @@ Index your own logs. They stay on your machine, in `~/.faildex/store`. These are
 of [First install](#first-install-once-in-this-order), which says what each one changes:
 
 ```bash
+cd ~
 faildex ingest
 faildex rules
 faildex rules --auto --to ~/faildex-rules.md
-cd ~ && faildex rules --approve 1 3
+faildex rules --approve 1 3 --to ~/faildex-rules.md
 faildex link
 ```
 
-In order: `ingest` reads every default folder it finds (or pass `--claude`,
+In order: `cd ~` leaves the checkout, since inside it `faildex rules` reads the checkout's `./store`,
+the public demo logs, instead of yours; `ingest` reads every default folder it finds (or pass `--claude`,
 `--codex-sessions`, `--cursor`, `--antigravity DIR`); `rules` lists the proposals;
 `rules --auto` shows the automatic picks and prints the command that writes them;
 `rules --approve 1 3` writes the ones you want to `~/faildex-rules.md`; `link` installs the
@@ -437,7 +441,6 @@ Note: this is demo data. Index your own logs with: faildex ingest
    evidence (3): codex-trajectories/trajectories.train.jsonl:18, +2 more
 
 Showing 2 of 25 recurring (--top 25 for all); full evidence paths: --evidence
-Write a rule: faildex rules --approve 1 2 --to ~/faildex-rules.md
 ```
 
 Counts are per failure, across every command that hit it (`+4 more commands`).

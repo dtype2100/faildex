@@ -34,8 +34,9 @@ site:
 	@if [ -d .tmp/npm/package/snippets ]; then cp -R .tmp/npm/package/snippets site/vendor/; fi
 	@echo "site ready: run 'make serve'"
 
+# uv's Python, so a machine without python3 on its PATH can serve the page too.
 serve:
-	@cd site && python3 -m http.server 8765
+	@cd site && uv run python -m http.server 8765
 
 # Puts `faildex` on your PATH, running this checkout (edits apply at once).
 install:

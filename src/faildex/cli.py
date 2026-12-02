@@ -135,6 +135,27 @@ def _note_if_public(db, store_path: Path) -> None:
         print(t("rules.demo_note", hint=_demo_hint(store_path)), file=sys.stderr)
 
 
+def _demo_refusal(key: str, store_path: Path) -> str:
+    """Why nothing is written from the public demo logs (`err.demo_approve`,
+    `err.demo_auto`), with what to run for your own logs instead (`_demo_hint`)."""
+    return t("err.prefix", message=t(key, hint=_demo_hint(store_path)))
+
+
+def _reads_demo_logs(args: argparse.Namespace) -> bool:
+    """Whether the store in use holds the public demo logs (`_store_overview`); False when
+    it cannot be opened, so that the caller's own message stands."""
+    from faildex.store import open_store
+
+    try:
+        db = open_store(args.store)
+    except Exception:  # noqa: BLE001 - only decides which message to print
+        return False
+    try:
+        return _store_overview(db, args.store)[1]
+    finally:
+        db.close()
+
+
 def _check_rules_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Usage errors of `faildex rules` (exit code 2), before anything is read."""
     if args.approved and args.to is None:
@@ -175,7 +196,9 @@ def _auto_rules(args: argparse.Namespace) -> int:
     fingerprint = index.fingerprint(args.store)
     found = hints.usable(args.store, fingerprint)
     if found is None:
-        print(_need_ingest(args))
+        # The public demo logs have no hints, and an ingest cannot make them any.
+        demo = _reads_demo_logs(args)
+        print(_demo_refusal("err.demo_auto", args.store) if demo else _need_ingest(args))
         return 1
     db = _open(args)
     if db is None:
@@ -412,6 +435,11 @@ def _rules(args: argparse.Namespace) -> int:
             if problem:
                 print(t("err.prefix", message=problem))
                 return 2
+            # Rules from the public demo logs would reach your agents: only from a store
+            # you named with --store.
+            if not args.store_given and _store_overview(db, args.store)[1]:
+                print(_demo_refusal("err.demo_approve", args.store))
+                return 1
             return _approve(args, db, items, fingerprint)
         label, is_public, sessions, failed = _store_overview(db, args.store)
     finally:
@@ -453,9 +481,12 @@ def _rules(args: argparse.Namespace) -> int:
             more.append(t("rules.full_evidence"))
         if more:
             lines.append("; ".join(more))
+    # On the public demo logs the note above points to your own logs: --approve writes
+    # nothing from them unless the store was named with --store.
+    if items and (not is_public or args.store_given):
         picks = "1 3" if len(items) >= 3 else " ".join(str(i) for i in range(1, len(items) + 1))
         extra = []
-        if getattr(args, "store_given", False):
+        if args.store_given:
             extra.append(f"--store {_shell_path(args.store)}")
         if args.min_sessions != 2:
             extra.append(f"--min-sessions {args.min_sessions}")

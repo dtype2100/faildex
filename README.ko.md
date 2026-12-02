@@ -70,7 +70,7 @@ faildex demo
 faildex ingest
 ```
 
-바뀌는 것: 찾은 에이전트 기록 폴더로 개인 스토어 `~/.faildex/store`를 만듭니다. 이 컴퓨터 밖으로 나가지 않습니다. 이후 명령은 이 스토어를 읽습니다. 단, `FAILDEX_STORE`가 설정돼 있거나 자체 `./store`가 있는 faildex 저장소 폴더 안에서 실행하면 그쪽을 읽습니다.
+바뀌는 것: 찾은 에이전트 기록 폴더로 개인 스토어 `~/.faildex/store`를 만듭니다. 이 컴퓨터 밖으로 나가지 않습니다. 이후 명령은 이 스토어를 읽습니다. 단, `FAILDEX_STORE`가 설정돼 있거나 자체 `./store`가 있는 faildex 저장소 폴더 안에서 실행하면 그쪽을 읽습니다. 기본 폴더에 에이전트 기록이 아직 없으면 그렇다고 알리고, 아무것도 쓰지 않고 종료 코드 1로 끝납니다. `--claude`, `--codex-sessions`, `--cursor`, `--antigravity`로 폴더를 주거나, 에이전트 세션을 몇 번 쓴 뒤 다시 실행하세요.
 
 **4. 규칙 제안을 보고 골라서 승인**
 
@@ -81,7 +81,7 @@ faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-바뀌는 것: `rules --auto`는 아무것도 쓰지 않고, faildex가 정확한 교정을 쓸 수 있는 규칙(30일 안에 3개 이상 세션에서 나온 것)과 나머지를 뺀 이유를 보여 줍니다. `--auto --approve`는 그 목록 전부를 `~/faildex-rules.md`에 덧붙입니다(출력된 명령을 복사하면 `--expect`가 본 목록일 때만 씁니다). `faildex rules`는 여러 세션에서 반복된 실패 전부에 번호를 붙이고, `--approve`는 고른 것(여기서는 1과 3)을 덧붙입니다. 번호는 같은 `--top`(기본 10)으로 출력한 `faildex rules` 목록의 번호입니다. 그 목록에 없는 번호, 0, 두 번 준 번호가 있으면 아무것도 쓰지 않고 종료 코드 2로 끝나고, 고른 실패마다 파일에 이미 규칙이 있으면 종료 코드 1로 끝납니다. [자동 규칙](#자동-규칙)을 보세요.
+바뀌는 것: `rules --auto`는 아무것도 쓰지 않고, faildex가 정확한 교정을 쓸 수 있는 규칙(30일 안에 3개 이상 세션에서 나온 것)과 나머지를 뺀 이유를 보여 줍니다. `--auto --approve`는 그 목록 전부를 `~/faildex-rules.md`에 덧붙입니다(출력된 명령을 복사하면 `--expect`가 본 목록일 때만 씁니다). `faildex rules`는 여러 세션에서 반복된 실패 전부에 번호를 붙이고, `--approve`는 고른 것(여기서는 1과 3)을 덧붙입니다. 번호는 같은 `--top`(기본 10)으로 출력한 `faildex rules` 목록의 번호입니다. 그 목록에 없는 번호, 0, 두 번 준 번호가 있으면 아무것도 쓰지 않고 종료 코드 2로 끝나고, 고른 실패마다 파일에 이미 규칙이 있으면 종료 코드 1로 끝납니다. 3단계로 내 스토어가 생기기 전에는 `faildex rules`가 공개 데모 기록을 보여 주며 그렇다고 알리고, `--approve`와 `--auto`는 그 기록으로 아무것도 쓰지 않습니다. 규칙 파일은 5단계에서 내 에이전트에 연결되기 때문입니다. [자동 규칙](#자동-규칙)을 보세요.
 
 **5. 에이전트에 연결**
 
@@ -331,8 +331,10 @@ CLI 확인, 기본 경로 적재, 임시 프로필의 `link`·`link --remove`가
 
 ### 저장소에서 직접
 
-필요한 것: git, Python 3.10 이상, [uv](https://docs.astral.sh/uv/getting-started/installation/).
-CI에서 macOS, Linux, Windows로 시험합니다.
+필요한 것: git, make, [uv](https://docs.astral.sh/uv/getting-started/installation/). Python 3.10 이상이 없으면 uv가 받습니다.
+make는 macOS에서는 Xcode 명령행 도구에 들어 있고, Linux에서는 패키지 관리자로 설치합니다(Debian·Ubuntu는
+`sudo apt install make`). Windows에는 make가 없으니 [Makefile](Makefile)에서 각 목표가 실행하는 명령을
+CI처럼 직접 실행하세요. CI에서 macOS, Linux, Windows로 시험합니다.
 
 ```bash
 git clone https://github.com/dtype2100/faildex && cd faildex
@@ -391,14 +393,16 @@ make serve
 [처음 설치할 때](#처음-설치할-때-한-번-이-순서대로)의 3~5단계이고, 단계마다 무엇이 바뀌는지는 그 절에 있습니다.
 
 ```bash
+cd ~
 faildex ingest
 faildex rules
 faildex rules --auto --to ~/faildex-rules.md
-cd ~ && faildex rules --approve 1 3
+faildex rules --approve 1 3 --to ~/faildex-rules.md
 faildex link
 ```
 
-차례로: `ingest`는 찾은 기본 폴더를 모두 읽습니다(다른 위치는 `--claude`, `--codex-sessions`,
+차례로: `cd ~`로 저장소 폴더를 나옵니다. 그 안에서는 `faildex rules`가 내 기록 대신 공개 데모 기록인
+저장소의 `./store`를 읽기 때문입니다. `ingest`는 찾은 기본 폴더를 모두 읽습니다(다른 위치는 `--claude`, `--codex-sessions`,
 `--cursor`, `--antigravity DIR`). `rules`는 제안을 보여 주고, `rules --auto`는 자동 선별 목록과 그것을 쓰는
 명령을 보여 주며, `rules --approve 1 3`은 원하는 규칙만 `~/faildex-rules.md`에 씁니다. `link`는 스킬·규칙,
 Claude Code 실패 직후 훅, Codex/Cursor 세션 시작 훅을 설치합니다(`--no-hooks`는 훅을 빼고, `--check`는
@@ -421,7 +425,6 @@ Note: this is demo data. Index your own logs with: faildex ingest
    evidence (3): codex-trajectories/trajectories.train.jsonl:18, +2 more
 
 Showing 2 of 25 recurring (--top 25 for all); full evidence paths: --evidence
-Write a rule: faildex rules --approve 1 2 --to ~/faildex-rules.md
 ```
 
 숫자는 실패 하나를 기준으로, 그 실패를 겪은 모든 명령을 합친 값입니다(`+4 more commands`).
