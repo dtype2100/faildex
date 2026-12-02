@@ -372,3 +372,55 @@ def test_a_list_too_large_to_be_faildex_s_is_ignored(tmp_path):
     (out / FILES_LIST).write_text('{"made_by": "faildex", "files": []}' + " " * (17 << 20))
     assert _file_list(out) is None
 
+
+
+# --- review 2 of PR #63 (agy P1): Finder's file proves nothing in a folder of the user's ----
+
+BUD1 = b"\x00\x00\x00\x01Bud1" + b"\x00" * 26
+
+
+def _user_folders_with_finder_files(out: Path) -> None:
+    (out / "my-empty-dir").mkdir()
+    (out / "my-empty-dir" / ".DS_Store").write_bytes(BUD1)
+    (out / "mine").mkdir()
+    (out / "mine" / ".DS_Store").write_bytes(BUD1)
+    (out / "mine" / "notes.txt").write_text("mine\n", encoding="utf-8")
+
+
+def _no_finder_file_in(out: Path) -> None:
+    assert not (out / "mine").exists() and not (out / "my-empty-dir").exists()
+    assert not list(out.rglob(".DS_Store"))
+    listed = json.loads((out / FILES_LIST).read_text(encoding="utf-8"))["files"]
+    assert not [f for f in listed if f["path"].endswith(".DS_Store")]
+
+
+def test_ingest_keeps_user_folders_holding_finder_files(tmp_path, capsys):
+    out = _ingested(tmp_path / "store", capsys)
+    _user_folders_with_finder_files(out)
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+    said = capsys.readouterr().err
+    kept = _kept(tmp_path)
+    assert (kept / "my-empty-dir" / ".DS_Store").read_bytes() == BUD1
+    assert (kept / "mine" / ".DS_Store").is_file() and (kept / "mine" / "notes.txt").is_file()
+    assert "my-empty-dir" in said and "mine" in said
+    _no_finder_file_in(out)
+
+
+def test_build_keeps_user_folders_holding_finder_files(data_dir, tmp_path, capsys):
+    out = tmp_path / "store"
+    build.build_store(data_dir, out)
+    _user_folders_with_finder_files(out)
+    code, said = _build(data_dir, out, capsys)
+    assert code == 0 and "my-empty-dir" in said.err and "mine" in said.err
+    kept = _kept(tmp_path)
+    assert (kept / "my-empty-dir" / ".DS_Store").is_file() and (kept / "mine" / "notes.txt").is_file()
+    _no_finder_file_in(out)
+
+
+def test_finder_files_where_relate_writes_go_with_the_old_store(tmp_path, capsys):
+    out = _ingested(tmp_path / "store", capsys)
+    (out / ".DS_Store").write_bytes(BUD1)
+    (out / "nodes" / ".DS_Store").write_bytes(BUD1)
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".store.old-")]
+    _no_finder_file_in(out)

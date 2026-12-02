@@ -140,7 +140,12 @@ def write_store(out: Path, write, after=None, waiting=None) -> bool:
                 # Lock files included: they mark each folder's role. Only faildex's and
                 # Relate's own entries are copied: a user's file stays in the old folder
                 # (`clear_set_aside` keeps it there), never a copy in the new store.
-                proven = set(proven_files(out)[0]) - {SWAP_MARK, STORE_MARK, FILES_LIST}
+                proven = {
+                    rel
+                    for rel in proven_files(out)[0]
+                    if rel not in (SWAP_MARK, STORE_MARK, FILES_LIST)
+                    and rel.rsplit("/", 1)[-1] != FINDER_FILE  # Finder's: never copied
+                }
                 holders = {rel.rsplit("/", i)[0] for rel in proven for i in range(1, rel.count("/") + 1)}
 
                 def foreign(folder, names):
@@ -234,8 +239,8 @@ def mark_store(path: Path) -> None:
     (path / STORE_MARK).write_text(text, encoding="utf-8")
     files = []
     for rel in _all_files(path):
-        if rel in (STORE_MARK, FILES_LIST, SWAP_MARK):
-            continue
+        if rel in (STORE_MARK, FILES_LIST, SWAP_MARK) or rel.rsplit("/", 1)[-1] == FINDER_FILE:
+            continue  # Finder's file is Finder's, never on faildex's list
         size, digest = _size_and_hash(path / rel)
         files.append({"path": rel, "size": size, "sha256": digest})
     listed = {"made_by": MARK_MAKER, "files": files}
@@ -523,7 +528,8 @@ def proven_files(old: Path, token: str | None = None) -> tuple[list[str], list[s
        their exact CYPHERLITE-LOCK-v1 text), its writer files (empty), its logs (`wal/NNNNNNNN.log`
        starting MDBWAL01), its schema (CREATE statements only);
     4. faildex's own mark and list in their exact form, and the swap mark of this swap;
-    5. Finder's `.DS_Store` (its Bud1 header).
+    5. Finder's `.DS_Store` (its Bud1 header), at the top or in a folder Relate makes
+       (`RELATE_DIRS`) only: in a folder of the user's it is the user's folder's.
     Anything else (a symlink, a folder of a user's, a file under one of those names that
     fails its proof) is left where it is."""
     old = Path(old)
@@ -547,6 +553,13 @@ def proven_files(old: Path, token: str | None = None) -> tuple[list[str], list[s
 
 def _proven(old, full, rel, listed, parts, token) -> bool:
     try:
+        if full.name == FINDER_FILE:
+            # Finder's file proves itself only where Relate writes; no list (one written
+            # before Finder files were left off it) proves it in a folder of the user's.
+            folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+            if folder != "" and folder not in RELATE_DIRS:
+                return False
+            return _head(full, len(_FINDER_MAGIC)) == _FINDER_MAGIC
         if rel in listed and _size_and_hash(full) == listed[rel]:
             return True
         if parts is not None and (rel == "manifest.json" or rel in parts):
@@ -566,8 +579,6 @@ def _proven(old, full, rel, listed, parts, token) -> bool:
             return _file_list(old) is not None
         if rel == SWAP_MARK:
             return _swap_mark_is(full, token)
-        if full.name == FINDER_FILE:
-            return _head(full, len(_FINDER_MAGIC)) == _FINDER_MAGIC
     except OSError:
         return False
     return False
