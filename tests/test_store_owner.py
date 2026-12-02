@@ -190,6 +190,8 @@ def test_a_user_s_swap_mark_name_stops_the_swap_and_is_not_touched(tmp_path, cap
     out = _ingested(tmp_path / "store", capsys)
     (out / ".faildex-swap.json").write_bytes(b'{"note": "mine"}')
     assert main(["ingest", *CLAUDE, "--store", str(out)]) == 1
+    said = capsys.readouterr().out
+    assert str(out / ".faildex-swap.json") in said and "move it away or delete it" in said
     assert (out / ".faildex-swap.json").read_bytes() == b'{"note": "mine"}'
     assert not [p for p in tmp_path.iterdir() if ".old-" in p.name or ".writing-" in p.name]
 
@@ -314,3 +316,14 @@ def test_a_junction_in_the_store_is_never_followed_nor_removed(tmp_path, capsys)
     assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
     assert (outside / "empty").is_dir() and (outside / ".DS_Store").is_file()
     assert "linked" in capsys.readouterr().err
+
+
+def test_the_kept_note_says_what_could_not_be_proven(data_dir, tmp_path, capsys):
+    """Review 1 of PR #63 (P2-4): a part Relate left can stay too, so the note does not
+    claim faildex did not write it; it says faildex could not prove who did."""
+    out = tmp_path / "store"
+    build.build_store(data_dir, out)
+    (out / "notes.txt").write_text("mine\n", encoding="utf-8")
+    _, said = _build(data_dir, out, capsys)
+    assert "could not prove" in said.err and "did not write" not in said.err
+

@@ -368,9 +368,12 @@ from the old one only on proof, never on its name: it is in the list faildex kee
 files it wrote (`.faildex-files.json`: path, size and SHA-256 all the same), it is the old
 manifest or a part it lists, or it is one of Relate's runtime files in the form Relate
 writes them (its lock and writer files, `wal/` logs, the schema) or Finder's `.DS_Store`.
-Anything else, a file of yours under one of those names included, stays in the old folder,
-whose path it prints (`kept ...`). A `.faildex-swap.json` faildex did not write stops
-`ingest`, since a swap writes its own under that name.
+Folders go only when Relate makes them (`nodes`, `relationships`, `wal`, `.cypherlite`) or
+they held such files. Anything else, a file of yours under one of those names or a folder
+of yours, an empty one included, stays in the old folder, whose path it prints (`kept ...`,
+naming what faildex could not prove). A `.faildex-swap.json` faildex did not write stops
+`ingest`, since a swap writes its own under that name; the error names the file to move
+away or delete.
 
 Run the browser demo locally (needs Node for one `npm pack`):
 

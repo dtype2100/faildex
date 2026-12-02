@@ -645,7 +645,7 @@ def _unlink_owned(target: Path, fixed: bool = True) -> None:
 
 
 def say_kept(old: Path, names: list[str]) -> None:
-    """One line on stderr: the old store folder stayed, with files faildex did not write."""
+    """One line on stderr: the old store folder stayed, with what faildex could not prove."""
     import sys
 
     from faildex.i18n import t
@@ -667,12 +667,16 @@ def say_kept(old: Path, names: list[str]) -> None:
         pass
 
 
+class ForeignSwapMark(Exception):
+    """The store holds a `.faildex-swap.json` faildex did not write (the path is the arg)."""
+
+
 def refuse_foreign_swap_mark(path: Path) -> None:
-    """Raise NotAStore when the store holds a `.faildex-swap.json` faildex did not write:
-    a swap writes its own mark under that name, which would overwrite it."""
+    """Raise ForeignSwapMark when the store holds a `.faildex-swap.json` faildex did not
+    write: a swap writes its own mark under that name, which would overwrite it."""
     mark = Path(path) / SWAP_MARK
     if os.path.lexists(mark) and _swap_mark_shape(mark) is None:
-        raise NotAStore(path)
+        raise ForeignSwapMark(mark)
 
 
 def refuse_non_store(path: Path) -> None:

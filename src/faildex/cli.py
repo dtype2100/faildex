@@ -665,6 +665,7 @@ def _ingest_logs(args: argparse.Namespace) -> int:
     from faildex.build import counts
     from faildex.schema import ingest
     from faildex.store import (
+        ForeignSwapMark,
         NotAStore,
         RecoveryFailed,
         refuse_non_store,
@@ -767,6 +768,9 @@ def _ingest_logs(args: argparse.Namespace) -> int:
         )
     except NotAStore:
         print(t("err.prefix", message=t("err.not_a_store", where=where)))
+        return 1
+    except ForeignSwapMark as err:
+        print(t("err.prefix", message=t("err.foreign_swap_mark", path=err.args[0])))
         return 1
     except RecoveryFailed as err:
         print(t("err.prefix", message=t("err.recovery_failed", where=where, aside=err)))
