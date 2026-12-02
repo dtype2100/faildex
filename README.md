@@ -391,12 +391,20 @@ Index your own logs. They stay on your machine, in `~/.faildex/store`. These are
 of [First install](#first-install-once-in-this-order), which says what each one changes:
 
 ```bash
-faildex ingest    # reads every default folder it finds; or pass --claude, --codex-sessions, --cursor, --antigravity DIR
+faildex ingest
 faildex rules
-faildex rules --auto --to ~/faildex-rules.md   # the automatic picks; it prints the command that writes them
-cd ~ && faildex rules --approve 1 3   # write the ones you want to ~/faildex-rules.md
-faildex link      # install the skill and rules, the Claude Code hook after a failure and Codex/Cursor session-start hooks; --no-hooks leaves the hooks out, --check only looks, --adopt takes over hand-written hooks, --remove undoes it
+faildex rules --auto --to ~/faildex-rules.md
+cd ~ && faildex rules --approve 1 3
+faildex link
 ```
+
+In order: `ingest` reads every default folder it finds (or pass `--claude`,
+`--codex-sessions`, `--cursor`, `--antigravity DIR`); `rules` lists the proposals;
+`rules --auto` shows the automatic picks and prints the command that writes them;
+`rules --approve 1 3` writes the ones you want to `~/faildex-rules.md`; `link` installs the
+skill and rules, the Claude Code hook after a failure and the Codex/Cursor session-start
+hooks (`--no-hooks` leaves the hooks out, `--check` only looks, `--adopt` takes over
+hand-written hooks, `--remove` undoes it).
 
 Example `faildex rules --top 2` output (on the public store):
 
@@ -425,9 +433,12 @@ the Action line. The Action says "retry" only for failures that pass on their ow
 (timeouts, refused or reset connections, rate limits and server errors, locks); for any
 other failure it says to fix the cause before running the command again. A zsh glob or
 `=` failure gets its fixed cure: quote the word. A failure faildex can write an exact fix for
-(see [automatic rules](#automatic-rules)) gets that fix as its Action, in `faildex check`,
-in the MCP tools' `rule` and in the rule `--approve` writes, never "no recovery on record
-yet; stop and check".
+(see [automatic rules](#automatic-rules)) gets that fix as its Action, in the MCP tools'
+`rule` and in the rule `--approve` writes, never "no recovery on record yet; stop and
+check", as long as the store's hints can be used (after a full `faildex ingest`); without
+them every failure keeps that wording. A rule a rules file already holds in the old wording
+stays as it is: approving again skips a failure the file has a rule for, so delete that
+rule's lines from the file first, then approve it again.
 `--evidence` prints the evidence pointers (up to 3 sessions) in full.
 
 #### Automatic rules

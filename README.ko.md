@@ -378,12 +378,18 @@ make serve     # http://localhost:8765
 [처음 설치할 때](#처음-설치할-때-한-번-이-순서대로)의 3~5단계이고, 단계마다 무엇이 바뀌는지는 그 절에 있습니다.
 
 ```bash
-faildex ingest    # 기본 폴더를 찾아 모두 읽음. 다른 위치는 --claude, --codex-sessions, --cursor, --antigravity DIR
+faildex ingest
 faildex rules
-faildex rules --auto --to ~/faildex-rules.md   # 자동 선별 목록; 그것을 쓰는 명령도 출력
-cd ~ && faildex rules --approve 1 3   # 원하는 규칙만 ~/faildex-rules.md에 기록
-faildex link      # 스킬·규칙, Claude Code 실패 직후 훅, Codex/Cursor 세션 시작 훅 설치. --no-hooks는 훅을 빼고, --check는 보기만, --adopt는 손으로 쓴 훅을 넘겨받고, --remove로 되돌림
+faildex rules --auto --to ~/faildex-rules.md
+cd ~ && faildex rules --approve 1 3
+faildex link
 ```
+
+차례로: `ingest`는 찾은 기본 폴더를 모두 읽습니다(다른 위치는 `--claude`, `--codex-sessions`,
+`--cursor`, `--antigravity DIR`). `rules`는 제안을 보여 주고, `rules --auto`는 자동 선별 목록과 그것을 쓰는
+명령을 보여 주며, `rules --approve 1 3`은 원하는 규칙만 `~/faildex-rules.md`에 씁니다. `link`는 스킬·규칙,
+Claude Code 실패 직후 훅, Codex/Cursor 세션 시작 훅을 설치합니다(`--no-hooks`는 훅을 빼고, `--check`는
+보기만 하고, `--adopt`는 손으로 쓴 훅을 넘겨받고, `--remove`로 되돌립니다).
 
 `faildex rules --top 2` 출력 예시(공개 스토어 기준):
 
@@ -411,8 +417,10 @@ Write a rule: faildex rules --approve 1 2 --to ~/faildex-rules.md
 Action은 저절로 풀리는 실패(시간 초과, 연결 거부나 재설정, 요청 한도와 서버 오류, 잠금)에만
 "retry"라고 쓰고, 다른 실패에는 원인을 고친 뒤 다시 실행하라고 씁니다. zsh 글롭이나 `=` 실패에는
 정해진 해결(그 단어를 따옴표로 감싸기)을 붙입니다. faildex가 정확한 교정을 쓸 수 있는 실패([자동 규칙](#자동-규칙))는
-그 교정을 할 일로 보여 주며, `faildex check`, MCP 도구의 `rule`, `--approve`가 쓰는 규칙에서도 같습니다.
-"아직 복구 기록이 없습니다. 멈추고 확인하세요"라고 하지 않습니다.
+그 교정을 할 일로 보여 주며, MCP 도구의 `rule`, `--approve`가 쓰는 규칙에서도 같습니다. 스토어의 힌트를
+쓸 수 있을 때(전체 `faildex ingest` 뒤) "아직 복구 기록이 없습니다. 멈추고 확인하세요"라고 하지 않고, 힌트가
+없으면 모든 실패가 그 문구 그대로입니다. 규칙 파일에 이미 예전 문구로 쓰인 규칙은 그대로 남습니다. 다시
+승인해도 파일에 규칙이 있는 실패는 건너뛰므로, 그 규칙 줄을 파일에서 먼저 지운 뒤 다시 승인하세요.
 `--evidence`는 근거 위치(세션 최대 3개)를 줄이지 않고 보여 줍니다.
 
 #### 자동 규칙

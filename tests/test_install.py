@@ -341,10 +341,16 @@ def test_install_ps1_prints_no_comment_after_a_command():
 
 
 def test_readme_install_command_lines_carry_no_comment():
-    """A20-2: the one-line install and the commands to try after it, in both READMEs."""
+    """A20-2 and review 1 of PR #63 (P2-1): every `faildex` and `cd` line, and the install
+    lines, in the READMEs' shell blocks holds the command only (`make` lines may explain)."""
     for name in ("README.md", "README.ko.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
+        inside = False
         for line in text.splitlines():
-            if line.startswith(("curl -fsSL", "uv tool install ", "faildex demo ", "faildex check ")):
+            if line.startswith("```"):
+                inside = line.strip() in ("```bash", "```sh")
+                continue
+            if not inside:
+                continue
+            if line.startswith(("curl -fsSL", "uv tool install ", "faildex ", "cd ")):
                 assert "#" not in line, (name, line)
-

@@ -439,3 +439,19 @@ def test_help_step_2_says_demo_copies_the_public_store(capsys, lang, words, stal
     assert main(["--lang", lang, "help"]) == 0
     out = " ".join(capsys.readouterr().out.split())  # the help wraps its lines
     assert words in out and stale not in out
+
+
+def test_readme_says_when_the_template_wording_applies_and_how_to_update_old_rules():
+    """Review 1 of PR #63 (P2-2, P2-5): the template fix replaces 'no recovery on record'
+    only when the store's hints can be used (after a full ingest), and a rule written in the
+    old wording changes only when its line is deleted and approved again."""
+    for name, hints, redo in (
+        ("README.md", "hints", "then approve it again"),
+        ("README.ko.md", "힌트", "지운 뒤 다시 승인"),
+    ):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        anchor = "gets that fix as its Action" if name == "README.md" else "그 교정을 할 일로"
+        start = text.index(anchor)
+        part = " ".join(text[start : start + 900].split())
+        assert hints in part and redo in part, name
+
