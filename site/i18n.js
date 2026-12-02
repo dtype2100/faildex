@@ -12,12 +12,19 @@ const MESSAGES = {
     "status.readyShort": "{calls} calls",
     "status.failed": "Could not start: {msg}",
     "nav.failures": "1 Failures", "nav.failure": "2 One failure", "nav.check": "3 Notice", "nav.evaluation": "4 Proof", "nav.query": "Query",
-    "hero.eyebrow": "faildex · coding agent failure index · 422 public sessions",
-    "hero.title": "Coding agents repeat the same failures. <span>faildex tells them what other sessions saw, right after the failure.</span>",
-    "hero.lede": "It indexes past Claude Code, Codex, Cursor and Antigravity logs into a Relate graph, finds failures that keep coming back, and, right after a shell command fails a way other sessions already saw, gives the agent a one-line notice and what those sessions learned.",
-    "hero.when": "WHEN SHOWN · Right after a shell command fails the way it failed in other sessions",
-    "hero.meta": "{s} public sessions · {c} tool calls · {n} recurring failures",
-    "hero.start": "Below: top recurring failures — click any row to see how sessions recovered ↓",
+    "lang.label": "Language",
+    "hero.title": "Agents fail the same way twice. <span>faildex tells them what other sessions saw, right after the failure.</span>",
+    "hero.notice": "What the agent sees right after the failure",
+    "hero.statOf": "{r} of {f} later failures had already happened in an earlier session",
+    "hero.sessionsAll": "{n} sessions · all {agent}", "hero.sessionsMix": "{n} sessions · {list}",
+    "hero.now": "Claude Code · now",
+    "hero.nowTitle": "A Claude Code session failing this way now. It is not in the data and is not counted.",
+    "hero.dot": "{agent} session · {date}",
+    "hero.hub": "Failure “{sig}”: {who}. Follow it through the graph.",
+    "hero.cluster": "Failure “{sig}”: {n} sessions, no recovery on record. Follow it through the graph.",
+    "hero.clusterWay": "Failure “{sig}”: {n} sessions, a way out on record (the same command worked again within {h} calls). Follow it through the graph.",
+    "hero.aria": "One failure and the earlier sessions that hit it ({who}), and a Claude Code session hitting it now",
+    "legend.now": "failing now · not counted", "legend.failure": "failure", "legend.wayOut": "way out on record", "legend.click": "click a failure to follow it",
     "s1.title": "The same failures come back",
     "s1.intro": "Each bar is a failure seen in 2+ sessions. Bar length shows how many sessions hit it; color shows whether an earlier session got the same command working again.",
     "s1.take": "<b>{n}</b> failures came back across 422 sessions. #1 is <b>{cmd}</b> (<code>{sig}</code>) in <b>{s} sessions</b> ({c} calls).",
@@ -44,7 +51,7 @@ const MESSAGES = {
     "fail.title": "Failures that came back",
     "fail.intro": "Each failure below hit two or more sessions. Select one to see its place in the graph, how sessions got past it, and the log lines behind it.",
     "cypher.show": "Show Cypher", "cypher.hide": "Hide Cypher",
-    "map.size": "Bar length = sessions that hit the failure", "map.none": "Red = no recovery on record yet", "map.fixed": "Green = recovery on record",
+    "map.size": "Bar length = sessions that hit the failure", "map.none": "Coral = no recovery on record yet", "map.fixed": "Green = recovery on record",
     "list.sessions": "sessions", "tag.recovered": "recovery on record ({r}/{c})", "tag.none": "no recovery yet",
     "row.sessions": "{s} sessions", "row.calls": "{c} calls",
     "cmd.unparsedShell": "Unparsed shell block", "cmd.inlineScript": "Inline script", "cmd.plusMore": "+{n} more",
@@ -85,7 +92,6 @@ const MESSAGES = {
     "query.run": "Run query", "query.took": "{n} rows · {ms} ms", "query.cut": " · first {n} shown", "query.noRows": "No rows.",
     "preset.top": "Most failing commands", "preset.bySessions": "Failures by sessions", "preset.path": "A recovery path", "preset.datasets": "Sessions per dataset",
     "footer.data": "Data:", "footer.source": "Source and reproducible evaluation:",
-    "hero.mini": "The agent receives this notice and past fixes in context; nothing is blocked.",
     "sub.whenSum": "{a} – {b} · {n} failed calls",
     "graph.hSessions": "{n} sessions",
     "graph.aria": "Aggregated graph from {n} sessions, through commands/tools, to this failure",
@@ -101,12 +107,19 @@ const MESSAGES = {
     "status.readyShort": "호출 {calls}건",
     "status.failed": "시작하지 못했습니다: {msg}",
     "nav.failures": "1 실패", "nav.failure": "2 실패 하나", "nav.check": "3 알림", "nav.evaluation": "4 증명", "nav.query": "질의",
-    "hero.eyebrow": "faildex · 코딩 에이전트 실패 색인 · 공개 세션 422개",
-    "hero.title": "코딩 에이전트는 같은 실패를 되풀이합니다. <span>faildex는 실패 직후에 다른 세션이 겪은 것을 알려 줍니다.</span>",
-    "hero.lede": "Claude Code, Codex, Cursor, Antigravity의 과거 실행 기록을 Relate 그래프로 모아 여러 세션에서 반복된 실패를 찾고, 셸 명령이 다른 세션에서도 겪은 방식으로 실패하면 그 직후에 한 줄 알림과 그 세션들이 배운 것을 에이전트에게 전달합니다.",
-    "hero.when": "언제 뜨나 · 셸 명령이 다른 세션에서 겪은 방식으로 실패한 직후에 표시",
-    "hero.meta": "공개 세션 {s}개 · 도구 호출 {c}건 · 반복 실패 {n}개",
-    "hero.start": "아래 보기: 반복 실패 목록에서 항목을 누르면 복구 경로와 근거를 따라갑니다 ↓",
+    "lang.label": "언어",
+    "hero.title": "에이전트는 같은 곳에서 두&nbsp;번 실패합니다. <span>faildex는 실패 직후에 다른 세션이 겪은 것을 알려 줍니다.</span>",
+    "hero.notice": "실패 직후 에이전트가 보는 것",
+    "hero.statOf": "이후 실패 {f}건 중 {r}건은 이전 세션에서 이미 일어났던 실패입니다",
+    "hero.sessionsAll": "세션 {n}개 · 모두 {agent}", "hero.sessionsMix": "세션 {n}개 · {list}",
+    "hero.now": "Claude Code · 지금",
+    "hero.nowTitle": "지금 이렇게 실패한 Claude Code 세션입니다. 데이터에 없고 세지 않습니다.",
+    "hero.dot": "{agent} 세션 · {date}",
+    "hero.hub": "실패 “{sig}”: {who}. 그래프에서 따라가기",
+    "hero.cluster": "실패 “{sig}”: 세션 {n}개, 복구 기록 없음. 그래프에서 따라가기",
+    "hero.clusterWay": "실패 “{sig}”: 세션 {n}개, 복구 기록 있음(같은 명령이 {h}호출 안에 다시 성공). 그래프에서 따라가기",
+    "hero.aria": "실패 하나와 그 실패를 겪은 이전 세션들({who}), 그리고 지금 같은 실패를 겪는 Claude Code 세션",
+    "legend.now": "지금 실패 · 세지 않음", "legend.failure": "실패", "legend.wayOut": "복구 기록", "legend.click": "실패를 누르면 따라갑니다",
     "s1.title": "같은 실패가 되풀이됩니다",
     "s1.intro": "막대 하나가 두 개 이상의 세션에서 반복된 실패입니다. 막대가 길수록 더 많은 세션이 겪었고, 색은 같은 명령이 곧 다시 성공한 기록이 있는지를 뜻합니다.",
     "s1.take": "세션 422개에서 반복 실패 <b>{n}개</b>를 찾았습니다. 1위는 <b>{cmd}</b>의 <code>{sig}</code>로, <b>세션 {s}개</b>({c}회 호출)에서 발생했습니다.",
@@ -133,7 +146,7 @@ const MESSAGES = {
     "fail.title": "되풀이된 실패",
     "fail.intro": "아래 실패는 모두 두 개 이상의 세션에서 일어났습니다. 하나를 고르면 그래프 속 위치, 세션들이 어떻게 넘어갔는지, 근거가 된 로그 위치를 볼 수 있습니다.",
     "cypher.show": "Cypher 보기", "cypher.hide": "Cypher 숨기기",
-    "map.size": "막대 길이 = 그 실패를 겪은 세션 수", "map.none": "빨강 = 아직 복구 기록 없음", "map.fixed": "초록 = 복구 기록 있음",
+    "map.size": "막대 길이 = 그 실패를 겪은 세션 수", "map.none": "산호색 = 아직 복구 기록 없음", "map.fixed": "초록 = 복구 기록 있음",
     "list.sessions": "세션", "tag.recovered": "복구 기록 있음 ({r}/{c}건)", "tag.none": "복구 기록 없음",
     "row.sessions": "세션 {s}개", "row.calls": "{c}건",
     "cmd.unparsedShell": "단일 명령 없는 셸 블록", "cmd.inlineScript": "인라인 스크립트", "cmd.plusMore": "외 {n}개",
@@ -174,7 +187,6 @@ const MESSAGES = {
     "query.run": "질의 실행", "query.took": "{n}행 · {ms}ms", "query.cut": " · 앞 {n}행만 표시", "query.noRows": "결과가 없습니다.",
     "preset.top": "가장 많이 실패한 명령", "preset.bySessions": "세션 수로 본 실패", "preset.path": "복구 경로", "preset.datasets": "데이터셋별 세션",
     "footer.data": "데이터:", "footer.source": "소스와 재현 가능한 평가:",
-    "hero.mini": "에이전트는 이 알림과 과거 해결 기록을 함께 받습니다. 아무것도 막지 않습니다.",
     "sub.whenSum": "{a} – {b} · 실패한 호출 {n}건",
     "graph.hSessions": "세션 {n}개",
     "graph.aria": "세션 {n}개를 에이전트별로 모아 명령/도구, 공유된 실패로 연결한 그래프",
@@ -204,11 +216,13 @@ export function t(key, vars = {}) {
   return text.replace(/\{(\w+)\}/g, (_, k) => (k in vars ? String(vars[k]) : `{${k}}`));
 }
 
-/** Fill every element marked data-i18n (text) or data-i18n-html (trusted markup). */
+/** Fill every element marked data-i18n (text), data-i18n-html (trusted markup) or
+ * data-i18n-aria (its aria-label). */
 export function applyStatic(root = document) {
   document.documentElement.lang = lang;
   root.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   root.querySelectorAll("[data-i18n-html]").forEach((el) => { el.innerHTML = t(el.dataset.i18nHtml); });
+  root.querySelectorAll("[data-i18n-aria]").forEach((el) => { el.setAttribute("aria-label", t(el.dataset.i18nAria)); });
 }
 
 /** Switch language: remember it and reload, so every number and label is redrawn once. */

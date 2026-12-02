@@ -4,38 +4,33 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>faildex · the failures coding agents repeat</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23171717%22/%3E%3Ccircle cx=%2222%22 cy=%2222%22 r=%225%22 fill=%22%23e5484d%22/%3E%3C/svg%3E">
+<meta name="theme-color" content="#171613">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23171613%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%226%22 fill=%22%23f08a66%22/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=EB+Garamond:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Serif+KR:wght@600;700&display=swap">
 <style>
-  /* Layout: a quiet app shell. Result first, then the failures (list on the left, the
-     selected failure on the right), then the notice after a failure, the evaluation and a query
-     console. Neutral greys; red only for failures, green only for recoveries. */
+  /* One look, dark only, shared with the demo video: warm near-black, cream ink, a serif for
+     headlines and numbers. Every colour means one thing on the whole page: coral is a failure
+     (the "red" tokens), green a recovery on record, and each agent has its own colour.
+     Then the failures (list, then the selected one), the notice after a failure, the
+     evaluation and a query console. */
   :root {
-    --bg: #fafafa; --surface: #ffffff; --raised: #f5f5f5; --ink: #171717; --body: #525252; --muted: #767676;
-    --line: #ebebeb; --line-strong: #dedede; --red: #dc2626; --red-bar: #dc2626; --red-soft: #fee2e2; --red-border: #fca5a5; --red-ink: #991b1b;
-    --green: #16a34a; --green-bar: #16a34a; --green-soft: #dcfce7; --green-border: #86efac; --green-ink: #166534; --focus: #0a72ef; --term: #171717; --term-ink: #ededed;
-    --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
-    --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    color-scheme: light;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      --bg: #0a0a0a; --surface: #111111; --raised: #191919; --ink: #ededed; --body: #a3a3a3; --muted: #8a8a8a;
-      --line: #232323; --line-strong: #2e2e2e; --red: #ef4444; --red-bar: #ef4444; --red-soft: #3b1214; --red-border: #b91c1c; --red-ink: #fca5a5;
-      --green: #22c55e; --green-bar: #22c55e; --green-soft: #0d2e1b; --green-border: #15803d; --green-ink: #86efac; --focus: #52a8ff; --term: #000000; --term-ink: #ededed;
-      color-scheme: dark;
-    }
-  }
-  :root[data-theme="dark"] {
-    --bg: #0a0a0a; --surface: #111111; --raised: #191919; --ink: #ededed; --body: #a3a3a3; --muted: #8a8a8a;
-    --line: #232323; --line-strong: #2e2e2e; --red: #ef4444; --red-bar: #ef4444; --red-soft: #3b1214; --red-border: #b91c1c; --red-ink: #fca5a5;
-    --green: #22c55e; --green-bar: #22c55e; --green-soft: #0d2e1b; --green-border: #15803d; --green-ink: #86efac; --focus: #52a8ff; --term: #000000; --term-ink: #ededed;
+    --bg: #171613; --surface: #1f1e1a; --raised: #27251f; --ink: #ece7da; --body: #c9c2b1; --muted: #a39c8b;
+    --line: #37342c; --line-strong: #4a463b;
+    --red: #f08a66; --red-bar: #f08a66; --red-soft: #3a2219; --red-border: #7a3f2b; --red-ink: #f6b49b;
+    --green: #6fcf8f; --green-bar: #6fcf8f; --green-soft: #17301f; --green-border: #2f6b43; --green-ink: #a6e5b9;
+    --focus: #ece7da; --term: #11100d; --term-ink: #ece7da;
+    --a-codex: #8fa3b8; --a-claude: #b9a6e0; --a-cursor: #d6c28c; --a-agy: #e3a6c4;
+    --serif: "EB Garamond", "Noto Serif KR", Georgia, "Times New Roman", serif;
+    --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     color-scheme: dark;
   }
 
   * { box-sizing: border-box; }
+  /* Code is shown as typed: JetBrains Mono and Inter would draw "->" as an arrow. */
+  *, *::before, *::after { font-variant-ligatures: no-contextual !important; }
   html { scroll-behavior: smooth; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
   :lang(ko) body { word-break: keep-all; }
@@ -45,51 +40,79 @@
   .mono { font-family: var(--mono); }
   .wrap { max-width: 1200px; margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
 
-  /* top bar */
-  .bar { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: saturate(1.4) blur(10px); border-bottom: 1px solid var(--line); }
-  .bar .wrap { display: flex; align-items: center; gap: 18px; height: 56px; }
-  .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; letter-spacing: -0.02em; text-decoration: none; font-size: 16px; }
-  .brand i { width: 18px; height: 18px; border-radius: 5px; background: var(--ink); position: relative; display: block; }
-  .brand i::after { content: ""; position: absolute; right: 4px; bottom: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--red); }
-  .status { display: inline-flex; align-items: center; gap: 8px; font: 12.5px/1 var(--mono); color: var(--body); border: 1px solid var(--line); background: var(--surface); padding: 6px 10px; border-radius: 999px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .status b { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
-  .status.ready b { background: var(--green); }
+  /* top bar: the wordmark, a quiet status line, the sections and "EN · KO" */
+  .bar { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 90%, transparent); backdrop-filter: saturate(1.2) blur(10px); border-bottom: 1px solid var(--line); }
+  .bar .wrap { display: flex; align-items: center; gap: 22px; height: 58px; }
+  .brand { font: 600 24px/1 var(--serif); letter-spacing: -0.01em; text-decoration: none; color: var(--ink); padding-bottom: 3px; }
+  .status { display: inline-flex; align-items: center; gap: 7px; font: 11.5px/1 var(--mono); color: var(--muted); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .status b { width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); flex: none; }
+  .status.ready b { background: var(--muted); }
   .status-short { display: none; }
-  @media (max-width: 640px) { .bar .wrap { gap: 10px; } .status-long { display: none; } .status-short { display: inline; } }
-  nav { margin-left: auto; display: flex; gap: 4px; }
-  nav a { text-decoration: none; color: var(--body); font-size: 14px; padding: 6px 10px; border-radius: 8px; }
-  nav a:hover { color: var(--ink); background: var(--raised); }
-  .lang { position: relative; flex: none; }
-  .lang > button { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: var(--muted); font: 500 12px var(--mono); padding: 6px; border-radius: 6px; cursor: pointer; }
-  .lang > button:hover, .lang > button[aria-expanded="true"] { color: var(--ink); background: var(--raised); }
-  .lang > button:focus-visible, .lang li:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
-  .lang svg { width: 15px; height: 15px; }
-  .lang ul { position: absolute; right: 0; top: calc(100% + 6px); margin: 0; padding: 4px; list-style: none; min-width: 140px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .12); z-index: 50; }
-  .lang li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 10px; border-radius: 6px; font-size: 13px; color: var(--body); cursor: pointer; }
-  .lang li:hover, .lang li:focus { background: var(--raised); color: var(--ink); outline: none; }
-  .lang li[aria-selected="true"] { color: var(--ink); font-weight: 600; }
-  .lang li[aria-selected="true"]::after { content: "✓"; font-size: 12px; }
+  @media (max-width: 640px) { .bar .wrap { gap: 12px; } .status-long { display: none; } .status-short { display: inline; } }
+  nav { margin-left: auto; display: flex; gap: 2px; }
+  nav a { text-decoration: none; color: var(--muted); font-size: 13.5px; padding: 6px 8px; border-radius: 6px; }
+  nav a:hover { color: var(--ink); }
+  .lang { display: inline-flex; align-items: center; gap: 1px; flex: none; font: 500 12px/1 var(--mono); color: var(--line-strong); }
+  .lang button { border: 0; background: none; color: var(--muted); font: inherit; letter-spacing: 0.05em; padding: 7px 5px; border-radius: 6px; cursor: pointer; }
+  .lang button:hover { color: var(--ink); }
+  .lang button[aria-pressed="true"] { color: var(--ink); cursor: default; }
   .progress { height: 2px; background: transparent; }
-  .progress span { display: block; height: 2px; width: 0; background: var(--ink); transition: width .2s ease, opacity .4s ease; }
+  .progress span { display: block; height: 2px; width: 0; background: var(--muted); transition: width .2s ease, opacity .4s ease; }
   @media (max-width: 860px) { nav a:not(.gh) { display: none; } }
 
-  /* hero: one crisp sentence, the notice example with when it shows, and one next-step line */
-  .hero { padding: 16px 0 12px; }
+  /* hero: the headline, what the agent sees after the failure, one number; on the right the
+     failure behind that notice, one dot per earlier session, and the session failing now */
+  .hero { display: grid; grid-template-columns: minmax(0, 38fr) minmax(0, 62fr); gap: 24px 36px; align-items: center; padding: 44px 0 64px; }
+  .hero-text { display: grid; gap: 26px; align-content: center; min-width: 0; }
   .eyebrow { font-size: 12.5px; color: var(--muted); margin: 0 0 6px; }
-  h1 { font-size: clamp(24px, 2.9vw, 33px); line-height: 1.1; letter-spacing: -0.03em; font-weight: 600; margin: 0; max-width: 100%; text-wrap: balance; }
-  h1 span { color: var(--muted); }
-  .lede { color: var(--body); font-size: 15px; line-height: 1.48; max-width: 78ch; margin: 8px 0 0; }
-  .mini { margin-top: 12px; background: var(--term); color: var(--term-ink); border-radius: 12px; padding: 11px 16px; font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
-  .mini-when { font: 600 12px/1.35 var(--sans); color: #e5e5e5; margin-bottom: 5px; letter-spacing: 0.01em; }
-  .mini-hook { color: #fca5a5; white-space: pre-wrap; }
-  .mini-cap { margin-top: 5px; color: #a3a3a3; font: 12.5px/1.4 var(--sans); }
-  .hero-foot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 18px; margin-top: 10px; }
-  .start { display: inline-block; font-weight: 600; color: var(--ink); text-decoration: none; border-bottom: 1.5px solid var(--ink); padding-bottom: 2px; font-size: 14px; }
-  .start:hover { opacity: 0.8; }
-  .hero-meta { font-size: 12.5px; color: var(--muted); margin: 0; font-variant-numeric: tabular-nums; }
+  h1 { font: 600 clamp(40px, 4.4vw, 58px)/1.02 var(--serif); letter-spacing: -0.012em; margin: 0; max-width: 100%; text-wrap: balance; }
+  h1 span { display: block; margin-top: 16px; font: 400 16.5px/1.5 var(--sans); letter-spacing: 0; color: var(--muted); max-width: 34ch; text-wrap: pretty; }
+  :lang(ko) h1 { font-size: clamp(32px, 3.3vw, 42px); line-height: 1.25; letter-spacing: -0.02em; }
+  .notice { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--red); border-radius: 3px 10px 10px 3px; padding: 14px 16px 15px; font: 12.5px/1.6 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+  .notice .n-prompt { color: var(--muted); }
+  .notice .n-err { color: var(--muted); margin-top: 2px; }
+  .notice .n-hook { color: var(--red); margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+  .notice .n-hook code { font: inherit; color: color-mix(in srgb, var(--red) 58%, var(--muted)); }
+  .stat { display: grid; gap: 8px; text-decoration: none; color: var(--ink); justify-self: start; }
+  .stat-num { font: 600 66px/0.9 var(--serif); letter-spacing: -0.01em; font-variant-numeric: lining-nums tabular-nums; }
+  .stat-label { color: var(--muted); font-size: 14px; line-height: 1.45; max-width: 36ch; }
+  .stat:hover .stat-label { color: var(--ink); }
+  .hero-graph { position: relative; margin: 0; min-width: 0; }
+  .hero-svg { aspect-ratio: 720 / 560; }
+  .hero-svg svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .hero-svg text { font-family: var(--sans); }
+  .hero-svg .sig { font-family: var(--mono); }
+  .hero-svg .halo { paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; }
+  .hero-svg .hair { stroke: var(--muted); stroke-opacity: .3; stroke-width: .8; }
+  .hero-svg .dot { stroke: var(--bg); stroke-width: 1.5; }
+  .hero-svg .dot:hover, .hero-svg .dot:focus { stroke: var(--ink); stroke-width: 1.6; outline: none; }
+  .hero-svg .hub { cursor: pointer; }
+  .hero-svg .hub:focus { outline: none; }
+  .hero-svg .hub .ring { fill: none; stroke: var(--red); stroke-opacity: .55; }
+  .hero-svg .hub:hover .ring, .hero-svg .hub:focus-visible .ring { stroke: var(--ink); stroke-opacity: 1; stroke-width: 1.6; }
+  .hero-svg .cluster { opacity: .42; transition: opacity .2s ease; }
+  .hero-svg .cluster:hover, .hero-svg .cluster:focus-visible { opacity: .95; }
+  .hero-svg .way { fill: none; stroke: var(--green); stroke-width: 1.4; }
+  .hero-svg .now-line { stroke: var(--a-claude); stroke-width: 1.4; stroke-dasharray: 4 5; }
+  .hero-svg .now { fill: var(--bg); stroke: var(--a-claude); stroke-width: 1.6; stroke-dasharray: 3 2.4; }
+  .hero-tip { position: absolute; z-index: 2; pointer-events: none; transform: translate(-50%, calc(-100% - 10px)); background: var(--surface); border: 1px solid var(--line-strong); color: var(--ink); font: 12px/1.3 var(--sans); padding: 5px 8px; border-radius: 6px; white-space: nowrap; }
+  .hero-legend { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 16px; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
+  .hero-legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .hero-legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+  .hero-legend i.lg-way { width: 16px; height: 0; border-radius: 0; border-top: 1.5px solid var(--green); }
+  .hero-legend i.lg-now { background: transparent; border: 1.5px dashed var(--a-claude); width: 9px; height: 9px; }
+  .hero-legend .lg-hint { color: var(--muted); opacity: .8; }
+  .hero-svg.enter .dot, .hero-svg.enter .hair { animation: rise .5s ease both; animation-delay: calc(var(--i, 0) * 22ms); }
+  .hero-svg.enter .cluster { animation: fade .8s ease .3s both; }
+  .hero-svg.enter .live { animation: fade .5s ease .75s both; }
+  .hero.ready .n-hook { animation: fade .5s ease 1.05s both; }
+  @keyframes rise { from { opacity: 0; } }
+  @keyframes fade { from { opacity: 0; } }
+  @media (max-width: 960px) { .hero { grid-template-columns: minmax(0, 1fr); padding: 32px 0 48px; } .hero-legend { justify-content: flex-start; } }
+  @media (max-width: 640px) { .hero-svg { aspect-ratio: 360 / 330; } .stat-num { font-size: 56px; } }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
   .result { padding: 26px 26px 22px; }
-  .result-num { font-size: 64px; line-height: 1; font-weight: 600; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+  .result-num { font: 600 72px/1 var(--serif); letter-spacing: -0.01em; font-variant-numeric: lining-nums tabular-nums; }
   .result-label { margin: 8px 0 18px; color: var(--body); }
   .meter { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--raised); gap: 2px; }
   .meter span { display: block; height: 100%; transition: width .6s cubic-bezier(.2,.7,.2,1); width: 0; }
@@ -98,22 +121,24 @@
   .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
   .result hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0 16px; }
   .result-sub { display: flex; align-items: baseline; gap: 10px; }
-  .result-sub strong { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .result-sub strong { font: 600 30px/1 var(--serif); font-variant-numeric: lining-nums tabular-nums; }
   .result-sub span { color: var(--body); font-size: 14px; }
   .caveat { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); }
 
   /* steps: a numbered rail on the left ties the page into one reading line */
-  section.chapter { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 0 22px; scroll-margin-top: 64px; }
+  #top { scroll-margin-top: 80px; }
+  section.chapter { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 0 22px; scroll-margin-top: 66px; }
   .rail { position: relative; display: flex; justify-content: center; }
   .rail::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--line); }
-  .rail span { position: sticky; top: 76px; z-index: 1; width: 32px; height: 32px; margin-top: 2px; border-radius: 50%; background: var(--ink); color: var(--bg); font: 600 14px/32px var(--sans); text-align: center; }
-  .appendix .rail span { background: var(--surface); color: var(--muted); border: 1px solid var(--line-strong); line-height: 30px; }
+  .rail span { position: sticky; top: 78px; z-index: 1; width: 32px; height: 32px; margin-top: 2px; border-radius: 50%; background: var(--bg); color: var(--ink); border: 1px solid var(--line-strong); font: 600 17px/30px var(--serif); text-align: center; }
+  .appendix .rail span { color: var(--muted); }
   .chapter .body { padding: 0 0 72px; min-width: 0; }
   .chapter:last-child .rail::before { bottom: auto; height: 34px; }
   @media (max-width: 640px) { .tl-box { display: none; } section.chapter { grid-template-columns: minmax(0, 1fr); } .rail { justify-content: flex-start; margin-bottom: 8px; } .rail::before { display: none; } .rail span { position: static; width: 28px; height: 28px; font-size: 13px; line-height: 28px; } .detail { padding: 16px; } .picker { flex-wrap: wrap; width: 100%; } .picker select { width: 100%; max-width: 100%; } }
   .head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 10px 20px; margin-bottom: 10px; }
   .head > div { flex: 1 1 420px; min-width: 0; }
-  .head h2 { font-size: 24px; letter-spacing: -0.025em; font-weight: 600; margin: 0; line-height: 1.22; }
+  .head h2 { font: 600 31px/1.15 var(--serif); letter-spacing: -0.008em; margin: 0; text-wrap: balance; }
+  :lang(ko) .head h2 { font-size: 26px; line-height: 1.3; letter-spacing: -0.02em; }
   .head p { margin: 5px 0 0; color: var(--body); max-width: 76ch; font-size: 14.5px; }
   .takeaway { margin: 0 0 10px; padding: 9px 14px; border-radius: 10px; background: var(--raised); color: var(--ink); font-size: 14.5px; line-height: 1.45; }
   .takeaway code, .next code { font: 0.92em var(--mono); }
@@ -122,7 +147,7 @@
   .ghost { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 6px 10px; font-size: 13px; color: var(--body); cursor: pointer; white-space: nowrap; }
   .ghost:hover { color: var(--ink); border-color: var(--line-strong); }
   pre.cypher { margin: 0 0 16px; padding: 14px 16px; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; font: 12.5px/1.6 var(--mono); color: var(--body); overflow-x: auto; white-space: pre; }
-  nav a.on { color: var(--ink); background: var(--raised); }
+  nav a.on { color: var(--ink); box-shadow: inset 0 -1px 0 var(--ink); border-radius: 0; }
   .picker { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--body); min-width: 0; max-width: 100%; }
   .picker select { min-width: 0; max-width: min(420px, 100%); font: 13px var(--mono); color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 8px; }
   .proof { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.3fr); gap: 16px; align-items: start; }
@@ -142,7 +167,7 @@
   .frow:hover { background: var(--raised); border-color: var(--line-strong); }
   .frow.green:hover { border-left-color: var(--green-bar); }
   .frow.red:hover { border-left-color: var(--red-bar); }
-  .frow[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--ink); background: var(--raised); }
+  .frow[aria-pressed="true"] { box-shadow: 0 0 0 1px var(--ink); background: var(--raised); }
   .frow-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
   .cmd-pill { display: inline-flex; align-items: center; font: 600 12.5px/1.2 var(--mono); padding: 3px 8px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line-strong); color: var(--ink); white-space: nowrap; }
   .frow-count { margin-left: auto; font: 600 13.5px/1.2 var(--sans); font-variant-numeric: tabular-nums; color: var(--ink); white-space: nowrap; }
@@ -213,9 +238,9 @@
   .tries button:hover { color: var(--ink); border-color: var(--line-strong); }
   .note { font-size: 13.5px; color: var(--body); margin: 16px 0 0; }
   .term { background: var(--term); color: var(--term-ink); border-radius: 14px; padding: 18px 20px; font: 13.5px/1.65 var(--mono); min-height: 190px; border: 1px solid var(--line); overflow-wrap: anywhere; }
-  .term .dim { color: #8b8b8b; font-family: var(--sans); font-size: 14px; }
-  .term .hook { color: #f3a3a6; }
-  .term .quiet { color: #7fd6a8; }
+  .term .dim { color: var(--muted); font-family: var(--sans); font-size: 14px; }
+  .term .hook { color: var(--red); }
+  .term .quiet { color: var(--ink); }
 
   /* evaluation */
   .eval { display: grid; gap: 10px; }
@@ -250,44 +275,42 @@
 
   footer { border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; padding: 24px 0 48px; }
   footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
-  @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 </style>
 </head>
 <body>
 <header class="bar">
   <div class="wrap">
-    <a class="brand" href="#top" aria-label="faildex home"><i></i>faildex</a>
+    <a class="brand" href="#top" aria-label="faildex home">faildex</a>
     <span class="status" id="status"><b></b><span class="status-long" id="status-text" data-i18n="status.loading">Loading Relate WebAssembly…</span><span class="status-short" id="status-short">…</span></span>
     <nav aria-label="Sections">
       <a href="#failures" data-i18n="nav.failures">1 Failures</a><a href="#failure" data-i18n="nav.failure">2 One failure</a><a href="#check" data-i18n="nav.check">3 Notice</a><a href="#evaluation" data-i18n="nav.evaluation">4 Proof</a><a href="#query" data-i18n="nav.query">Query</a>
       <a class="gh" href="https://github.com/dtype2100/faildex">GitHub</a>
     </nav>
-    <div class="lang" id="lang">
-      <button type="button" id="lang-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Language" title="Language">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
-        <span id="lang-code"></span>
-      </button>
-      <ul role="listbox" id="lang-list" aria-label="Language" hidden></ul>
-    </div>
+    <div class="lang" id="lang" role="group" data-i18n-aria="lang.label" aria-label="Language"></div>
   </div>
   <div class="progress"><span id="progress"></span></div>
 </header>
 
 <main class="wrap" id="top">
-  <section class="hero">
-    <p class="eyebrow" data-i18n="hero.eyebrow">faildex · coding agent failure index · 422 public sessions</p>
-    <h1 data-i18n-html="hero.title">Coding agents repeat the same failures. <span>faildex tells them what other sessions saw, right after the failure.</span></h1>
-    <p class="lede" data-i18n="hero.lede"></p>
-    <div class="mini" aria-label="What the agent sees">
-      <div class="mini-when" data-i18n="hero.when">WHEN SHOWN · Right after a shell command fails the way it failed in other sessions</div>
-      <div class="mini-cmd">● Bash(git status)</div>
-      <div class="mini-hook" id="mini-hook">…</div>
-      <div class="mini-cap" data-i18n="hero.mini">The agent receives this notice and past fixes in context; nothing is blocked.</div>
+  <section class="hero" id="hero" aria-labelledby="hero-title">
+    <div class="hero-text">
+      <h1 id="hero-title" data-i18n-html="hero.title">Agents fail the same way twice. <span>faildex tells them what other sessions saw, right after the failure.</span></h1>
+      <div class="notice" role="group" data-i18n-aria="hero.notice" aria-label="What the agent sees right after the failure">
+        <div><span class="n-prompt">$</span> <span id="hero-cmd">git status</span></div>
+        <div class="n-err" id="hero-err">…</div>
+        <div class="n-hook" id="mini-hook"></div>
+      </div>
+      <a class="stat" href="#evaluation">
+        <span class="stat-num" id="hero-rate">—</span>
+        <span class="stat-label" id="hero-stat">…</span>
+      </a>
     </div>
-    <div class="hero-foot">
-      <a class="start" href="#failures" data-i18n="hero.start">Below: top recurring failures — click any row to see how sessions recovered ↓</a>
-      <p class="hero-meta" id="hero-meta"></p>
-    </div>
+    <figure class="hero-graph" id="hero-graph">
+      <div class="hero-svg" id="hero-svg"></div>
+      <div class="hero-tip" id="hero-tip" hidden></div>
+      <figcaption class="hero-legend" id="hero-legend"></figcaption>
+    </figure>
   </section>
 
   <section class="chapter" id="failures">
@@ -397,27 +420,15 @@
 
 <script type="module">
 import init, { RelateDb } from "./vendor/relate.js";
-import { load, run, evaluate, notices, shellSig, Q, lineNotices, cellText, commandLabel, shownRows } from "./graph.js";
+import { load, run, evaluate, notices, shellSig, Q, lineNotices, cellText, commandLabel, shownRows, RECOVERY_HOPS } from "./graph.js";
 import { LANGS, applyStatic, lang, switchTo, t } from "./i18n.js";
 
 applyStatic();
 {
-  // Language: a small globe menu in the top bar, closed by default.
-  const btn = document.getElementById("lang-btn"), list = document.getElementById("lang-list");
-  document.getElementById("lang-code").textContent = lang.toUpperCase();
-  list.innerHTML = Object.entries(LANGS).map(([k, v]) => `<li role="option" tabindex="-1" data-lang="${k}" aria-selected="${k === lang}">${v}</li>`).join("");
-  const items = [...list.querySelectorAll("li")];
-  const open = (yes) => { list.hidden = !yes; btn.setAttribute("aria-expanded", String(yes)); if (yes) (items.find((li) => li.dataset.lang === lang) || items[0]).focus(); };
-  const pick = (li) => { open(false); if (li && li.dataset.lang !== lang) switchTo(li.dataset.lang); else btn.focus(); };
-  btn.addEventListener("click", () => open(list.hidden));
-  list.addEventListener("click", (e) => pick(e.target.closest("li")));
-  list.addEventListener("keydown", (e) => {
-    const i = items.indexOf(document.activeElement);
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
-    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(document.activeElement); }
-    else if (e.key === "Escape" || e.key === "Tab") { open(false); btn.focus(); }
-  });
-  document.addEventListener("click", (e) => { if (!list.hidden && !e.target.closest("#lang")) open(false); });
+  // Language: "EN · KO" in the top bar; the other one reloads the page in that language.
+  const box = document.getElementById("lang");
+  box.innerHTML = Object.entries(LANGS).map(([k, v]) => `<button type="button" data-lang="${k}" lang="${k}" title="${v}" aria-pressed="${k === lang}">${k.toUpperCase()}</button>`).join('<span aria-hidden="true">·</span>');
+  box.addEventListener("click", (e) => { const b = e.target.closest("button[data-lang]"); if (b && b.dataset.lang !== lang) switchTo(b.dataset.lang); });
 }
 
 const $ = (id) => document.getElementById(id);
@@ -425,9 +436,13 @@ const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const LOCALE = lang === "ko" ? "ko-KR" : "en-US";
 const pct = (a, b) => (b ? `${((100 * a) / b).toFixed(1)}%` : "—");
 const fmt = (n) => Number(n).toLocaleString(LOCALE);
-const AGENT = { codex: "Codex", "claude-code": "Claude Code", cursor: "Cursor" };
+const AGENT = { codex: "Codex", "claude-code": "Claude Code", cursor: "Cursor", antigravity: "Antigravity" };
+// One colour per agent, the same everywhere on the page (the legends say which).
+const AGENT_COLOR = { codex: "var(--a-codex)", "claude-code": "var(--a-claude)", cursor: "var(--a-cursor)", antigravity: "var(--a-agy)" };
+const agentColor = (a) => AGENT_COLOR[a] || "var(--muted)";
 const DATASET = { "codex-trajectories": "Codex", wisp: "Claude Code" };
 const day = (ts) => new Date(ts).toLocaleDateString(LOCALE, { month: "short", day: "numeric", timeZone: "UTC" });
+const fullDay = (ts) => new Date(ts).toLocaleDateString(LOCALE, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 const paint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
 document.querySelectorAll("[data-show]").forEach((b) => {
@@ -467,13 +482,14 @@ async function main() {
   $("sources").innerHTML = data.sources.map((s) => `<a href="${esc(s.url)}">${esc(s.repo)}</a> (${esc(s.license)})`).join(", ");
 
   const recurringCount = run(db, Q.recurringCount)[0].n;
-  $("hero-meta").textContent = t("hero.meta", { s: fmt(counts.Session), c: fmt(counts.Call), n: fmt(recurringCount) });
 
   // ---- the result
   await paint();
   const scores = evaluate(db, data.sources);
   const all = scores[scores.length - 1];
   $("r-rate").textContent = pct(all.recurring, all.failures);
+  $("hero-rate").textContent = pct(all.recurring, all.failures);
+  $("hero-stat").textContent = t("hero.statOf", { r: all.recurring, f: all.failures });
   $("r-seen").style.width = `${(100 * all.recurring) / all.failures}%`;
   $("r-new").style.width = `${(100 * (all.failures - all.recurring)) / all.failures}%`;
   $("r-legend").innerHTML = `<span><i style="background:var(--red)"></i>${t("result.seen", { n: all.recurring })}</span><span><i style="background:var(--line-strong)"></i>${t("result.new", { n: all.failures - all.recurring })}</span><span>${t("result.of", { n: all.failures })}</span>`;
@@ -609,7 +625,7 @@ async function main() {
     const d = new Date(tMin); d.setUTCDate(1); d.setUTCHours(0, 0, 0, 0);
     while (d.getTime() <= tMax) { if (d.getTime() >= tMin) months.push(new Date(d)); d.setUTCMonth(d.getUTCMonth() + 1); }
     const axis = months.map((m) => { const x = xOf(m.toISOString(), w, 90); return `<line x1="${x}" x2="${x}" y1="12" y2="${h - 14}" stroke="var(--line)"/><text x="${x + 4}" y="${h - 2}" font-size="10" fill="var(--muted)">${m.toLocaleDateString(LOCALE, { month: "short", timeZone: "UTC" })}</text>`; }).join("");
-    const lanes = rows.map((a) => `<text x="0" y="${y[a] + 3.5}" font-size="10.5" fill="var(--body)">${AGENT[a]}</text><line x1="90" x2="${w - 4}" y1="${y[a]}" y2="${y[a]}" stroke="var(--line)"/>`).join("");
+    const lanes = rows.map((a) => `<text x="0" y="${y[a] + 3.5}" font-size="10.5" fill="${agentColor(a)}">${AGENT[a]}</text><line x1="90" x2="${w - 4}" y1="${y[a]}" y2="${y[a]}" stroke="var(--line)"/>`).join("");
     const dots = list.map((o) => `<circle cx="${xOf(o.ts, w, 90).toFixed(1)}" cy="${y[o.agent] ?? 30}" r="4.5" fill="var(--red)" fill-opacity=".8" stroke="var(--surface)" stroke-width="1.5"/>`).join("");
     const ends = `<text x="90" y="${h - 2}" font-size="10" fill="var(--muted)">${day(new Date(tMin).toISOString())}</text><text x="${w - 4}" y="${h - 2}" font-size="10" fill="var(--muted)" text-anchor="end">${day(new Date(tMax).toISOString())}</text>`;
     return `<div class="tl-box"><svg class="timeline" viewBox="0 0 ${w} ${h}" role="img" aria-label="When this failure happened">${axis}${ends}${lanes}${dots}</svg></div>`;
@@ -706,13 +722,8 @@ async function main() {
 
     const agentNodes = agents.map((a) => {
       const [x, y] = agentPos[a.agent];
-      const dark = a.agent === "codex";
-      const fill = dark ? "var(--ink)" : "var(--surface)";
-      const ink = dark ? "var(--bg)" : "var(--ink)";
-      const sub = dark ? "var(--bg)" : "var(--body)";
-      const stroke = "var(--ink)";
       const name = AGENT[a.agent] || a.agent;
-      return `<g><rect x="${x - aw / 2}" y="${(y - ah / 2).toFixed(1)}" width="${aw}" height="${ah}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="1.4"/><text x="${x}" y="${(y - 3).toFixed(1)}" font-size="12" font-weight="600" text-anchor="middle" fill="${ink}">${esc(name)}</text><text x="${x}" y="${(y + 13).toFixed(1)}" font-size="10.5" text-anchor="middle" fill="${sub}" opacity=".85">${esc(t("graph.agentLine", { s: a.sessions.size, c: a.calls }))}</text></g>`;
+      return `<g><rect x="${x - aw / 2}" y="${(y - ah / 2).toFixed(1)}" width="${aw}" height="${ah}" rx="10" fill="var(--surface)" stroke="${agentColor(a.agent)}" stroke-width="1.4"/><text x="${x}" y="${(y - 3).toFixed(1)}" font-size="12" font-weight="600" text-anchor="middle" fill="${agentColor(a.agent)}">${esc(name)}</text><text x="${x}" y="${(y + 13).toFixed(1)}" font-size="10.5" text-anchor="middle" fill="var(--body)">${esc(t("graph.agentLine", { s: a.sessions.size, c: a.calls }))}</text></g>`;
     }).join("");
 
     const cmdNodes = cmds.map((c, ci) => {
@@ -720,14 +731,13 @@ async function main() {
       return `<g><title>${esc(c.title)}</title><rect x="${x - cw / 2}" y="${(y - ch / 2).toFixed(1)}" width="${cw}" height="${ch}" rx="8" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1.2"/><text x="${x}" y="${(y - 3).toFixed(1)}" font-size="11.5" font-weight="600" text-anchor="middle" fill="var(--ink)">${esc(c.label)}</text><text x="${x}" y="${(y + 13).toFixed(1)}" font-size="10" text-anchor="middle" fill="var(--body)">${esc(t("graph.cmdLine", { s: c.sessions, c: c.calls }))}</text></g>`;
     }).join("");
 
-    const center = `<g><title>${t("graph.failure")} (ErrorSig)</title><circle cx="${fx}" cy="${H / 2}" r="22" fill="var(--red-bar)"/><text x="${fx}" y="${H / 2 + 4}" font-size="11.5" font-weight="600" text-anchor="middle" fill="#fff">${totalCalls}</text><text x="${fx}" y="${H / 2 + 36}" font-size="10.5" text-anchor="middle" fill="var(--body)">${esc(t("graph.hSessions", { n: totalSessions }))}</text></g>`;
+    const center = `<g><title>${t("graph.failure")} (ErrorSig)</title><circle cx="${fx}" cy="${H / 2}" r="22" fill="var(--red-bar)"/><text x="${fx}" y="${H / 2 + 4}" font-size="11.5" font-weight="600" text-anchor="middle" fill="var(--bg)">${totalCalls}</text><text x="${fx}" y="${H / 2 + 36}" font-size="10.5" text-anchor="middle" fill="var(--body)">${esc(t("graph.hSessions", { n: totalSessions }))}</text></g>`;
     const heads = `<text x="${ax}" y="16" font-size="10.5" text-anchor="middle" fill="var(--muted)">${esc(t("graph.colAgents"))}</text><text x="${cx}" y="16" font-size="10.5" text-anchor="middle" fill="var(--muted)">${esc(t("graph.colCmds"))}</text><text x="${fx}" y="16" font-size="10.5" text-anchor="middle" fill="var(--muted)">${esc(t("graph.colFailure"))}</text>`;
     const svg = `<svg class="graph" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t("graph.aria", { n: totalSessions }))}">${heads}${agentToCmd}${cmdToFail}${agentNodes}${cmdNodes}${center}</svg>`;
 
     const agentLegend = agents.map((a) => {
       const name = AGENT[a.agent] || a.agent;
-      const style = a.agent === "codex" ? "background:var(--ink)" : "border:1.5px solid var(--ink);background:var(--surface)";
-      return `<span><i style="${style};border-radius:3px"></i>${esc(t("graph.legendAgent", { agent: name }))}</span>`;
+      return `<span><i style="background:${agentColor(a.agent)};border-radius:50%"></i>${esc(t("graph.legendAgent", { agent: name }))}</span>`;
     }).join("");
     const legend = `<div class="legend" style="padding:0 12px 10px">${agentLegend}<span><i style="border:1px solid var(--line-strong);background:var(--surface)"></i>${esc(t("graph.legendCmd"))}</span><span><i style="background:var(--red-bar);border-radius:50%"></i>${esc(t("graph.legendFail"))}</span></div>`;
 
@@ -796,10 +806,159 @@ async function main() {
   let checkFor = null;
   drawMap();
 
-  {
-    const g = notices(db, run, "git status")[0];
-    $("mini-hook").textContent = g ? `  ⎿ Error: ${g.known_failure}\n  ⎿ PostToolUseFailure:Bash says: ${g.notice}` : "";
+  // ---- the hero: the failure behind the notice on the left, one dot per earlier session that
+  // hit it (in its agent's colour), and the session that hits it now, drawn apart (hollow,
+  // dashed): it is not in the data and is not counted. Faint around it, the next failures by
+  // sessions, each with a green way out where the graph has a recovery on record.
+  const HERO_CMD = "git status";
+  // The hook's own lookup (Q.preflight), with each session's agent and failed calls.
+  const HERO_SESSIONS = `MATCH (k:Command {template: $command})<-[:RAN]-(f:Call)-[:FAILED_WITH]->(e:ErrorSig), (f)<-[:HAS_CALL]-(s:Session)
+RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
+  const hero = (() => {
+    const known = notices(db, run, HERO_CMD)[0];
+    if (!known) return null;
+    const bySession = new Map();
+    for (const r of run(db, HERO_SESSIONS, { command: HERO_CMD })) {
+      if ((shellSig(r.sig) || r.sig) !== known.known_failure) continue;
+      const s = bySession.get(r.session) || { session: r.session, agent: r.agent, ts: r.ts, sigs: new Set() };
+      if (r.ts && (!s.ts || r.ts < s.ts)) s.ts = r.ts;
+      s.sigs.add(r.sig);
+      bySession.set(r.session, s);
+    }
+    const sessions = [...bySession.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || (a.session < b.session ? -1 : 1));
+    const sigs = new Set(sessions.flatMap((s) => [...s.sigs]));
+    const others = recurring.map((r, i) => ({ r, i })).filter(({ r }) => !sigs.has(r.failure)).slice(0, 3).map(({ r, i }) => {
+      const agents = new Map();
+      for (const o of byFailure[r.failure] || []) if (!agents.has(o.session)) agents.set(o.session, o.agent);
+      const way = (recovered[r.failure] || 0) > 0 ? run(db, Q.recovery, { failure: r.failure })[0] || null : null;
+      return { r, i, way, sessions: [...agents.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([session, agent]) => ({ session, agent })) };
+    });
+    return { known, sessions, index: recurring.findIndex((r) => sigs.has(r.failure)), others };
+  })();
+  if (hero) {
+    $("hero-cmd").textContent = HERO_CMD;
+    $("hero-err").textContent = hero.known.known_failure;
+    // The hook's line word for word; only its quoted parts are set in a quieter tone.
+    $("mini-hook").innerHTML = hero.known.notice.split(/(`[^`]*`)/).map((p) => (p.startsWith("`") ? `<code>${esc(p)}</code>` : esc(p))).join("");
   }
+  const narrow = matchMedia("(max-width: 640px)");
+  // A fixed number in [0, 1) per text, so the drawing is the same on every load.
+  const hash01 = (text) => { let h = 2166136261; for (let k = 0; k < text.length; k++) { h ^= text.charCodeAt(k); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; };
+  const f1 = (v) => v.toFixed(1);
+  const shortSig = (sig, n) => { const head = sig.replace(/\s*\(.*$/, ""); return head !== sig && head.length <= n ? `${head}…` : cleanSig(sig, n); };
+  const whoHit = (list) => {
+    const by = new Map();
+    for (const s of list) by.set(s.agent, (by.get(s.agent) || 0) + 1);
+    const ranked = [...by.entries()].sort((a, b) => b[1] - a[1]);
+    return ranked.length === 1
+      ? t("hero.sessionsAll", { n: list.length, agent: AGENT[ranked[0][0]] || ranked[0][0] })
+      : t("hero.sessionsMix", { n: list.length, list: ranked.map(([a, k]) => `${AGENT[a] || a} ${k}`).join(" · ") });
+  };
+  let heroDrawn = false;
+  const drawHero = () => {
+    if (!hero) return;
+    const compact = narrow.matches;
+    const W = compact ? 360 : 720, H = compact ? 330 : 560;
+    const cx = compact ? 192 : 420, cy = compact ? 152 : 290;
+    const R = compact ? 100 : 180, spread = compact ? 14 : 28, hubR = compact ? 10 : 12;
+    const n = hero.sessions.length;
+    const dots = hero.sessions.map((s, i) => {
+      const a = -Math.PI / 2 + 0.35 + (2 * Math.PI * i) / n + (hash01(`${s.session}a`) - 0.5) * (Math.PI / n);
+      const r = R + (hash01(`${s.session}r`) - 0.5) * 2 * spread;
+      return { ...s, x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) };
+    });
+    const tipOf = (s) => t("hero.dot", { agent: AGENT[s.agent] || s.agent, date: s.ts ? fullDay(s.ts) : "—" });
+    const hairs = dots.map((d, i) => `<line class="hair" style="--i:${i};stroke:${agentColor(d.agent)};stroke-opacity:.42" x1="${f1(d.x)}" y1="${f1(d.y)}" x2="${cx}" y2="${cy}"/>`).join("");
+    const dotEls = dots.map((d, i) => `<circle class="dot" style="--i:${i}" cx="${f1(d.x)}" cy="${f1(d.y)}" r="${compact ? 4.2 : 4.8}" fill="${agentColor(d.agent)}" tabindex="${i ? -1 : 0}" role="img" aria-label="${esc(tipOf(d))}" data-tip="${esc(tipOf(d))}"/>`).join("");
+    const nowA = (-150 * Math.PI) / 180, nowR = compact ? 146 : 276;
+    const nx = cx + nowR * Math.cos(nowA), ny = cy + nowR * Math.sin(nowA);
+    const len = Math.hypot(cx - nx, cy - ny), ex = cx - ((cx - nx) / len) * (hubR + 8), ey = cy - ((cy - ny) / len) * (hubR + 8);
+    // On a phone the ring comes close, so the label starts at the left edge, clear of its dots.
+    const now = `<g class="live"><title>${esc(t("hero.nowTitle"))}</title><line class="now-line" x1="${f1(nx)}" y1="${f1(ny)}" x2="${f1(ex)}" y2="${f1(ey)}"/><circle class="now" cx="${f1(nx)}" cy="${f1(ny)}" r="${compact ? 6 : 7}"/><text class="halo" x="${f1(compact ? 6 : nx)}" y="${f1(ny - 16)}" font-size="${compact ? 11.5 : 13}" text-anchor="${compact ? "start" : "middle"}" fill="var(--a-claude)">${esc(t("hero.now"))}</text></g>`;
+    const who = whoHit(hero.sessions);
+    const hubLabel = t("hero.hub", { sig: hero.known.known_failure, who });
+    // Its label sits inside the ring; on a phone, under it, clear of the dots. The clear shapes
+    // make the whole failure and its label one button, and never cover a dot.
+    const ly = compact ? cy + R + spread + 24 : cy + hubR + 27;
+    const hub = `<g class="hub" role="button" tabindex="0" data-i="${hero.index}" aria-label="${esc(hubLabel)}"><title>${esc(hubLabel)}</title><circle cx="${cx}" cy="${cy}" r="${hubR + 12}" fill="transparent"/><rect x="${cx - 112}" y="${ly - 16}" width="224" height="42" fill="transparent"/><circle class="ring" cx="${cx}" cy="${cy}" r="${hubR + 6}"/><circle cx="${cx}" cy="${cy}" r="${hubR}" fill="var(--red)"/><text class="sig halo" x="${cx}" y="${ly}" font-size="${compact ? 11.5 : 12.5}" text-anchor="middle" fill="var(--ink)">${esc(shortSig(hero.known.known_failure, 30))}</text><text class="halo" x="${cx}" y="${ly + 18}" font-size="${compact ? 11.5 : 12.5}" text-anchor="middle" fill="var(--muted)">${esc(who)}</text></g>`;
+    const spots = [[118, 468], [628, 92], [640, 478]];
+    const clusters = compact ? "" : hero.others.map((o, k) => {
+      const [x, y] = spots[k];
+      const m = o.sessions.length, rad = 13 + 3.3 * Math.sqrt(m);
+      const pts = o.sessions.map((s, j) => {
+        const a = (2 * Math.PI * j) / m + (hash01(`${s.session}c`) - 0.5) * (Math.PI / m);
+        const r = rad * (0.72 + 0.28 * hash01(`${s.session}d`));
+        return { ...s, x: x + r * Math.cos(a), y: y + r * Math.sin(a) };
+      });
+      // A way out: one step per call until the same command worked, outward from the failure.
+      let way = "";
+      if (o.way) {
+        const hops = Math.max(1, Math.min(RECOVERY_HOPS, o.way.calls_until_it_worked));
+        const dir = Math.atan2(y - cy, x - cx);
+        const at = (h) => [x + (rad + 8 + 13 * h) * Math.cos(dir), y + (rad + 8 + 13 * h) * Math.sin(dir)];
+        const steps = Array.from({ length: hops }, (_, h) => at(h + 1));
+        way = `<polyline class="way" points="${[[x, y], ...steps].map(([a, b]) => `${f1(a)},${f1(b)}`).join(" ")}"/>`
+          + steps.map(([a, b], h) => (h === hops - 1 ? `<circle cx="${f1(a)}" cy="${f1(b)}" r="3.6" fill="var(--green)"/>` : `<circle cx="${f1(a)}" cy="${f1(b)}" r="2.6" fill="var(--bg)" stroke="var(--green)" stroke-width="1.2"/>`)).join("");
+      }
+      const label = o.way
+        ? t("hero.clusterWay", { sig: o.r.failure, n: o.r.sessions, h: RECOVERY_HOPS })
+        : t("hero.cluster", { sig: o.r.failure, n: o.r.sessions });
+      return `<g class="cluster hub" role="button" tabindex="0" data-i="${o.i}" aria-label="${esc(label)}"><title>${esc(label)}</title><circle cx="${x}" cy="${y}" r="${f1(rad + 6)}" fill="transparent"/>${pts.map((p) => `<line class="hair" x1="${f1(p.x)}" y1="${f1(p.y)}" x2="${x}" y2="${y}"/>`).join("")}${way}${pts.map((p) => `<circle cx="${f1(p.x)}" cy="${f1(p.y)}" r="2.3" fill="${agentColor(p.agent)}"/>`).join("")}<circle cx="${x}" cy="${y}" r="5" fill="var(--red)"/></g>`;
+    }).join("");
+    $("hero-svg").innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(t("hero.aria", { who }))}">${clusters}${hairs}${now}${hub}${dotEls}</svg>`;
+    const agents = [...new Set([...hero.sessions, ...(compact ? [] : hero.others.flatMap((o) => o.sessions))].map((s) => s.agent))];
+    $("hero-legend").innerHTML = [
+      ...agents.map((a) => `<span><i style="background:${agentColor(a)}"></i>${esc(AGENT[a] || a)}</span>`),
+      `<span><i class="lg-now"></i>${esc(t("legend.now"))}</span>`,
+      `<span><i style="background:var(--red)"></i>${esc(t("legend.failure"))}</span>`,
+      ...(!compact && hero.others.some((o) => o.way) ? [`<span><i class="lg-way"></i>${esc(t("legend.wayOut"))}</span>`] : []),
+      `<span class="lg-hint">${esc(t("legend.click"))}</span>`,
+    ].join("");
+    $("hero-svg").classList.toggle("enter", !heroDrawn);
+    $("hero").classList.add("ready");
+    heroDrawn = true;
+  };
+  {
+    const box = $("hero-svg"), tip = $("hero-tip"), fig = $("hero-graph");
+    const show = (el) => {
+      const r = el.getBoundingClientRect(), b = fig.getBoundingClientRect();
+      tip.textContent = el.dataset.tip;
+      tip.style.left = `${r.left + r.width / 2 - b.left}px`;
+      tip.style.top = `${r.top - b.top}px`;
+      tip.hidden = false;
+    };
+    const hide = () => { tip.hidden = true; };
+    box.addEventListener("pointerover", (e) => { const d = e.target.closest(".dot"); if (d) show(d); });
+    // Leaving a dot with the pointer goes back to the dot that has keyboard focus, if any.
+    const focused = () => { const f = document.activeElement; return f && box.contains(f) && f.classList.contains("dot") ? f : null; };
+    box.addEventListener("pointerout", (e) => { if (e.target.closest(".dot")) { const f = focused(); if (f) show(f); else hide(); } });
+    // A dot focused by Tab, the arrow keys or a tap keeps its tooltip, and becomes the tab stop.
+    box.addEventListener("focusin", (e) => { const d = e.target.closest(".dot"); if (d) { box.querySelectorAll(".dot").forEach((x) => { x.tabIndex = x === d ? 0 : -1; }); show(d); } });
+    box.addEventListener("focusout", hide);
+    const smooth = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+    // A failure in the graph: follow it in Step 2 (the list there has the 15 biggest).
+    const follow = (i) => {
+      if (i >= 0) { select(i); $("failure").scrollIntoView({ behavior: smooth() }); }
+      else { checkFor(HERO_CMD); $("check").scrollIntoView({ behavior: smooth() }); }
+    };
+    box.addEventListener("click", (e) => { const h = e.target.closest(".hub"); if (h) follow(Number(h.dataset.i)); });
+    box.addEventListener("keydown", (e) => {
+      const d = e.target.closest(".dot");
+      const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+      if (d && (e.key in by || e.key === "Home" || e.key === "End")) {
+        // One tab stop for all dots; the arrow keys move between them.
+        e.preventDefault();
+        const all = [...box.querySelectorAll(".dot")], i = all.indexOf(d);
+        const j = e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : (i + by[e.key] + all.length) % all.length;
+        all[j].focus();
+        return;
+      }
+      const h = e.target.closest(".hub");
+      if (h && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); follow(Number(h.dataset.i)); }
+    });
+  }
+  drawHero();
+  narrow.addEventListener("change", drawHero);
 
   // ---- the notice right after a failure
   const templates = run(db, Q.templates).map((r) => r.template).filter((t) => t && !t.startsWith("<"));
@@ -858,7 +1017,8 @@ async function main() {
   const spy = new IntersectionObserver((entries) => {
     for (const e of entries) if (e.isIntersecting) links.forEach((a) => a.classList.toggle("on", a.getAttribute("href") === `#${e.target.id}`));
   }, { rootMargin: "-40% 0px -55% 0px" });
-  document.querySelectorAll("section.chapter").forEach((sec) => spy.observe(sec));
+  // The hero too, so scrolling back to the top clears the mark.
+  document.querySelectorAll("section.chapter, #hero").forEach((sec) => spy.observe(sec));
 
   // ---- query console
   const presets = {
