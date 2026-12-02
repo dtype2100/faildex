@@ -144,3 +144,18 @@ def test_mcp_recurring_attaches_no_template_across_a_swap(store, tmp_path, monke
     rules = {r["failure"]: r["rule"] for r in mcp_server.recurring(store, 10)}
     act = next(rule for sig, rule in rules.items() if "unknown field" in sig)
     assert FIX not in act and NONE_EN in act
+
+
+def test_attaching_reads_nothing_when_every_failure_has_a_recovery(store, monkeypatch):
+    """agy review 2 of PR #63 (P2-2): a template words only a failure with no recovery on
+    record, so failures that all have one need neither the hints' units nor the rows."""
+    from collections import Counter
+
+    from faildex import autorule
+    from faildex.insight import Failure, attach_templates
+
+    item = Failure(sig="x failed", kind="text", fixes=Counter({"y": 2}), recovered=2)
+    monkeypatch.setattr(autorule, "template_units", lambda db, found: 1 / 0)
+    attach_templates(None, store, [item], ("fp", {"calls": {}}))
+    assert item.template is None
+

@@ -785,8 +785,10 @@ def attach_templates(db, store, items, generation: tuple[str | None, dict | None
     for item in items:
         item.template = None
     fingerprint, found = generation
-    if not items or not found:
-        return  # nothing to word, or no hints of this store: no need to read its rows
+    if not found or not any(not item.fix and item.sig not in SHELL_FIXES for item in items):
+        # No hints of this store, or every failure has a recovery on record or the shell
+        # cure (`Failure.rule` words those without a template): no need to read its rows.
+        return
     from faildex import index
     from faildex.autorule import template_units
 
