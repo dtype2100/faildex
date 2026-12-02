@@ -432,13 +432,16 @@ within the next 5 calls; "21 of 38 recoveries" says how many of those took the s
 the Action line. The Action says "retry" only for failures that pass on their own
 (timeouts, refused or reset connections, rate limits and server errors, locks); for any
 other failure it says to fix the cause before running the command again. A zsh glob or
-`=` failure gets its fixed cure: quote the word. A failure faildex can write an exact fix for
-(see [automatic rules](#automatic-rules)) gets that fix as its Action, in the MCP tools'
-`rule` and in the rule `--approve` writes, never "no recovery on record yet; stop and
-check", as long as the store's hints can be used (after a full `faildex ingest`); without
-them every failure keeps that wording. A rule a rules file already holds in the old wording
-stays as it is: approving again skips a failure the file has a rule for, so delete that
-rule's lines from the file first, then approve it again.
+`=` failure gets its fixed cure: quote the word. A failure with no recovery on record, for which
+the store's hints give exactly one exact fix (see [automatic rules](#automatic-rules)),
+gets that fix as its Action and in the MCP tools' `rule`, instead of "no recovery on record
+yet; stop and check". That needs hints made for the store as it is (after a full `faildex
+ingest`); without them each failure is worded as it was before. A failure with a
+recovery on record keeps that recovery as its Action. `--approve` writes the exact automatic
+rule, the one `--auto` would write, for any failure with exactly one exact fix. A rule a
+rules file already holds in the old wording stays as it is: approving again skips a failure
+the file has a rule for, so delete that rule's lines from the file first, then approve it
+again.
 `--evidence` prints the evidence pointers (up to 3 sessions) in full.
 
 #### Automatic rules

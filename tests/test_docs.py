@@ -450,8 +450,21 @@ def test_readme_says_when_the_template_wording_applies_and_how_to_update_old_rul
         ("README.ko.md", "힌트", "지운 뒤 다시 승인"),
     ):
         text = (ROOT / name).read_text(encoding="utf-8")
-        anchor = "gets that fix as its Action" if name == "README.md" else "그 교정을 할 일로"
+        anchor = "gets that fix as its Action" if name == "README.md" else "기록된 복구가 없고"
         start = text.index(anchor)
         part = " ".join(text[start : start + 900].split())
         assert hints in part and redo in part, name
+
+
+def test_readme_limits_the_template_wording_to_failures_without_a_recovery():
+    """Review 2 of PR #63 (Codex P2-4): the template fix is the Action only for a failure
+    with no recovery on record and exactly one template fix; a recorded recovery stays the
+    Action; without hints the wording is what it was."""
+    for name, needles in (
+        ("README.md", ("no recovery on record, for which", "exactly one", "recovery on record keeps")),
+        ("README.ko.md", ("기록된 복구가 없고", "하나뿐인", "기록된 복구가 있는 실패는")),
+    ):
+        text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+        for needle in needles:
+            assert needle in text, (name, needle)
 
