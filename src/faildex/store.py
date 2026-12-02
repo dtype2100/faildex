@@ -702,6 +702,15 @@ def refuse_non_store(path: Path) -> None:
     if not path.exists() or is_faildex_store(path):
         return
     if not path.is_dir() or any(path.iterdir()):
+        mark = path / SWAP_MARK
+        if (
+            os.path.lexists(mark)
+            and looks_like_store(path)
+            and _manifest_parts(path) is not None
+            and store_entries(path)[1] == [SWAP_MARK]
+        ):
+            # A store but for a `.faildex-swap.json` of the user's: name that file.
+            raise ForeignSwapMark(mark)
         raise NotAStore(path)
 
 

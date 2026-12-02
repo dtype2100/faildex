@@ -12,13 +12,16 @@ def _build_store(args: argparse.Namespace) -> int:
     import relate
 
     from faildex.build import build_store, report
-    from faildex.store import NotAStore
+    from faildex.store import ForeignSwapMark, NotAStore
 
     where = _display_store_path(args.out)
     try:
         result = build_store(args.data, args.out)
     except NotAStore:
         print(t("err.prefix", message=t("err.build_not_a_store", where=where)))
+        return 1
+    except ForeignSwapMark as err:
+        print(t("err.prefix", message=t("err.foreign_swap_mark", path=err.args[0])))
         return 1
     except FileNotFoundError as err:
         print(t("err.prefix", message=err))
@@ -679,6 +682,9 @@ def _ingest_logs(args: argparse.Namespace) -> int:
         refuse_non_store(args.store)  # before reading every log, not after
     except NotAStore:
         print(t("err.prefix", message=t("err.not_a_store", where=where)))
+        return 1
+    except ForeignSwapMark as err:
+        print(t("err.prefix", message=t("err.foreign_swap_mark", path=err.args[0])))
         return 1
     except OSError as err:  # a store folder this user cannot read
         reason = err.strerror or err

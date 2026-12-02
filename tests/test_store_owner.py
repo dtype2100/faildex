@@ -332,11 +332,18 @@ def test_the_kept_note_says_what_could_not_be_proven(data_dir, tmp_path, capsys)
 
 
 def test_a_listed_file_whose_hash_differs_stays(tmp_path, capsys):
-    """Listed by path, but its content changed: the list proves nothing about it."""
+    """Listed by path and size, but its content is not what was listed: only the SHA-256
+    tells them apart, and the list proves nothing about it."""
+    import hashlib
+
     out = _ingested(tmp_path / "store", capsys)
     (out / "notes.txt").write_text("listed later by hand\n", encoding="utf-8")
+    other = b"LISTED LATER BY HAND\n"
+    assert len(other) == (out / "notes.txt").stat().st_size
     listed = json.loads((out / FILES_LIST).read_text(encoding="utf-8"))
-    listed["files"].append({"path": "notes.txt", "size": 3, "sha256": "0" * 64})
+    listed["files"].append(
+        {"path": "notes.txt", "size": len(other), "sha256": hashlib.sha256(other).hexdigest()}
+    )
     (out / FILES_LIST).write_text(json.dumps(listed), encoding="utf-8")
     assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
     assert (_kept(tmp_path) / "notes.txt").read_text(encoding="utf-8") == "listed later by hand\n"
@@ -358,9 +365,17 @@ def test_a_list_that_is_not_in_faildex_s_form_proves_nothing(tmp_path, capsys):
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_listed_path_that_is_a_symlink_stays(tmp_path, capsys):
     out = _ingested(tmp_path / "store", capsys)
+    import hashlib
+
     target = tmp_path / "outside.txt"
     target.write_text("outside\n", encoding="utf-8")
     (out / "link.txt").symlink_to(target)
+    data = target.read_bytes()  # listed exactly as the file the link points to
+    listed = json.loads((out / FILES_LIST).read_text(encoding="utf-8"))
+    listed["files"].append(
+        {"path": "link.txt", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    )
+    (out / FILES_LIST).write_text(json.dumps(listed), encoding="utf-8")
     assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
     assert (_kept(tmp_path) / "link.txt").is_symlink() and target.is_file()
 
@@ -424,3 +439,42 @@ def test_finder_files_where_relate_writes_go_with_the_old_store(tmp_path, capsys
     assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".store.old-")]
     _no_finder_file_in(out)
+
+
+# --- review 2 of PR #63 (Codex P2): an unmarked store with a swap mark of the user's ------
+
+
+def _unmarked(out: Path) -> Path:
+    """A store of before faildex's mark: only Relate's files, no mark, no list."""
+    (out / ".faildex-store").unlink()
+    (out / FILES_LIST).unlink()
+    return out
+
+
+def test_an_unmarked_store_with_a_user_s_swap_mark_names_it_on_ingest(tmp_path, capsys):
+    out = _unmarked(_ingested(tmp_path / "store", capsys))
+    (out / ".faildex-swap.json").write_bytes(b'{"note": "mine"}')
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 1
+    said = capsys.readouterr().out
+    assert str(out / ".faildex-swap.json") in said and "move it away or delete it" in said
+    assert (out / ".faildex-swap.json").read_bytes() == b'{"note": "mine"}'
+
+
+def test_an_unmarked_store_with_a_user_s_swap_mark_names_it_on_build(data_dir, tmp_path, capsys):
+    out = tmp_path / "store"
+    build.build_store(data_dir, out)
+    _unmarked(out)
+    (out / ".faildex-swap.json").write_bytes(b'{"note": "mine"}')
+    code, said = _build(data_dir, out, capsys)
+    assert code == 1
+    assert str(out / ".faildex-swap.json") in said.out and "move it away or delete it" in said.out
+
+
+def test_an_unmarked_old_store_is_replaced_and_leaves_nothing(tmp_path, capsys):
+    """agy P2-1: a store of before the mark (Relate's files only, Finder's at the top)
+    is proven Relate's file by file and leaves no old folder behind."""
+    out = _unmarked(_ingested(tmp_path / "store", capsys))
+    (out / ".DS_Store").write_bytes(BUD1)
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".store.old-")]
+
