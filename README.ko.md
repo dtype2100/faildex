@@ -14,10 +14,12 @@ macOS와 Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 faildex demo
 ```
 
-Windows는 [설치](#설치)의 PowerShell 한 줄을 쓰세요.
+가운데 줄은 지금 터미널의 PATH에 faildex를 올립니다. 설치 스크립트 자체는 셸 파일을 고치지
+않습니다. Windows는 [설치](#설치)의 PowerShell 한 줄을 쓰세요.
 
 ![faildex 브라우저 데모: "Coding agents repeat the same failures. faildex tells them what other sessions saw, right after the failure." 제목, `git status`가 실패한 직후 Claude Code에 뜨는 알림 예시("PostToolUseFailure:Bash says: faildex: `git status` failed with `fatal: not a git repository …` in 24 earlier sessions; no recovery on record."), 되풀이된 실패를 세션 수 길이와 복구 기록 여부 색으로 보여 주는 막대 목록](docs/images/overview.jpg)
 
@@ -329,23 +331,31 @@ CLI 확인, 기본 경로 적재, 임시 프로필의 `link`·`link --remove`가
 
 ### 저장소에서 직접
 
-필요한 것: Python 3.10 이상과 uv. CI에서 macOS, Linux, Windows로 시험합니다.
+필요한 것: git, Python 3.10 이상, [uv](https://docs.astral.sh/uv/getting-started/installation/).
+CI에서 macOS, Linux, Windows로 시험합니다.
 
 ```bash
 git clone https://github.com/dtype2100/faildex && cd faildex
-make setup     # 의존성과 비밀 정보 검사 훅
-make demo      # 같은 데모를 커밋된 스토어로
-make eval      # 평가 표만
-make test      # 테스트 160개 이상
-make install   # 이 저장소를 `faildex` 명령으로 PATH에 올림
+make setup
+make demo
+make eval
+make test
+make install
 ```
+
+`make setup`은 의존성과 비밀 정보 검사 훅을 설치하고, `make demo`는 같은 데모를 커밋된 스토어로
+보여 주고, `make eval`은 평가 표만 출력하고, `make test`는 테스트 1,300개 이상을 돌리고(약 6분),
+`make install`은 이 저장소를 `faildex` 명령으로 PATH에 올립니다.
 
 공개 데이터셋으로 스토어를 다시 만들기(내려받기 약 120MB):
 
 ```bash
-make data          # 두 데이터셋을 고정된 리비전으로 내려받음
-make build-store   # store/를 쓰고 노드 수, 크기, 메모리를 출력
+make data
+make build-store
 ```
+
+`make data`는 두 데이터셋을 고정된 리비전으로 내려받고, `make build-store`는 `store/`를 쓰고 노드 수,
+크기, 메모리를 출력합니다.
 
 `faildex build-store`는 `--out`을 주지 않으면 `./store`에 씁니다. 그 자리의 빈 폴더나 faildex의
 스토어만 바꿔 넣습니다. faildex가 쓴 스토어(`build-store`와 `ingest`는 스토어마다 faildex가 정한
@@ -365,9 +375,12 @@ faildex가 쓰지 않은 `.faildex-swap.json`이 있으면 교체가 그 이름�
 브라우저 데모를 로컬에서 실행하기(`npm pack` 한 번에 Node 필요):
 
 ```bash
-make site      # 스토어를 site/data.json으로 내보내고 Relate WebAssembly를 받음
-make serve     # http://localhost:8765
+make site
+make serve
 ```
+
+`make site`는 스토어를 `site/data.json`으로 내보내고 Relate WebAssembly를 받으며, `make serve`는
+페이지를 http://localhost:8765 에서 엽니다.
 
 페이지는 그래프를 Relate WebAssembly 안에서 다시 만들고 평가를 브라우저에서 다시
 계산해 같은 80/117에 도달합니다. 패널마다 "Cypher 보기" 버튼으로 뒤에 있는 질의를 볼 수
@@ -592,8 +605,12 @@ PowerShell, 다른 하나는 Linux의 bash라서 둘 다에 나오는 실패가 
 
 ## AI 사용
 
-이 프로젝트는 AI 코딩 에이전트와 함께 만들었습니다. 구현은 Claude Code(Claude), 독립
-코드 검토는 Codex가 맡았습니다. 설계 결정, 데이터 선택, 결과 검토는 작성자가 했습니다.
+이 프로젝트는 작성자의 지시에 따라 AI 코딩 에이전트가 만들었습니다. 코드·테스트·문서·데모 영상의
+대부분은 Claude Code(Claude)가 썼고, Antigravity(Gemini)와 Codex가 일부 변경을 쓰고 독립 코드
+검토를 맡았습니다. 아이디어·데이터·설계는 작성자가 정했고 결과도 작성자가 확인했습니다. 쓴 외부
+코드와 도구: Relate(relate-db 1.0.1, 그리고 `make site`가 `site/vendor`에 넣는 WebAssembly 빌드,
+Apache-2.0), MCP Python SDK, 위에 적은 MIT 라이선스 Hugging Face 데이터셋 2개, uv, GitHub Actions,
+GitHub Pages. 데모 영상은 HyperFrames로 만들었습니다.
 
 ## 라이선스
 

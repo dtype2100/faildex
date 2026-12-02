@@ -14,10 +14,12 @@ On macOS and Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dtype2100/faildex/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 faildex demo
 ```
 
-On Windows, see [Install](#install) for the PowerShell line.
+The middle line puts faildex on this terminal's PATH; the installer itself edits no shell
+file. On Windows, see [Install](#install) for the PowerShell line.
 
 ![The faildex browser demo: "Coding agents repeat the same failures. faildex tells them what other sessions saw, right after the failure.", an example of the notice Claude Code shows right after `git status` fails ("PostToolUseFailure:Bash says: faildex: `git status` failed with `fatal: not a git repository …` in 24 earlier sessions; no recovery on record."), and the failures that came back, as bars sized by sessions and coloured by whether a recovery is on record](docs/images/overview.jpg)
 
@@ -338,23 +340,32 @@ all three installation methods, CLI checks, default ingest and isolated
 
 ### From a checkout
 
-Requirements: Python 3.10 or later and uv. Tested on macOS, Linux and Windows in CI.
+Requirements: git, Python 3.10 or later and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+Tested on macOS, Linux and Windows in CI.
 
 ```bash
 git clone https://github.com/dtype2100/faildex && cd faildex
-make setup     # dependencies and the secret-scan hook
-make demo      # the same demo, from the committed store
-make eval      # the evaluation table alone
-make test      # 160+ tests
-make install   # put this checkout on your PATH as `faildex`
+make setup
+make demo
+make eval
+make test
+make install
 ```
+
+`make setup` installs the dependencies and the secret-scan hook, `make demo` runs the same
+demo from the committed store, `make eval` prints the evaluation table alone, `make test`
+runs the 1,300+ tests (about 6 minutes) and `make install` puts this checkout on your PATH
+as `faildex`.
 
 Rebuild the store from the public datasets (about 120 MB of downloads):
 
 ```bash
-make data          # downloads the two datasets at pinned revisions
-make build-store   # writes store/ and prints node counts, size and memory
+make data
+make build-store
 ```
+
+`make data` downloads the two datasets at pinned revisions; `make build-store` writes
+`store/` and prints node counts, size and memory.
 
 `faildex build-store` writes `./store` unless you give `--out`. It replaces only an empty
 folder or a store of faildex's there: one it wrote (`build-store` and `ingest` leave a
@@ -378,9 +389,12 @@ away or delete.
 Run the browser demo locally (needs Node for one `npm pack`):
 
 ```bash
-make site      # exports the store to site/data.json and fetches Relate WebAssembly
-make serve     # http://localhost:8765
+make site
+make serve
 ```
+
+`make site` exports the store to `site/data.json` and fetches Relate WebAssembly; `make serve`
+serves the page at http://localhost:8765.
 
 The page rebuilds the graph inside Relate WebAssembly and recomputes the
 evaluation in the browser; it arrives at the same 80 of 117. Every panel has a
@@ -630,9 +644,13 @@ your own logs to get yours.
 
 ## AI use
 
-This project was written with AI coding agents: Claude Code (Claude) for
-implementation and Codex for independent code review. The design decisions, the
-data choice and the review of results are the author's.
+This project was written with AI coding agents under the author's direction. Claude Code
+(Claude) wrote most of the code, tests, docs and the demo video; Antigravity (Gemini) and
+Codex wrote some changes and did the independent code reviews. The author chose the idea,
+the data and the design, and checked the results. Third-party code and tools: Relate
+(relate-db 1.0.1, and its WebAssembly build, which `make site` puts in `site/vendor`;
+Apache-2.0), the MCP Python SDK, the two MIT-licensed Hugging Face datasets listed above,
+uv, GitHub Actions and GitHub Pages; the demo video was made with HyperFrames.
 
 ## Licence
 
