@@ -263,3 +263,54 @@ def test_a_valid_mark_is_what_mark_store_writes(tmp_path):
     mark_store(out)
     assert is_faildex_store(out)
     assert os.path.isfile(out / STORE_MARK) and not os.path.islink(out / STORE_MARK)
+
+
+# --- PR #63 review 1 (P1): a folder goes only when it is Relate's or emptied by proof ------
+
+
+@pytest.mark.parametrize("folder", ["my-empty-dir", "nodes/my-sub"])
+def test_ingest_keeps_an_empty_user_folder_and_names_it(tmp_path, capsys, folder):
+    out = _ingested(tmp_path / "store", capsys)
+    (out / folder).mkdir(parents=True)
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+    said = capsys.readouterr()
+    kept = _kept(tmp_path)
+    assert (kept / folder).is_dir()
+    assert "kept" in said.err and folder in said.err
+
+
+def test_build_keeps_an_empty_user_folder_and_names_it(data_dir, tmp_path, capsys):
+    out = tmp_path / "store"
+    build.build_store(data_dir, out)
+    (out / "my-empty-dir").mkdir()
+    code, said = _build(data_dir, out, capsys)
+    assert code == 0 and "my-empty-dir" in said.err
+    assert (_kept(tmp_path) / "my-empty-dir").is_dir()
+
+
+def test_an_empty_folder_inside_a_user_folder_stays_even_read_only(tmp_path, capsys):
+    out = _ingested(tmp_path / "store", capsys)
+    (out / "mine" / "inner").mkdir(parents=True)
+    if os.name != "nt":
+        (out / "mine").chmod(0o555)
+    try:
+        assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+        kept = _kept(tmp_path)
+        assert (kept / "mine" / "inner").is_dir()
+    finally:
+        for p in tmp_path.rglob("mine"):
+            p.chmod(0o755)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are a Windows thing")
+def test_a_junction_in_the_store_is_never_followed_nor_removed(tmp_path, capsys):
+    import _winapi
+
+    outside = tmp_path / "outside"
+    (outside / "empty").mkdir(parents=True)
+    (outside / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+    out = _ingested(tmp_path / "store", capsys)
+    _winapi.CreateJunction(str(outside), str(out / "linked"))
+    assert main(["ingest", *CLAUDE, "--store", str(out)]) == 0
+    assert (outside / "empty").is_dir() and (outside / ".DS_Store").is_file()
+    assert "linked" in capsys.readouterr().err

@@ -270,9 +270,21 @@ def _regular(path: Path) -> bool:
         return False
 
 
-def _real_dir(path: Path) -> bool:
+def _junction(path: Path) -> bool:
+    """A Windows junction: a folder that is a link to another folder (never followed)."""
+    if hasattr(os.path, "isjunction"):  # Python 3.12+
+        return os.path.isjunction(path)
     try:
-        return stat.S_ISDIR(os.lstat(path).st_mode)
+        tag = getattr(os.lstat(path), "st_reparse_tag", 0)
+    except OSError:
+        return False
+    return tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def _real_dir(path: Path) -> bool:
+    """A folder itself: not a symlink to one, not a Windows junction."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode) and not _junction(path)
     except OSError:
         return False
 
@@ -557,53 +569,75 @@ def _proven(old, full, rel, listed, parts, token) -> bool:
     return False
 
 
+# The folders Relate makes in a store; only these, and folders emptied by deleting proven
+# files, are ever removed from an old store folder.
+RELATE_DIRS = frozenset({"nodes", "relationships", "wal", ".cypherlite", ".cypherlite/schema"})
+
+
 def clear_set_aside(old: Path, token: str | None = None) -> list[str]:
     """After a swap: delete from the old store folder only the files `proven_files` proves
-    faildex's or Relate's, then the folders that are left empty, then the folder. Returns
-    what stayed, for the caller to name; the folder then stays where it is."""
+    faildex's or Relate's; then a folder only when it is one Relate makes (`RELATE_DIRS`)
+    or held proven files, and only once empty; then the old folder itself. Any other folder,
+    an empty one included, stays and is named. Returns what stayed, for the caller to name;
+    the old folder then stays where it is."""
     old = Path(old)
     if not old.exists():
         return []
     proven, others = proven_files(old, token)
     for rel in proven:
         try:
-            _unlink_owned(old / rel)
+            _unlink_owned(old / rel, fixed=_fixed(rel.rsplit("/", 1)[0] if "/" in rel else ""))
         except OSError:
             others.append(rel)
-    for root, dirs, _names in sorted(os.walk(old, topdown=False), key=lambda w: -len(w[0])):
-        for name in dirs:
-            folder = Path(root) / name
-            if _real_dir(folder):
-                try:
-                    _rmdir_owned(folder)
-                except OSError:
-                    pass  # not empty: it holds what stays
+    held = {rel.rsplit("/", i)[0] for rel in proven for i in range(1, rel.count("/") + 1)}
+    folders = []
+    for root, dirs, _names in os.walk(old):
+        dirs[:] = [d for d in dirs if _real_dir(Path(root) / d)]
+        folders += [(Path(root) / d).relative_to(old).as_posix() for d in dirs]
+    for rel in sorted(folders, key=lambda r: -r.count("/")):  # deepest first
+        if rel in RELATE_DIRS or rel in held:
+            try:
+                _rmdir_owned(old / rel, fixed=_fixed(rel.rsplit("/", 1)[0] if "/" in rel else ""))
+            except OSError:
+                pass  # not empty: it holds what stays
+        elif not any(o == rel or o.startswith(rel + "/") for o in others):
+            others.append(rel)  # a folder of the user's, even an empty one, stays
     if not others:
         try:
-            _rmdir_owned(old)
+            _rmdir_owned(old, fixed=False)
         except OSError:
             others = sorted(e.name for e in os.scandir(old)) if old.exists() else []
     return sorted(set(others))
+
+
+def _fixed(rel: str) -> bool:
+    """The old store folder itself or one Relate makes: the only folders whose permissions
+    faildex changes to clear them (a copy of a read-only store keeps its permissions)."""
+    return rel == "" or rel in RELATE_DIRS
 
 
 def _writable_dir(folder: Path) -> None:
     os.chmod(folder, os.stat(folder).st_mode | stat.S_IWUSR | stat.S_IXUSR | stat.S_IRUSR)
 
 
-def _rmdir_owned(target: Path) -> None:
-    """Remove an emptied folder of a store: a read-only store's folders refuse that until
-    the folder around them may be written."""
+def _rmdir_owned(target: Path, fixed: bool) -> None:
+    """Remove an emptied folder of a store; when its parent is a store folder that refuses
+    it (a read-only store), make that parent writable first. Never any other folder."""
     try:
         target.rmdir()
     except PermissionError:
+        if not fixed:
+            raise
         _writable_dir(target.parent)
         target.rmdir()
 
 
-def _unlink_owned(target: Path) -> None:
+def _unlink_owned(target: Path, fixed: bool = True) -> None:
     try:
         target.unlink()
     except PermissionError:
+        if not fixed:
+            raise
         # A copy of a read-only store: its folder (and on Windows the file) refuse it.
         _writable_dir(target.parent)
         os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)
