@@ -923,9 +923,11 @@ RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
     const show = (el) => {
       const r = el.getBoundingClientRect(), b = fig.getBoundingClientRect();
       tip.textContent = el.dataset.tip;
-      tip.style.left = `${r.left + r.width / 2 - b.left}px`;
-      tip.style.top = `${r.top - b.top}px`;
       tip.hidden = false;
+      // Centred over the dot, but kept inside the figure: on a phone the ring reaches its edge.
+      const half = tip.offsetWidth / 2, x = r.left + r.width / 2 - b.left;
+      tip.style.left = `${Math.min(Math.max(x, half), b.width - half)}px`;
+      tip.style.top = `${r.top - b.top}px`;
     };
     const hide = () => { tip.hidden = true; };
     box.addEventListener("pointerover", (e) => { const d = e.target.closest(".dot"); if (d) show(d); });
