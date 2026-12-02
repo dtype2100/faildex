@@ -21,7 +21,7 @@ faildex demo
 The middle line puts faildex on this terminal's PATH; the installer itself edits no shell
 file. On Windows, see [Install](#install) for the PowerShell line.
 
-![The faildex browser demo: "Coding agents repeat the same failures. faildex tells them what other sessions saw, right after the failure.", an example of the notice Claude Code shows right after `git status` fails ("PostToolUseFailure:Bash says: faildex: `git status` failed with `fatal: not a git repository …` in 24 earlier sessions; no recovery on record."), and the failures that came back, as bars sized by sessions and coloured by whether a recovery is on record](docs/images/overview.jpg)
+![The faildex browser demo: the headline "Agents fail the same way twice.", the notice faildex gives right after `git status` fails ("faildex: `git status` failed with `fatal: not a git repository …` in 24 earlier sessions; no recovery on record."), "68.4%: 80 of 117 later failures had already happened in an earlier session", and a graph where that failure is one node joined to the 24 earlier sessions that hit it, all Codex, with a dashed node for the session failing now, which is not counted](docs/images/overview.jpg)
 
 *The browser demo rebuilds the graph from 422 public sessions inside Relate
 WebAssembly and recomputes every number on the page. Open it at
@@ -203,7 +203,7 @@ Select a failure in the browser demo to see when it happened, its neighbourhood
 in the graph (the sessions and commands that hit it), how sessions got past it,
 and the log lines behind it:
 
-<img src="docs/images/failure-detail.jpg" width="640" alt="Detail of the failure 'rg: regex parse error': 8 sessions, 12 failed calls, a timeline of when it happened, its neighbourhood in the graph, and recovery paths such as rg failing and then succeeding on the next call (8 times)">
+<img src="docs/images/failure-detail.jpg" width="640" alt="Detail of the failure 'rg: regex parse error': 8 sessions, 12 failed calls, 10 of them followed by the same command working within 5 calls; its neighbourhood in the graph (8 Codex sessions, then rg, then the failure); recovery paths such as rg failing and then succeeding on the next call (8 times); and a timeline of when it happened">
 
 ## How it uses Relate
 
@@ -399,9 +399,9 @@ make serve
 serves the page at http://localhost:8765.
 
 The page rebuilds the graph inside Relate WebAssembly and recomputes the
-evaluation in the browser; it arrives at the same 80 of 117. Every panel has a
-"Show Cypher" button with the queries behind it, and a console runs your own. The page is in English
-and Korean: pick one from the globe menu in the top bar, or open it with `?lang=ko`.
+evaluation in the browser; it arrives at the same 80 of 117. The "Show Cypher" buttons
+show the queries behind Steps 1 to 4, and a console runs your own. The page is in English
+and Korean: switch with EN · KO in the top bar, or open it with `?lang=ko`.
 
 Index your own logs. They stay on your machine, in `~/.faildex/store`. These are steps 3 to 5
 of [First install](#first-install-once-in-this-order), which says what each one changes:

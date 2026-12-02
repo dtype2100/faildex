@@ -21,7 +21,7 @@ faildex demo
 가운데 줄은 지금 터미널의 PATH에 faildex를 올립니다. 설치 스크립트 자체는 셸 파일을 고치지
 않습니다. Windows는 [설치](#설치)의 PowerShell 한 줄을 쓰세요.
 
-![faildex 브라우저 데모: "Coding agents repeat the same failures. faildex tells them what other sessions saw, right after the failure." 제목, `git status`가 실패한 직후 Claude Code에 뜨는 알림 예시("PostToolUseFailure:Bash says: faildex: `git status` failed with `fatal: not a git repository …` in 24 earlier sessions; no recovery on record."), 되풀이된 실패를 세션 수 길이와 복구 기록 여부 색으로 보여 주는 막대 목록](docs/images/overview.jpg)
+![faildex 브라우저 데모: "Agents fail the same way twice." 제목, `git status`가 실패한 직후 faildex가 주는 알림("faildex: `git status` failed with `fatal: not a git repository …` in 24 earlier sessions; no recovery on record."), "68.4%: 뒤 기간 실패 117건 중 80건은 앞선 세션에서 이미 일어났던 실패", 그리고 그 실패를 노드 하나로, 그 실패를 겪은 앞선 세션 24개(모두 Codex)를 점으로 이은 그래프. 지금 실패하는 세션은 점선 노드로 그리고 세지 않음](docs/images/overview.jpg)
 
 *브라우저 데모는 공개 세션 422개로 그래프를 Relate WebAssembly 안에서 다시 만들고
 화면의 모든 수치를 다시 계산합니다. <https://dtype2100.github.io/faildex/>에서 바로 열거나,
@@ -200,7 +200,7 @@ faildex는 이것을 다음 도구로 바꿉니다.
 브라우저 데모에서 실패를 고르면 언제 일어났는지, 그래프 속 이웃(그 실패를 겪은
 세션과 명령), 세션들이 어떻게 넘어갔는지, 근거가 된 로그 위치를 볼 수 있습니다.
 
-<img src="docs/images/failure-detail.jpg" width="640" alt="실패 'rg: regex parse error'의 상세: 세션 8개, 실패한 호출 12건, 발생 타임라인, 그래프 속 이웃, rg가 실패한 뒤 다음 호출에서 성공한 복구 경로(8회)">
+<img src="docs/images/failure-detail.jpg" width="640" alt="실패 'rg: regex parse error'의 상세: 세션 8개, 실패한 호출 12건, 그중 10건은 5번 호출 안에 같은 명령이 다시 성공함; 그래프 속 이웃(Codex 세션 8개, rg, 그 실패); 복구 경로(예: rg가 실패한 뒤 다음 호출에서 성공, 8회); 발생 타임라인">
 
 ## Relate를 어떻게 쓰나
 
@@ -385,9 +385,9 @@ make serve
 페이지를 http://localhost:8765 에서 엽니다.
 
 페이지는 그래프를 Relate WebAssembly 안에서 다시 만들고 평가를 브라우저에서 다시
-계산해 같은 80/117에 도달합니다. 패널마다 "Cypher 보기" 버튼으로 뒤에 있는 질의를 볼 수
+계산해 같은 80/117에 도달합니다. "Cypher 보기" 버튼으로 1~4단계 뒤에 있는 질의를 볼 수
 있고, 콘솔에서 직접 질의할 수 있습니다. 페이지는 영어와 한국어를 지원합니다. 상단의
-지구본 메뉴에서 고르거나 `?lang=ko`로 여세요.
+EN · KO로 바꾸거나 `?lang=ko`로 여세요.
 
 내 기록 적재하기. 기록은 내 컴퓨터의 `~/.faildex/store`에만 남습니다. 아래는
 [처음 설치할 때](#처음-설치할-때-한-번-이-순서대로)의 3~5단계이고, 단계마다 무엇이 바뀌는지는 그 절에 있습니다.
