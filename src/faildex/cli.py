@@ -894,9 +894,14 @@ def _report(args: argparse.Namespace) -> int:
     return 0
 
 
-# Two failed commands for the demo: one the public store has seen in other sessions, one
-# it has not.
+# Three failed commands for the demo, each with the error text rg, git and npm print: one
+# that earlier sessions in the public store got past, one they never did, and one no other
+# session had.
 DEMO_FAILURES = (
+    (
+        "rg 'fetch('",
+        "Exit code 2\nrg: regex parse error:\n    (?:fetch()\n    ^\nerror: unclosed group",
+    ),
     (
         "git status",
         "Exit code 128\nfatal: not a git repository (or any of the parent directories): .git",
@@ -928,10 +933,12 @@ def _demo(args: argparse.Namespace) -> int:
         for command, error in DEMO_FAILURES:
             said = _post_warning(db, failed_call(command, error, "demo"), 2)
             print(f"$ {command}")
-            print(f"  {error.splitlines()[-1]}")
+            for line in error.splitlines()[1:]:  # what the command printed after "Exit code"
+                print(f"  {line}")
             print(f"  {said[1]}" if said else t("demo.no_notice"))
         print(t("demo.eval"))
-        print(report(db))
+        print(report(db, with_replay=False))
+        print(t("demo.replay"))
     finally:
         db.close()
     print(t("demo.end"))

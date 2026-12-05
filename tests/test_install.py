@@ -38,6 +38,16 @@ def test_demo_runs_anywhere(tmp_path, monkeypatch, capsys):
     assert "faildex: `git status` failed with" in out
     assert "(no notice" in out
     assert "recurrence" in out
+    # Core review r1: the notice right after a failure comes first with a recovery on record,
+    # then with none, then silence; the earlier hook's replay is left to `faildex eval`.
+    assert (
+        "faildex: `rg` failed with `rg: regex parse error:` in 8 earlier sessions; "
+        "a later, changed call worked, so fix the cause before running it again." in out
+    )
+    assert out.index("$ rg 'fetch('") < out.index("$ git status") < out.index("$ npm test")
+    assert "  rg: regex parse error:\n      (?:fetch()\n      ^\n  error: unclosed group\n" in out
+    assert "Would the earlier hook have spoken?" not in out
+    assert "replayed by: faildex eval" in out
 
 
 def test_wheel_settings_ship_only_the_committed_store_files():

@@ -3,10 +3,27 @@
 **English** · [한국어](README.ko.md)
 
 A failure index for coding agents. faildex reads the session logs of Claude Code,
-Codex, Cursor and Antigravity into one embedded [Relate](https://github.com/relatedb/relate) graph,
-finds the failures that keep coming back across sessions, reads the way out off
-the graph, and, right after an agent's shell command fails a way other sessions
-already saw, tells it what they learned.
+Codex, Cursor and Antigravity into one embedded [Relate](https://github.com/relatedb/relate) graph
+and finds the failures that keep coming back across sessions. Right after a shell command
+fails in Claude Code the way it failed in other sessions, faildex tells the agent how many
+sessions hit it and how they got past it, as far as their logs show: a retry, a changed call
+of the same command, or another command run first. Approved rules hand the same to all four
+agents when a session starts. faildex keeps no raw commands, so it cannot say what the change
+was; it writes an exact fix only for errors that name it.
+
+For example, `faildex demo` on the public logs that ship with it:
+
+```text
+$ rg 'fetch('
+  rg: regex parse error:
+      (?:fetch()
+      ^
+  error: unclosed group
+  faildex: `rg` failed with `rg: regex parse error:` in 8 earlier sessions; a later, changed call worked, so fix the cause before running it again.
+```
+
+faildex keeps no raw commands, so it cannot say what to change in the pattern; Claude picks
+the change.
 
 Built for the Relate by Neo4j Hackathon.
 
@@ -21,7 +38,7 @@ faildex demo
 The middle line puts faildex on this terminal's PATH; the installer itself edits no shell
 file. On Windows, see [Install](#install) for the PowerShell line.
 
-![The faildex browser demo: the headline "Agents fail the same way twice.", the notice faildex gives right after `git status` fails ("faildex: `git status` failed with `fatal: not a git repository …` in 24 earlier sessions; no recovery on record."), "68.4%: 80 of 117 later failures had already happened in an earlier session", and a graph where that failure is one node joined to the 24 earlier sessions that hit it, all Codex, with a dashed node for the session failing now, which is not counted](docs/images/overview.jpg)
+![The faildex browser demo: the headline "Agents fail the same way twice."; the command `rg 'fetch('`, its error `rg: regex parse error:` and the notice faildex gives right after it ("faildex: `rg` failed with `rg: regex parse error:` in 8 earlier sessions; a later, changed call worked, so fix the cause before running it again."); "68.4%: 80 of 117 later failures had already happened in an earlier session, 48 of them with a way out on record"; and a graph where that failure is one node joined to the 8 earlier sessions that hit it, all Codex, with its most common way out on record in green (rg working again on the next call; 10 of 12 got past it within 5 calls), a dashed node for the Claude Code session failing now, which is not counted, and three other recurring failures drawn faint](docs/images/overview.jpg)
 
 *The browser demo rebuilds the graph from 422 public sessions inside Relate
 WebAssembly and recomputes every number on the page. Open it at
@@ -30,7 +47,7 @@ WebAssembly and recomputes every number on the page. Open it at
 ## How to use, in order
 
 Three parts: set faildex up once, in order; repeat two steps as new sessions pile
-up; then see the effect. `faildex help` prints the same steps in the terminal, and
+up; then inspect recurrence in your logs. `faildex help` prints the same steps in the terminal, and
 the end of `faildex --help` lists the first part. Each step below has the command to
 copy and what it changes. More on each command is under [Setup and run](#setup-and-run).
 
@@ -82,7 +99,7 @@ faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-What changes: `rules --auto` writes nothing and lists the rules faildex can write an exact fix for (seen in 3 or more sessions within 30 days), with why the others were left out; `--auto --approve` appends that whole list to `~/faildex-rules.md` (copy the command it prints: its `--expect` writes only the list you saw). `faildex rules` numbers every failure that recurred across sessions; `--approve` appends the ones you pick (here 1 and 3). The numbers are those of the list `faildex rules` printed with the same `--top` (10 by default): a number that is not in it, 0 or one given twice writes nothing and exits 2, and when every pick already has a rule in the file it exits 1. Until step 3 has made a store of your own, `faildex rules` lists the public demo logs and says so, and `--approve` and `--auto` write nothing from them: the rules file reaches your agents in step 5. See [automatic rules](#automatic-rules).
+What changes: `rules --auto` writes nothing and lists the rules faildex can write an exact fix for (seen in 3 or more sessions within 30 days of the store's latest call), with why the others were left out; `--auto --approve` appends that whole list to `~/faildex-rules.md` (copy the command it prints: its `--expect` writes only the list you saw). `faildex rules` numbers every failure that recurred across sessions; `--approve` appends the ones you pick (here 1 and 3). The numbers are those of the list `faildex rules` printed with the same `--top` (10 by default): a number that is not in it, 0 or one given twice writes nothing and exits 2, and when every pick already has a rule in the file it exits 1. Until step 3 has made a store of your own, `faildex rules` lists the public demo logs and says so, and `--approve` and `--auto` write nothing from them: the rules file reaches your agents in step 5. See [automatic rules](#automatic-rules).
 
 **5. Connect your agents**
 
@@ -137,7 +154,9 @@ faildex rules --approve 1 3 --to ~/faildex-rules.md
 
 What changes: look first, since the automatic list and the numbers change after an ingest. Approved rules reach every linked agent from its next session without running `faildex link` again; on Windows, where Antigravity got a copy instead of a link, run it again.
 
-### See the effect
+### Inspect recurrence in your logs
+
+These counts describe your logs; they do not establish an effect of notices or rules.
 
 **1. Score recurrence on your own logs**
 
@@ -177,9 +196,11 @@ the default applies; `faildex lang ko` leaves such a file as it is and asks you 
 
 ## Use case
 
-Coding agents do not remember. A session hits `fatal: not a git repository`,
-works out why, and the next session hits it again. Each agent keeps its own log
-format, so nothing carries over between sessions or between agents.
+Coding agents do not remember. A session's `rg` fails with `rg: regex parse error:`, a
+later, changed call of the same command works, and the next session hits the same error
+again: in the public logs, eight Codex sessions did, and after 10 of their 12 failed calls
+`rg` worked again within five calls. Each agent keeps its own log format, so nothing carries
+over between sessions or between agents.
 
 On the public session logs committed with this repository, **68% of the failures
 in the later sessions had already happened in an earlier session**, and for 60%
@@ -191,7 +212,7 @@ faildex turns it into three things:
 | You run | You get |
 |---|---|
 | `faildex rules` | Rule proposals for failures that recurred across sessions, each with the recovery on record and pointers to the log lines. Only the ones you approve are written to a rules file. `--auto` picks the ones faildex can write an exact fix for, so one command approves them all. |
-| `faildex hook` | A Claude Code `PostToolUseFailure` hook. Right after a shell command fails, when other sessions had the same failure of the same command, it shows a one-line notice in the session and gives Claude what they learned; otherwise it prints nothing. For Codex and Cursor it loads the approved rules when a session starts. |
+| `faildex hook` | A Claude Code `PostToolUseFailure` hook. Right after a shell command fails, when other sessions had the same failure of the same command, it shows a one-line notice in the session and gives Claude the precedent and how those sessions got past it; otherwise it prints nothing. For Codex and Cursor it loads the approved rules when a session starts; Antigravity gets them, with faildex's MCP server, through the plugin `faildex link` installs. |
 | `faildex mcp` | MCP tools `preflight`, `evidence` and `recurring`, so any MCP agent can ask before it acts. |
 | `faildex eval` | The numbers above, recomputed from the committed store. On your own store (`--store ~/.faildex/store`), which has no public datasets, the same split runs per agent. |
 | `faildex ingest` | Your own Claude Code, Codex CLI, Cursor and Antigravity logs in a private store on your machine (`~/.faildex/store`), which every command above then uses. |
@@ -203,7 +224,7 @@ Select a failure in the browser demo to see when it happened, its neighbourhood
 in the graph (the sessions and commands that hit it), how sessions got past it,
 and the log lines behind it:
 
-<img src="docs/images/failure-detail.jpg" width="640" alt="Detail of the failure 'rg: regex parse error': 8 sessions, 12 failed calls, 10 of them followed by the same command working within 5 calls; its neighbourhood in the graph (8 Codex sessions, then rg, then the failure); recovery paths such as rg failing and then succeeding on the next call (8 times); and a timeline of when it happened">
+<img src="docs/images/failure-detail.jpg" width="640" alt="Detail of the failure 'rg: regex parse error:': 8 sessions, 12 failed calls, 10 of them followed by the same command working within 5 calls; its neighbourhood in the graph (8 Codex sessions, then rg, then the failure); recovery paths: rg working again on the next call 7 times, one call later once (rg, then rg again), and after Get-Content or Get-ChildItem and two more calls once each; and a timeline of when it happened">
 
 ## How it uses Relate
 
@@ -240,7 +261,9 @@ What Relate is used for:
   read-only while an ingest is writing.
 - **One query layer for every surface.** `faildex rules`, the hook and the MCP
   tools call the same functions in [`insight.py`](src/faildex/insight.py), so
-  they cannot disagree.
+  they count the same way. The hook speaks on any precedent in two or more other
+  conversations; `faildex check` and MCP `preflight`, which answer when you ask about a
+  command, also need the failure in 3% of that command's runs.
 
 The schema is in [docs/schema.md](docs/schema.md). The graph never stores a raw
 command or raw output: commands become templates (`git push`), failures become

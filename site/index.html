@@ -66,7 +66,7 @@
   .hero-text { display: grid; gap: 26px; align-content: center; min-width: 0; }
   .eyebrow { font-size: 12.5px; color: var(--muted); margin: 0 0 6px; }
   h1 { font: 600 clamp(40px, 4.4vw, 58px)/1.02 var(--serif); letter-spacing: -0.012em; margin: 0; max-width: 100%; text-wrap: balance; }
-  h1 span { display: block; margin-top: 16px; font: 400 16.5px/1.5 var(--sans); letter-spacing: 0; color: var(--muted); max-width: 34ch; text-wrap: pretty; }
+  h1 span { display: block; margin-top: 16px; font: 400 16px/1.5 var(--sans); letter-spacing: 0; color: var(--muted); max-width: 42ch; text-wrap: pretty; }
   :lang(ko) h1 { font-size: clamp(32px, 3.3vw, 42px); line-height: 1.25; letter-spacing: -0.02em; }
   .notice { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--red); border-radius: 3px 10px 10px 3px; padding: 14px 16px 15px; font: 12.5px/1.6 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
   .notice .n-prompt { color: var(--muted); }
@@ -109,7 +109,7 @@
   @keyframes rise { from { opacity: 0; } }
   @keyframes fade { from { opacity: 0; } }
   @media (max-width: 960px) { .hero { grid-template-columns: minmax(0, 1fr); padding: 32px 0 48px; } .hero-legend { justify-content: flex-start; } }
-  @media (max-width: 640px) { .hero-svg { aspect-ratio: 360 / 330; } .stat-num { font-size: 56px; } }
+  @media (max-width: 640px) { .hero-svg { aspect-ratio: 360 / 352; } .stat-num { font-size: 56px; } }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
   .result { padding: 26px 26px 22px; }
   .result-num { font: 600 72px/1 var(--serif); letter-spacing: -0.01em; font-variant-numeric: lining-nums tabular-nums; }
@@ -241,6 +241,16 @@
   .term .dim { color: var(--muted); font-family: var(--sans); font-size: 14px; }
   .term .hook { color: var(--red); }
   .term .quiet { color: var(--ink); }
+  .term .ctx-label { margin-top: 14px; color: var(--muted); font: 12.5px/1.4 var(--sans); }
+  .term .ctx { margin: 6px 0 0; padding-left: 10px; border-left: 2px solid var(--line-strong); white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.6 var(--mono); color: var(--body); }
+  .rules { margin-top: 16px; padding: 20px 22px; }
+  .rules h3 { margin: 0 0 8px; font: 600 21px/1.25 var(--serif); }
+  :lang(ko) .rules h3 { font-size: 19px; }
+  .rules p { margin: 0; color: var(--body); font-size: 14.5px; max-width: 86ch; }
+  .rules code { font: 0.92em var(--mono); color: var(--ink); }
+  .rules .rules-label { margin-top: 14px; font-size: 13px; color: var(--muted); }
+  .rule-line { margin: 6px 0 0; padding: 12px 14px; background: var(--term); border: 1px solid var(--line); border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.6 var(--mono); color: var(--term-ink); }
+  .rules .rules-note { margin-top: 12px; font-size: 13px; color: var(--muted); }
 
   /* evaluation */
   .eval { display: grid; gap: 10px; }
@@ -364,6 +374,13 @@
         </div>
         <div class="term" id="term" aria-live="polite"></div>
       </div>
+      <div class="card rules" id="rules-start">
+        <h3 data-i18n="rules.title">The same, when every session starts</h3>
+        <p data-i18n-html="rules.text"></p>
+        <p class="rules-label" data-i18n-html="rules.exampleLabel"></p>
+        <pre class="rule-line" id="rules-example"></pre>
+        <p class="rules-note" data-i18n-html="rules.exact"></p>
+      </div>
       <a class="next" href="#evaluation" data-i18n="s3.next">Next: was this knowledge really there in advance? ↓</a>
     </div>
   </section>
@@ -420,7 +437,7 @@
 
 <script type="module">
 import init, { RelateDb } from "./vendor/relate.js";
-import { load, run, evaluate, notices, shellSig, Q, lineNotices, cellText, commandLabel, shownRows, RECOVERY_HOPS } from "./graph.js";
+import { load, run, evaluate, notices, shellSig, Q, lineNotices, cellText, commandLabel, shownRows, recoveryRows, RECOVERY_HOPS } from "./graph.js";
 import { LANGS, applyStatic, lang, switchTo, t } from "./i18n.js";
 
 applyStatic();
@@ -489,7 +506,7 @@ async function main() {
   const all = scores[scores.length - 1];
   $("r-rate").textContent = pct(all.recurring, all.failures);
   $("hero-rate").textContent = pct(all.recurring, all.failures);
-  $("hero-stat").textContent = t("hero.statOf", { r: all.recurring, f: all.failures });
+  $("hero-stat").textContent = t("hero.statOf", { r: all.recurring, f: all.failures, w: all.warnable });
   $("r-seen").style.width = `${(100 * all.recurring) / all.failures}%`;
   $("r-new").style.width = `${(100 * (all.failures - all.recurring)) / all.failures}%`;
   $("r-legend").innerHTML = `<span><i style="background:var(--red)"></i>${t("result.seen", { n: all.recurring })}</span><span><i style="background:var(--line-strong)"></i>${t("result.new", { n: all.failures - all.recurring })}</span><span>${t("result.of", { n: all.failures })}</span>`;
@@ -748,21 +765,19 @@ async function main() {
     return `<div class="graph-box">${svg}${legend}${noteHtml}</div>`;
   };
 
+  // Each way out with its real number of calls: `rg ✕ → rg ✓` is the very next call,
+  // `rg ✕ → rg → rg ✓` the same command working one call later (graph.js `recoveryRows`).
   const paths = (f) => {
-    const merged = new Map();
-    for (const r of run(db, Q.recovery, { failure: f })) {
-      const direct = r.calls_until_it_worked === 1 || !r.first_step_after_failure || r.first_step_after_failure === r.command;
-      const key = direct ? `${r.command}|direct` : `${r.command}|${r.first_step_after_failure}|${r.calls_until_it_worked}`;
-      const row = merged.get(key) || { ...r, calls_until_it_worked: direct ? 1 : r.calls_until_it_worked, times: 0 };
-      row.times += r.times;
-      merged.set(key, row);
-    }
-    const rows = [...merged.values()].sort((a, b) => b.times - a.times).slice(0, 4);
+    const rows = recoveryRows(run(db, Q.recovery, { failure: f }));
     if (!rows.length) return `<p class="empty">${t("paths.none")}</p>`;
     return `<ol class="paths">${rows.map((r) => {
-      const mid = r.calls_until_it_worked > 1 && r.first_step_after_failure && r.first_step_after_failure !== r.command
-        ? `<span class="arrow">→</span><span class="step">${esc(r.first_step_after_failure)}</span>${r.calls_until_it_worked > 2 ? `<span class="arrow">${t("paths.more", { n: r.calls_until_it_worked - 2 })}</span>` : `<span class="arrow">→</span>`}`
-        : `<span class="arrow">→</span>`;
+      const hops = r.calls_until_it_worked;
+      let mid = `<span class="arrow">→</span>`;
+      if (hops > 1 && r.first_step_after_failure) {
+        mid += `<span class="step">${esc(r.first_step_after_failure)}</span>${hops > 2 ? `<span class="arrow">${t("paths.more", { n: hops - 2 })}</span>` : `<span class="arrow">→</span>`}`;
+      } else if (hops > 1) {
+        mid = `<span class="arrow">${t("paths.more", { n: hops - 1 })}</span>`;
+      }
       return `<li><span class="step fail">${esc(r.command)} ✕</span>${mid}<span class="step ok">${esc(r.command)} ✓</span><span class="times">${r.times}×</span></li>`;
     }).join("")}</ol>`;
   };
@@ -801,24 +816,27 @@ async function main() {
     // Step 3 is redrawn for every pick. A failure with no shell command (an unparsed block,
     // an Edit call) keeps the typed line, and the note is worked out again for this failure,
     // so it never calls the failure picked before "the same as Steps 1–2".
-    if (typeof checkFor === "function") checkFor(cmd || $("cmd").value);
+    if (typeof checkFor === "function") checkFor(hero && i === hero.index ? hero.line : cmd || $("cmd").value);
   };
   let checkFor = null;
   drawMap();
 
-  // ---- the hero: the failure behind the notice on the left, one dot per earlier session that
-  // hit it (in its agent's colour), and the session that hits it now, drawn apart (hollow,
-  // dashed): it is not in the data and is not counted. Faint around it, the next failures by
-  // sessions, each with a green way out where the graph has a recovery on record.
-  const HERO_CMD = "git status";
+  // ---- the hero: one failure and how earlier sessions got past it. On the left, a command
+  // line, the error and the hook's notice for it; on the right one dot per earlier session
+  // that hit it (in its agent's colour), its most common way out on record in green, and the
+  // session that hits it now, drawn apart (hollow, dashed): it is not in the data and is not
+  // counted. Faint around it, the next failures by sessions, with a way out where one is on record.
+  const HERO_LINE = "rg 'fetch('";
+  const HERO_SIG = "rg: regex parse error:";
   // The hook's own lookup (Q.preflight), with each session's agent and failed calls.
   const HERO_SESSIONS = `MATCH (k:Command {template: $command})<-[:RAN]-(f:Call)-[:FAILED_WITH]->(e:ErrorSig), (f)<-[:HAS_CALL]-(s:Session)
 RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
   const hero = (() => {
-    const known = notices(db, run, HERO_CMD)[0];
+    const { template, notices: said } = lineNotices(db, run, HERO_LINE);
+    const known = said.find((n) => n.known_failure === HERO_SIG);
     if (!known) return null;
     const bySession = new Map();
-    for (const r of run(db, HERO_SESSIONS, { command: HERO_CMD })) {
+    for (const r of run(db, HERO_SESSIONS, { command: template })) {
       if ((shellSig(r.sig) || r.sig) !== known.known_failure) continue;
       const s = bySession.get(r.session) || { session: r.session, agent: r.agent, ts: r.ts, sigs: new Set() };
       if (r.ts && (!s.ts || r.ts < s.ts)) s.ts = r.ts;
@@ -826,17 +844,23 @@ RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
       bySession.set(r.session, s);
     }
     const sessions = [...bySession.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || (a.session < b.session ? -1 : 1));
-    const sigs = new Set(sessions.flatMap((s) => [...s.sigs]));
-    const others = recurring.map((r, i) => ({ r, i })).filter(({ r }) => !sigs.has(r.failure)).slice(0, 3).map(({ r, i }) => {
+    const sigs = [...new Set(sessions.flatMap((s) => [...s.sigs]))];
+    const ways = sigs.flatMap((sig) => run(db, Q.recovery, { failure: sig }));
+    const others = recurring.map((r, i) => ({ r, i })).filter(({ r }) => !sigs.includes(r.failure)).slice(0, 3).map(({ r, i }) => {
       const agents = new Map();
       for (const o of byFailure[r.failure] || []) if (!agents.has(o.session)) agents.set(o.session, o.agent);
-      const way = (recovered[r.failure] || 0) > 0 ? run(db, Q.recovery, { failure: r.failure })[0] || null : null;
+      const way = (recovered[r.failure] || 0) > 0 ? recoveryRows(run(db, Q.recovery, { failure: r.failure }))[0] || null : null;
       return { r, i, way, sessions: [...agents.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([session, agent]) => ({ session, agent })) };
     });
-    return { known, sessions, index: recurring.findIndex((r) => sigs.has(r.failure)), others };
+    return {
+      line: HERO_LINE, command: template, known, sessions, others,
+      way: recoveryRows(ways)[0] || null,
+      got: sigs.reduce((n, sig) => n + (recovered[sig] || 0), 0),
+      index: recurring.findIndex((r) => sigs.includes(r.failure)),
+    };
   })();
   if (hero) {
-    $("hero-cmd").textContent = HERO_CMD;
+    $("hero-cmd").textContent = hero.line;
     $("hero-err").textContent = hero.known.known_failure;
     // The hook's line word for word; only its quoted parts are set in a quieter tone.
     $("mini-hook").innerHTML = hero.known.notice.split(/(`[^`]*`)/).map((p) => (p.startsWith("`") ? `<code>${esc(p)}</code>` : esc(p))).join("");
@@ -858,29 +882,57 @@ RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
   const drawHero = () => {
     if (!hero) return;
     const compact = narrow.matches;
-    const W = compact ? 360 : 720, H = compact ? 330 : 560;
+    const W = compact ? 360 : 720, H = compact ? 352 : 560;
     const cx = compact ? 192 : 420, cy = compact ? 152 : 290;
-    const R = compact ? 100 : 180, spread = compact ? 14 : 28, hubR = compact ? 10 : 12;
     const n = hero.sessions.length;
+    const R = compact ? 100 : n <= 12 ? 150 : 180, spread = compact ? 14 : n <= 12 ? 20 : 28, hubR = compact ? 10 : 12;
+    // The dots go round so that the line of the session failing now falls between two of them.
+    const nowA = (-150 * Math.PI) / 180, nowR = compact ? 146 : 276;
     const dots = hero.sessions.map((s, i) => {
-      const a = -Math.PI / 2 + 0.35 + (2 * Math.PI * i) / n + (hash01(`${s.session}a`) - 0.5) * (Math.PI / n);
+      const a = nowA + (Math.PI / n) * (1 + 2 * i) + (hash01(`${s.session}a`) - 0.5) * 0.8 * (Math.PI / n);
       const r = R + (hash01(`${s.session}r`) - 0.5) * 2 * spread;
       return { ...s, x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) };
     });
     const tipOf = (s) => t("hero.dot", { agent: AGENT[s.agent] || s.agent, date: s.ts ? fullDay(s.ts) : "—" });
     const hairs = dots.map((d, i) => `<line class="hair" style="--i:${i};stroke:${agentColor(d.agent)};stroke-opacity:.42" x1="${f1(d.x)}" y1="${f1(d.y)}" x2="${cx}" y2="${cy}"/>`).join("");
     const dotEls = dots.map((d, i) => `<circle class="dot" style="--i:${i}" cx="${f1(d.x)}" cy="${f1(d.y)}" r="${compact ? 4.2 : 4.8}" fill="${agentColor(d.agent)}" tabindex="${i ? -1 : 0}" role="img" aria-label="${esc(tipOf(d))}" data-tip="${esc(tipOf(d))}"/>`).join("");
-    const nowA = (-150 * Math.PI) / 180, nowR = compact ? 146 : 276;
     const nx = cx + nowR * Math.cos(nowA), ny = cy + nowR * Math.sin(nowA);
     const len = Math.hypot(cx - nx, cy - ny), ex = cx - ((cx - nx) / len) * (hubR + 8), ey = cy - ((cy - ny) / len) * (hubR + 8);
     // On a phone the ring comes close, so the label starts at the left edge, clear of its dots.
     const now = `<g class="live"><title>${esc(t("hero.nowTitle"))}</title><line class="now-line" x1="${f1(nx)}" y1="${f1(ny)}" x2="${f1(ex)}" y2="${f1(ey)}"/><circle class="now" cx="${f1(nx)}" cy="${f1(ny)}" r="${compact ? 6 : 7}"/><text class="halo" x="${f1(compact ? 6 : nx)}" y="${f1(ny - 16)}" font-size="${compact ? 11.5 : 13}" text-anchor="${compact ? "start" : "middle"}" fill="var(--a-claude)">${esc(t("hero.now"))}</text></g>`;
     const who = whoHit(hero.sessions);
     const hubLabel = t("hero.hub", { sig: hero.known.known_failure, who });
+    const got = hero.got ? t("hero.got", { r: hero.got, c: hero.known.calls, h: RECOVERY_HOPS }) : "";
     // Its label sits inside the ring; on a phone, under it, clear of the dots. The clear shapes
     // make the whole failure and its label one button, and never cover a dot.
     const ly = compact ? cy + R + spread + 24 : cy + hubR + 27;
-    const hub = `<g class="hub" role="button" tabindex="0" data-i="${hero.index}" aria-label="${esc(hubLabel)}"><title>${esc(hubLabel)}</title><circle cx="${cx}" cy="${cy}" r="${hubR + 12}" fill="transparent"/><rect x="${cx - 112}" y="${ly - 16}" width="224" height="42" fill="transparent"/><circle class="ring" cx="${cx}" cy="${cy}" r="${hubR + 6}"/><circle cx="${cx}" cy="${cy}" r="${hubR}" fill="var(--red)"/><text class="sig halo" x="${cx}" y="${ly}" font-size="${compact ? 11.5 : 12.5}" text-anchor="middle" fill="var(--ink)">${esc(shortSig(hero.known.known_failure, 30))}</text><text class="halo" x="${cx}" y="${ly + 18}" font-size="${compact ? 11.5 : 12.5}" text-anchor="middle" fill="var(--muted)">${esc(who)}</text></g>`;
+    const fs = compact ? 11.5 : 12.5;
+    const hub = `<g class="hub" role="button" tabindex="0" data-i="${hero.index}" aria-label="${esc(hubLabel)}"><title>${esc(hubLabel)}</title><circle cx="${cx}" cy="${cy}" r="${hubR + 12}" fill="transparent"/><rect x="${cx - 112}" y="${ly - 16}" width="224" height="${got ? 60 : 42}" fill="transparent"/><circle class="ring" cx="${cx}" cy="${cy}" r="${hubR + 6}"/><circle cx="${cx}" cy="${cy}" r="${hubR}" fill="var(--red)"/><text class="sig halo" x="${cx}" y="${ly}" font-size="${fs}" text-anchor="middle" fill="var(--ink)">${esc(shortSig(hero.known.known_failure, 30))}</text><text class="halo" x="${cx}" y="${ly + 18}" font-size="${fs}" text-anchor="middle" fill="var(--muted)">${esc(who)}</text>${got ? `<text class="halo got" x="${cx}" y="${ly + 36}" font-size="${fs}" text-anchor="middle" fill="var(--green)">${esc(got)}</text>` : ""}</g>`;
+    // Its own way out: one step per call until the same command worked, outward from the
+    // failure through the widest gap between the dots, away from the line of the session
+    // failing now and from the label under the failure.
+    let heroWay = "";
+    if (hero.way) {
+      const hops = Math.max(1, Math.min(RECOVERY_HOPS, hero.way.calls_until_it_worked));
+      const norm = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+      const away = (a, b) => Math.abs(norm(a - b));
+      const angles = dots.map((d) => Math.atan2(d.y - cy, d.x - cx)).sort((a, b) => a - b);
+      const gaps = angles.map((a, k) => ({ at: norm((a + (k + 1 < angles.length ? angles[k + 1] : angles[0] + 2 * Math.PI)) / 2), size: (k + 1 < angles.length ? angles[k + 1] : angles[0] + 2 * Math.PI) - a }));
+      const open = gaps.filter((g) => away(g.at, nowA) > 0.6 && (compact || away(g.at, Math.PI / 2) > 1.0));
+      const dir = (open.length ? open : gaps).sort((a, b) => b.size - a.size || away(a.at, -0.35) - away(b.at, -0.35))[0].at;
+      const r0 = hubR + 9, step = compact ? 26 : 36;
+      const at = (r) => [cx + r * Math.cos(dir), cy + r * Math.sin(dir)];
+      const pts = Array.from({ length: hops }, (_, h) => at(r0 + step * (h + 1)));
+      const total = hero.got || hero.way.times;
+      const path = hops === 1 ? `${hero.command} ✕ → ${hero.command} ✓`
+        : `${hero.command} ✕ → ${hero.way.first_step_after_failure || "…"}${hops > 2 ? " → …" : ""} → ${hero.command} ✓`;
+      const wayTitle = t("hero.wayTitle", { path, n: hero.way.times, total });
+      // The command that worked, named at the end of the path, on the side the path points to.
+      const [lx, lyw] = at(r0 + step * hops + 10);
+      const ok = `<text class="halo" x="${f1(lx)}" y="${f1(lyw + 4)}" font-size="${compact ? 11 : 12}" text-anchor="${Math.cos(dir) >= 0 ? "start" : "end"}" fill="var(--green)">${esc(hero.command)} ✓</text>`;
+      heroWay = `<g class="hero-way"><title>${esc(wayTitle)}</title><polyline class="way" points="${[at(r0), ...pts].map(([a, b]) => `${f1(a)},${f1(b)}`).join(" ")}"/>`
+        + pts.map(([a, b], h) => (h === hops - 1 ? `<circle cx="${f1(a)}" cy="${f1(b)}" r="${compact ? 3.8 : 4.4}" fill="var(--green)"/>` : `<circle cx="${f1(a)}" cy="${f1(b)}" r="2.8" fill="var(--bg)" stroke="var(--green)" stroke-width="1.3"/>`)).join("") + ok + "</g>";
+    }
     const spots = [[118, 468], [628, 92], [640, 478]];
     const clusters = compact ? "" : hero.others.map((o, k) => {
       const [x, y] = spots[k];
@@ -905,13 +957,13 @@ RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
         : t("hero.cluster", { sig: o.r.failure, n: o.r.sessions });
       return `<g class="cluster hub" role="button" tabindex="0" data-i="${o.i}" aria-label="${esc(label)}"><title>${esc(label)}</title><circle cx="${x}" cy="${y}" r="${f1(rad + 6)}" fill="transparent"/>${pts.map((p) => `<line class="hair" x1="${f1(p.x)}" y1="${f1(p.y)}" x2="${x}" y2="${y}"/>`).join("")}${way}${pts.map((p) => `<circle cx="${f1(p.x)}" cy="${f1(p.y)}" r="2.3" fill="${agentColor(p.agent)}"/>`).join("")}<circle cx="${x}" cy="${y}" r="5" fill="var(--red)"/></g>`;
     }).join("");
-    $("hero-svg").innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(t("hero.aria", { who }))}">${clusters}${hairs}${now}${hub}${dotEls}</svg>`;
+    $("hero-svg").innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(t("hero.aria", { who }))}">${clusters}${hairs}${now}${hub}${heroWay}${dotEls}</svg>`;
     const agents = [...new Set([...hero.sessions, ...(compact ? [] : hero.others.flatMap((o) => o.sessions))].map((s) => s.agent))];
     $("hero-legend").innerHTML = [
       ...agents.map((a) => `<span><i style="background:${agentColor(a)}"></i>${esc(AGENT[a] || a)}</span>`),
       `<span><i class="lg-now"></i>${esc(t("legend.now"))}</span>`,
       `<span><i style="background:var(--red)"></i>${esc(t("legend.failure"))}</span>`,
-      ...(!compact && hero.others.some((o) => o.way) ? [`<span><i class="lg-way"></i>${esc(t("legend.wayOut"))}</span>`] : []),
+      ...(hero.way || (!compact && hero.others.some((o) => o.way)) ? [`<span><i class="lg-way"></i>${esc(t("legend.wayOut"))}</span>`] : []),
       `<span class="lg-hint">${esc(t("legend.click"))}</span>`,
     ].join("");
     $("hero-svg").classList.toggle("enter", !heroDrawn);
@@ -941,7 +993,7 @@ RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
     // A failure in the graph: follow it in Step 2 (the list there has the 15 biggest).
     const follow = (i) => {
       if (i >= 0) { select(i); $("failure").scrollIntoView({ behavior: smooth() }); }
-      else { checkFor(HERO_CMD); $("check").scrollIntoView({ behavior: smooth() }); }
+      else { checkFor(hero.line); $("check").scrollIntoView({ behavior: smooth() }); }
     };
     box.addEventListener("click", (e) => { const h = e.target.closest(".hub"); if (h) follow(Number(h.dataset.i)); });
     box.addEventListener("keydown", (e) => {
@@ -966,7 +1018,7 @@ RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
   const templates = run(db, Q.templates).map((r) => r.template).filter((t) => t && !t.startsWith("<"));
   const warned = run(db, Q.commandsWithFailures).map((r) => r.command).sort((a, b) => (b === "git status") - (a === "git status"));
   $("templates").innerHTML = templates.map((t) => `<option value="${esc(t)}">`).join("");
-  $("tries").innerHTML = [...warned.slice(0, 4), "ls", "npm test", "python app.py"].filter((v, i, a) => a.indexOf(v) === i)
+  $("tries").innerHTML = [...(hero ? [hero.line] : []), ...warned.slice(0, 4), "ls", "npm test", "python app.py"].filter((v, i, a) => a.indexOf(v) === i)
     .map((t) => `<button type="button">${esc(t)}</button>`).join("");
   $("q-check").textContent = [Q.preflight, Q.recoveryOf].join("\n\n");
   const check = () => {
@@ -986,7 +1038,9 @@ RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
     const picked = recurring[current];
     const pickedSig = picked && (shellSig(picked.failure) || picked.failure);
     const k = known.find((x) => x.known_failure === pickedSig) || known[0];
-    $("term").innerHTML = `<div>● Bash(${shown})</div><div class="dim">  ⎿ Error: ${esc(k.known_failure)}</div><div class="hook">  ⎿ PostToolUseFailure:Bash says: ${esc(k.notice)}</div><div class="dim" style="margin-top:14px">${t("check.warnAfter")}</div>`;
+    // What Claude reads too (the hook's additionalContext), word for word: graph.js builds it
+    // as hook.py does, and a test holds the two to the same text.
+    $("term").innerHTML = `<div>● Bash(${shown})</div><div class="dim">  ⎿ Error: ${esc(k.known_failure)}</div><div class="hook">  ⎿ PostToolUseFailure:Bash says: ${esc(k.notice)}</div><div class="ctx-label">${t("check.contextLabel")}</div><pre class="ctx" id="ctx">${esc(k.context)}</pre><div class="dim" style="margin-top:12px">${t("check.warnAfter")}</div>`;
     const allStats = totalsByFailure[k.known_failure];
     const sameFailure = pickedSig === k.known_failure;
     const diffScope = allStats && (allStats.sessions !== k.sessions || allStats.calls !== k.calls);
@@ -1010,9 +1064,12 @@ RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
   $("cmd").addEventListener("input", () => { clearTimeout(pending); pending = setTimeout(check, 120); });
   $("tries").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { $("cmd").value = b.textContent; check(); } });
   checkFor = (cmd) => { $("cmd").value = cmd; check(); };
-  // Start with the biggest failure that also shows a way out, so the story reaches a recovery.
+  // Start with the hero's failure, whose notice carries a way out. (The biggest one with a way
+  // out is a timeout, and Claude Code's hook says nothing for a call stopped from outside.)
   const withWayOut = recurring.findIndex((r) => (recovered[r.failure] || 0) > 0);
-  select(withWayOut >= 0 ? withWayOut : 0);
+  select(hero && hero.index >= 0 ? hero.index : withWayOut >= 0 ? withWayOut : 0);
+  $("rules-example").textContent = hero ? `- ${hero.known.rule}` : "";
+  $("rules-start").hidden = !hero;
 
   // The nav marks the step being read.
   const links = [...document.querySelectorAll("nav a[href^='#']")];

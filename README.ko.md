@@ -4,9 +4,26 @@
 
 코딩 에이전트를 위한 실패 색인입니다. faildex는 Claude Code, Codex, Cursor,
 Antigravity의 세션 기록을 하나의 내장형 [Relate](https://github.com/relatedb/relate)
-그래프로 모으고, 세션을 넘어 계속 되풀이되는 실패를 찾아, 그래프에서 해결 방법을
-읽어 낸 뒤, 에이전트의 셸 명령이 다른 세션에서도 겪은 방식으로 실패하면 그 직후에
-그 세션들이 배운 것을 알려 줍니다.
+그래프로 모으고, 세션을 넘어 계속 되풀이되는 실패를 찾습니다. Claude Code에서 셸 명령이
+다른 세션에서도 겪은 방식으로 실패하면, faildex는 그 직후 같은 실패를 겪은 세션이 몇 개인지와
+그 세션들이 어떻게 넘어갔는지를 기록이 보여 주는 만큼 에이전트에게 알려 줍니다: 다시
+시도했는지, 같은 명령을 바꿔 다시 실행했는지, 다른 명령을 먼저 실행했는지. 승인한 규칙은
+세션이 시작될 때 같은 내용을 네 에이전트 모두에게 넘겨줍니다. faildex는 원래 명령을 저장하지
+않으므로 무엇을 바꿨는지는 말할 수 없고, 오류 문구가 답을 담은 경우에만 정확한 교정을 씁니다.
+
+예를 들어 함께 들어 있는 공개 기록으로 `faildex demo`를 실행하면:
+
+```text
+$ rg 'fetch('
+  rg: regex parse error:
+      (?:fetch()
+      ^
+  error: unclosed group
+  faildex: `rg` failed with `rg: regex parse error:` in 8 earlier sessions; a later, changed call worked, so fix the cause before running it again.
+```
+
+faildex는 원래 명령을 저장하지 않으므로 패턴을 무엇으로 바꿀지는 말할 수 없습니다. 바꾸는 것은
+Claude가 정합니다.
 
 Relate by Neo4j 해커톤 출품작입니다.
 
@@ -21,7 +38,7 @@ faildex demo
 가운데 줄은 지금 터미널의 PATH에 faildex를 올립니다. 설치 스크립트 자체는 셸 파일을 고치지
 않습니다. Windows는 [설치](#설치)의 PowerShell 한 줄을 쓰세요.
 
-![faildex 브라우저 데모: "Agents fail the same way twice." 제목, `git status`가 실패한 직후 faildex가 주는 알림("faildex: `git status` failed with `fatal: not a git repository …` in 24 earlier sessions; no recovery on record."), "68.4%: 뒤 기간 실패 117건 중 80건은 앞선 세션에서 이미 일어났던 실패", 그리고 그 실패를 노드 하나로, 그 실패를 겪은 앞선 세션 24개(모두 Codex)를 점으로 이은 그래프. 지금 실패하는 세션은 점선 노드로 그리고 세지 않음](docs/images/overview.jpg)
+![faildex 브라우저 데모: "Agents fail the same way twice." 제목, 명령 `rg 'fetch('`와 오류 `rg: regex parse error:`, 그 직후 faildex가 주는 알림("faildex: `rg` failed with `rg: regex parse error:` in 8 earlier sessions; a later, changed call worked, so fix the cause before running it again."), "68.4%: 뒤 기간 실패 117건 중 80건은 앞선 세션에서 이미 일어났던 실패이고 그중 48건은 복구 기록이 있었음", 그리고 그 실패를 노드 하나로, 그 실패를 겪은 앞선 세션 8개(모두 Codex)를 점으로 이은 그래프. 가장 흔한 복구 기록(다음 호출에서 rg가 다시 성공, 실패 12건 중 10건이 5호출 안에 넘어감)은 초록으로, 지금 실패하는 Claude Code 세션은 점선 노드로 그리고 세지 않음. 다른 반복 실패 셋은 흐리게 그림](docs/images/overview.jpg)
 
 *브라우저 데모는 공개 세션 422개로 그래프를 Relate WebAssembly 안에서 다시 만들고
 화면의 모든 수치를 다시 계산합니다. <https://dtype2100.github.io/faildex/>에서 바로 열거나,
@@ -30,7 +47,7 @@ faildex demo
 ## 사용 순서
 
 세 부분으로 나뉩니다. 처음 한 번은 순서대로 설정하고, 새 세션이 쌓이면 두 단계를
-되풀이하고, 그다음 효과를 확인합니다. `faildex help`는 같은 순서를 터미널에 보여 주고,
+되풀이하고, 그다음 내 기록의 반복 현황을 봅니다. `faildex help`는 같은 순서를 터미널에 보여 주고,
 `faildex --help`의 끝에는 첫 부분이 나옵니다. 아래 단계마다 복사할 명령과 무엇이 바뀌는지를
 적었습니다. 명령별 자세한 내용은 [설치와 실행](#설치와-실행)에 있습니다.
 
@@ -81,7 +98,7 @@ faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-바뀌는 것: `rules --auto`는 아무것도 쓰지 않고, faildex가 정확한 교정을 쓸 수 있는 규칙(30일 안에 3개 이상 세션에서 나온 것)과 나머지를 뺀 이유를 보여 줍니다. `--auto --approve`는 그 목록 전부를 `~/faildex-rules.md`에 덧붙입니다(출력된 명령을 복사하면 `--expect`가 본 목록일 때만 씁니다). `faildex rules`는 여러 세션에서 반복된 실패 전부에 번호를 붙이고, `--approve`는 고른 것(여기서는 1과 3)을 덧붙입니다. 번호는 같은 `--top`(기본 10)으로 출력한 `faildex rules` 목록의 번호입니다. 그 목록에 없는 번호, 0, 두 번 준 번호가 있으면 아무것도 쓰지 않고 종료 코드 2로 끝나고, 고른 실패마다 파일에 이미 규칙이 있으면 종료 코드 1로 끝납니다. 3단계로 내 스토어가 생기기 전에는 `faildex rules`가 공개 데모 기록을 보여 주며 그렇다고 알리고, `--approve`와 `--auto`는 그 기록으로 아무것도 쓰지 않습니다. 규칙 파일은 5단계에서 내 에이전트에 연결되기 때문입니다. [자동 규칙](#자동-규칙)을 보세요.
+바뀌는 것: `rules --auto`는 아무것도 쓰지 않고, faildex가 정확한 교정을 쓸 수 있는 규칙(스토어의 가장 최근 호출에서 30일 안에 3개 이상 세션에서 나온 것)과 나머지를 뺀 이유를 보여 줍니다. `--auto --approve`는 그 목록 전부를 `~/faildex-rules.md`에 덧붙입니다(출력된 명령을 복사하면 `--expect`가 본 목록일 때만 씁니다). `faildex rules`는 여러 세션에서 반복된 실패 전부에 번호를 붙이고, `--approve`는 고른 것(여기서는 1과 3)을 덧붙입니다. 번호는 같은 `--top`(기본 10)으로 출력한 `faildex rules` 목록의 번호입니다. 그 목록에 없는 번호, 0, 두 번 준 번호가 있으면 아무것도 쓰지 않고 종료 코드 2로 끝나고, 고른 실패마다 파일에 이미 규칙이 있으면 종료 코드 1로 끝납니다. 3단계로 내 스토어가 생기기 전에는 `faildex rules`가 공개 데모 기록을 보여 주며 그렇다고 알리고, `--approve`와 `--auto`는 그 기록으로 아무것도 쓰지 않습니다. 규칙 파일은 5단계에서 내 에이전트에 연결되기 때문입니다. [자동 규칙](#자동-규칙)을 보세요.
 
 **5. 에이전트에 연결**
 
@@ -136,7 +153,9 @@ faildex rules --approve 1 3 --to ~/faildex-rules.md
 
 바뀌는 것: ingest 뒤에는 자동 목록과 번호가 바뀌므로 먼저 봅니다. 승인한 규칙은 연결된 에이전트마다 다음 세션부터 적용되고, `faildex link`를 다시 하지 않아도 됩니다. Windows에서 Antigravity가 링크 대신 사본을 받았다면 다시 실행합니다.
 
-### 효과 확인
+### 내 기록의 반복 현황 보기
+
+이 건수는 내 기록의 현황이며, 알림이나 규칙의 효과를 입증하지 않습니다.
 
 **1. 내 기록으로 반복률 보기**
 
@@ -176,9 +195,11 @@ faildex link --remove
 
 ## 무엇을 해결하나
 
-코딩 에이전트는 기억하지 못합니다. 한 세션이 `fatal: not a git repository`를 만나
-이유를 알아내도, 다음 세션은 같은 실패를 또 만납니다. 에이전트마다 기록 형식이
-달라서 세션 사이에도, 에이전트 사이에도 아무것도 이어지지 않습니다.
+코딩 에이전트는 기억하지 못합니다. 한 세션의 `rg`가 `rg: regex parse error:`로 실패하고
+나중에 바꾼 같은 명령이 성공해도, 다음 세션은 같은 실패를 또 만납니다. 공개 기록에서는
+Codex 세션 8개가 그랬고, 실패한 호출 12건 중 10건은 그 뒤 5번 호출 안에 `rg`가 다시
+성공했습니다. 에이전트마다 기록 형식이 달라서 세션 사이에도, 에이전트 사이에도 아무것도
+이어지지 않습니다.
 
 이 저장소에 들어 있는 공개 세션 기록에서 **뒤 기간 세션의 실패 중 68%는 앞선 세션에서
 이미 일어난 실패**였고, 그중 60%는 앞선 세션에 같은 명령이 몇 번 뒤에 다시 성공한
@@ -189,7 +210,7 @@ faildex는 이것을 다음 도구로 바꿉니다.
 | 실행 | 얻는 것 |
 |---|---|
 | `faildex rules` | 세션을 넘어 되풀이된 실패에 대한 규칙 제안. 각 제안에는 기록된 복구 방법과 로그 위치가 붙습니다. 승인한 것만 규칙 파일에 기록됩니다. `--auto`는 faildex가 정확한 교정을 쓸 수 있는 것을 골라, 명령 한 번으로 전부 승인하게 합니다. |
-| `faildex hook` | Claude Code `PostToolUseFailure` 훅. 셸 명령이 실패한 직후, 다른 세션에서 같은 명령이 같은 실패를 겪었으면 세션에 한 줄 알림을 띄우고 Claude에게 그 세션들이 배운 내용을 전달합니다. 그 밖에는 아무것도 출력하지 않습니다. Codex와 Cursor에는 세션이 시작될 때 승인한 규칙을 불러옵니다. |
+| `faildex hook` | Claude Code `PostToolUseFailure` 훅. 셸 명령이 실패한 직후, 다른 세션에서 같은 명령이 같은 실패를 겪었으면 세션에 한 줄 알림을 띄우고 Claude에게 그 선례와 그 세션들이 어떻게 넘어갔는지를 전달합니다. 그 밖에는 아무것도 출력하지 않습니다. Codex와 Cursor에는 세션이 시작될 때 승인한 규칙을 불러오고, Antigravity는 `faildex link`가 설치하는 플러그인으로 규칙과 faildex의 MCP 서버를 받습니다. |
 | `faildex mcp` | MCP 도구 `preflight`, `evidence`, `recurring`. 어떤 MCP 에이전트든 실행 전에 물어볼 수 있습니다. |
 | `faildex eval` | 위 수치를 저장소의 스토어로 다시 계산합니다. 공개 데이터셋이 없는 내 스토어(`--store ~/.faildex/store`)에서는 같은 분할을 에이전트별로 합니다. |
 | `faildex ingest` | 내 Claude Code, Codex CLI, Cursor, Antigravity 기록을 내 컴퓨터의 개인 스토어(`~/.faildex/store`)에 적재합니다. 위의 모든 명령이 이 스토어를 씁니다. |
@@ -200,7 +221,7 @@ faildex는 이것을 다음 도구로 바꿉니다.
 브라우저 데모에서 실패를 고르면 언제 일어났는지, 그래프 속 이웃(그 실패를 겪은
 세션과 명령), 세션들이 어떻게 넘어갔는지, 근거가 된 로그 위치를 볼 수 있습니다.
 
-<img src="docs/images/failure-detail.jpg" width="640" alt="실패 'rg: regex parse error'의 상세: 세션 8개, 실패한 호출 12건, 그중 10건은 5번 호출 안에 같은 명령이 다시 성공함; 그래프 속 이웃(Codex 세션 8개, rg, 그 실패); 복구 경로(예: rg가 실패한 뒤 다음 호출에서 성공, 8회); 발생 타임라인">
+<img src="docs/images/failure-detail.jpg" width="640" alt="실패 'rg: regex parse error:'의 상세: 세션 8개, 실패한 호출 12건, 그중 10건은 5번 호출 안에 같은 명령이 다시 성공함; 그래프 속 이웃(Codex 세션 8개, rg, 그 실패); 복구 경로: 다음 호출에서 rg가 다시 성공 7회, 한 호출 뒤 성공 1회(rg 뒤 다시 rg), Get-Content나 Get-ChildItem 뒤 두 호출을 더 거쳐 성공 각 1회; 발생 타임라인">
 
 ## Relate를 어떻게 쓰나
 
@@ -235,7 +256,9 @@ Relate를 쓰는 곳:
   없으면 60초 걸립니다.
 - **쓰는 쪽 하나, 읽는 쪽 여럿.** 적재가 쓰는 동안 훅과 MCP 서버는 스토어를 읽기 전용으로 엽니다.
 - **모든 화면이 쓰는 질의 계층 하나.** `faildex rules`, 훅, MCP 도구가
-  [`insight.py`](src/faildex/insight.py)의 같은 함수를 불러서 서로 다른 답을 낼 수 없습니다.
+  [`insight.py`](src/faildex/insight.py)의 같은 함수를 불러서 같은 방식으로 셉니다. 훅은 다른
+  대화 2개 이상에 선례가 있으면 말하고, 명령에 대해 물을 때 답하는 `faildex check`와 MCP
+  `preflight`는 그 실패가 그 명령 실행의 3% 이상이어야 답합니다.
 
 스키마는 [docs/schema.md](docs/schema.md)에 있습니다. 그래프는 명령이나 출력의 원문을
 저장하지 않습니다. 명령은 틀(`git push`)로, 실패는 가린 서명으로 바뀌고, 호출마다

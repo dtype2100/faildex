@@ -182,6 +182,8 @@ def test_korean_rules_demo_and_report(capsys, public_copy):
     assert "== 1. 여러 세션에서 다시 나온 실패" in out
     # What the hook prints is shown as the hook prints it: English.
     assert "faildex: `git status` failed with" in out
+    assert "faildex: `rg` failed with `rg: regex parse error:`" in out
+    assert "faildex eval이 재연합니다" in out
 
     assert main(["--lang", "ko", "report", "--store", str(public_copy)]) == 0
     assert "에이전트" in capsys.readouterr().out

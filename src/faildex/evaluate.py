@@ -447,7 +447,9 @@ def _table(results: list[Result], by: str = "dataset") -> list[str]:
     return lines
 
 
-def report(db, report_command: str = "faildex report") -> str:
+def report(db, report_command: str = "faildex report", with_replay: bool = True) -> str:
+    """The evaluation table. Without `with_replay`, the replay of the earlier hook is left
+    out (`faildex demo` points to `faildex eval` for it)."""
     from faildex.i18n import t, tn
 
     by, names = groups(db)
@@ -495,7 +497,7 @@ def report(db, report_command: str = "faildex report") -> str:
     shared = shared_keys(db)
     lines.append(t("eval.shared", count=len(shared)))
     lines += [f"  {sig}" for sig in shared]
-    replays = replay(db)
+    replays = replay(db) if with_replay else []
     if replays:
         lines += ["", *_hook_lines(replays[-1], by)]
     return "\n".join(lines)
