@@ -34,7 +34,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 
-from faildex.eventlog import SEVERITIES, STOP_EVENTS, intent_id, second, split_intent
+from faildex.eventlog import SEVERITIES, STOP_EVENTS, intent_id, ordered, second, split_intent
 from faildex.loop import LOOP_RULE, call_loop, classify, config_hash
 from faildex.schema import _check_pointer, _run
 
@@ -186,7 +186,12 @@ def _event_intent(event: dict) -> str | None:
 
 def _intent_props(iid, prompt, existing, ev_ts, ev_mode, call_ts, events_read, loop_cfg):
     """An Intent's properties from this run's transcript line (`prompt`, with whether it
-    came from a subagent's transcript), its events, and what the store already holds."""
+    came from a subagent's transcript), its events, and what the store already holds.
+
+    `ts` comes from the best source there is, recorded in `ts_source`: the instruction
+    line (`line`), else the earliest of its events (`event`), else its earliest failed
+    call (`call`). A run that did not read a source keeps the stored value of that
+    source, so a lower one never replaces a higher one, whatever the load order."""
     agent, session_id, prompt_id = split_intent(iid)
     x = existing or {}
     from_log = x.get("kind") in ("typed", "system")  # the store has transcript fields
@@ -202,11 +207,9 @@ def _intent_props(iid, prompt, existing, ev_ts, ev_mode, call_ts, events_read, l
             "prefix_match": line.prefix_match,
             "loop_config": loop_cfg,
         }
-        log_ts = second(line.ts)
         mode = line.permission_mode or (ev_mode if events_read else x.get("permission_mode"))
     elif from_log:
         fields = {key: x.get(key) for key in _TRANSCRIPT_FIELDS}
-        log_ts = x.get("ts")
         mode = x.get("permission_mode") or ev_mode
     else:
         fields = {
@@ -219,15 +222,21 @@ def _intent_props(iid, prompt, existing, ev_ts, ev_mode, call_ts, events_read, l
             "prefix_match": False,
             "loop_config": loop_cfg,
         }
-        log_ts = None
         mode = ev_mode or x.get("permission_mode")
-    ts = log_ts or ev_ts or call_ts or x.get("ts")
+    stored = x.get("ts_source")
+    candidates = (
+        ("line", second(prompt[0].ts) if prompt is not None else _kept(x, "line")),
+        ("event", ev_ts if events_read else _kept(x, "event")),
+        ("call", call_ts or _kept(x, "call")),
+    )
+    ts_source, ts = next(((name, value) for name, value in candidates if value), (stored, x.get("ts")))
     props = {
         "id": iid,
         "agent": agent,
         "session_id": session_id,
         "prompt_id": prompt_id,
         "ts": ts,
+        "ts_source": ts_source,
         "permission_mode": mode,
         "loop_rule": LOOP_RULE,
         **fields,
@@ -238,6 +247,11 @@ def _intent_props(iid, prompt, existing, ev_ts, ev_mode, call_ts, events_read, l
         permission_mode=mode,
     )
     return {k: v for k, v in props.items() if v is not None}, style
+
+
+def _kept(existing: dict, source: str) -> str | None:
+    """The stored time when it came from `source`."""
+    return existing.get("ts") if existing.get("ts_source") == source else None
 
 
 # --- event nodes -------------------------------------------------------------------
@@ -280,6 +294,7 @@ def project_events(events: list[dict]) -> dict:
     id b)], "sigs": [(gate failure id, sig, kind)], "intents": {intent id: (earliest
     ts, first permission mode)}}, the last for instructions that have a gate failure
     or a review."""
+    events = ordered(events)  # the order the contract reduces in, whatever was given
     nodes: dict[str, dict[str, dict]] = defaultdict(dict)
     links: set[tuple] = set()
     sigs: list[tuple] = []
@@ -359,7 +374,7 @@ def project_events(events: list[dict]) -> dict:
         }
         if status == "caught":
             props["runs_to_pass"] = last.get("runs_to_pass")
-            props["fixed_paths"] = "\n".join(last.get("fixed_paths", []))
+            props["fixed_paths"] = "\n".join(last.get("fixed_paths", [])) or None
         nodes["GateFailure"][gid] = {k: v for k, v in props.items() if v is not None}
         links |= {("OF", "GateFailure", gid, "Gate", key), ("FOR", "GateFailure", gid, "Intent", iid)}
         kinds: dict[str, str] = {}
@@ -408,6 +423,15 @@ def project_events(events: list[dict]) -> dict:
     return {"nodes": nodes, "links": sorted(links), "sigs": sigs, "intents": intents}
 
 
+def _source_path(source: str | None) -> str | None:
+    """The file of a review's `<file>:<line>`: the line number is taken off only when the
+    end is one, so `C:/x` stays whole (and is seen as local)."""
+    if not source:
+        return None
+    path, sep, line = source.rpartition(":")
+    return path if sep and line.isdigit() and path else source
+
+
 # --- the write ---------------------------------------------------------------------
 
 
@@ -454,7 +478,7 @@ def write(
     for iid in ids:
         agent, conv, pid = split_intent(iid)
         ev_ts, ev_mode = event_intents.get(iid, (None, None))
-        calls_ts = [second(ts) for ts in failed_calls.get(iid, []) if ts]
+        calls_ts = [t for t in (second(ts) for ts in failed_calls.get(iid, [])) if t]
         props, style = _intent_props(
             iid,
             prompts.get((conv, pid)),
@@ -484,8 +508,7 @@ def write(
     nodes = projected["nodes"]
     if not local_paths:
         for review in nodes.get("HumanReview", {}).values():
-            source = review.get("source")
-            _check_pointer(source.rsplit(":", 1)[0] if source else None)
+            _check_pointer(_source_path(review.get("source")))
     for label in ("Gate", "Reviewer", "Finding", "GateFailure", "AgentReview", "HumanReview"):
         rows = [{"id": k, "props": v} for k, v in sorted(nodes.get(label, {}).items())]
         _run(db, _SET.format(label=label), rows)

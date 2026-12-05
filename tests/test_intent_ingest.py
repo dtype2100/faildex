@@ -1,6 +1,7 @@
 """`faildex ingest` with the event log (B4 split loads, B8 unchanged outputs, B10 where
 the events come from). Synthetic logs and events only."""
 
+import json
 import shutil
 from pathlib import Path
 
@@ -251,3 +252,50 @@ def test_the_background_refresh_reads_the_event_log(_isolated_home, tmp_path):
     assert query(store, "MATCH (c:Call {noticed: true}) RETURN c.tool_use_id AS t") == [
         {"t": f"toolu_{SESSION}-main-1"}
     ]
+
+
+# --- review round 1: an instruction's time does not depend on the load order -------
+
+
+def _timeless_logs(root: Path) -> Path:
+    """p1's instruction line has no time; its failed call is later than its events."""
+    path = claude(
+        root / f"{SESSION}.jsonl",
+        SESSION,
+        [prompt("go", "p1", mode="default"),
+         bash("cat a", "cat: a: No such file or directory", ts="2026-12-06T11:00:00.000Z")],
+    )
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for line in lines:
+        if line.get("promptId") and isinstance(line.get("message", {}).get("content"), str):
+            del line["timestamp"]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("order", ["together", "events then logs", "logs then events"])
+def test_an_instructions_time_is_the_same_whatever_the_load_order(tmp_path, order):
+    logs = _timeless_logs(tmp_path / "logs")
+    events = write(tmp_path / "e.jsonl", [failed(1, ts(1), "p1", 1, 1)])
+    store = tmp_path / "s"
+    if order == "together":
+        _ingest("--claude", logs, "--events", events, "--store", store)
+    elif order == "events then logs":
+        _ingest("--events", events, "--store", store)
+        _ingest("--claude", logs, "--store", store)
+    else:
+        _ingest("--claude", logs, "--store", store)
+        assert nodes(store, "Intent")[intent("p1")]["ts_source"] == "call"
+        _ingest("--events", events, "--store", store)
+    found = nodes(store, "Intent")[intent("p1")]
+    assert (found["ts"], found["ts_source"]) == (ts(1), "event")
+    assert found["kind"] == "typed"
+
+
+def test_a_line_time_beats_event_and_call_times(tmp_path):
+    logs = _logs(tmp_path / "logs")
+    store = tmp_path / "s"
+    _ingest("--events", _events(tmp_path / "e.jsonl"), "--store", store)
+    _ingest("--claude", logs, "--store", store)
+    found = nodes(store, "Intent")[intent("p1")]
+    assert (found["ts"], found["ts_source"]) == ("2026-12-06T08:00:00Z", "line")

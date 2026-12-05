@@ -36,10 +36,10 @@ findings and an instruction that only succeeded leave nothing.
 
 | Node | Key | Other properties |
 |---|---|---|
-| `Intent` | `id` = `<agent>:<conversation id>:<prompt id>` | `agent`, `session_id`, `prompt_id`, `ts`, `kind` (`typed`, `system` or `unknown`), `prompt_sha256`, `source_path`, `source_line`, and the evidence of its way of working: `entrypoint`, `permission_mode`, `sidechain`, `prefix_match`, `loop_rule`, `loop_config` |
+| `Intent` | `id` = `<agent>:<conversation id>:<prompt id>` | `agent`, `session_id`, `prompt_id`, `ts` with `ts_source` (`line`: the instruction line; else `event`: its earliest event; else `call`: its earliest failed call), `kind` (`typed`, `system` or `unknown`), `prompt_sha256`, `source_path`, `source_line`, and the evidence of its way of working: `entrypoint`, `permission_mode`, `sidechain`, `prefix_match`, `loop_rule`, `loop_config` |
 | `LoopStyle` | `id` = `in`, `on`, `out` or `unknown` | — |
 | `Gate` | `id` = `<project hash>:<gate id>` | `project`, `name`, `first_seen`, `origin`, `finding`, `trust_sha256`, `trusted_at`, `replay` |
-| `GateFailure` | `id` = `<intent>:<gate key>` | `ts`, `status` (`pending`, `caught` or `escaped`), `attempts`, `runs_to_pass`, `fixed_paths`, `exit_code`, `trust_sha256`, `state_commit`, `tree`, `ref`, `incomplete` |
+| `GateFailure` | `id` = `<intent>:<gate key>` | `ts`, `status` (`pending`, `caught` or `escaped`), `attempts`, `runs_to_pass` and `fixed_paths` (caught only), `exit_code`, `trust_sha256`, `state_commit`, `tree`, `ref`, `incomplete` |
 | `AgentReview` | `id` = `<intent>:agent:<reviewer>:<round>` | `ts`, `model`, `round` |
 | `HumanReview` | `id` = `<intent>:human:<event id>` | `ts`, `source`, `recorded_by` |
 | `Reviewer` | `id` = `agent:<name>` or `human:<name>` | `kind`, `name` |

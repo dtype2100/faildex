@@ -388,3 +388,179 @@ def test_every_call_gets_its_loop_and_a_new_config_reclassifies(tmp_path):
     assert loops == [{"l": "out"}]
     rows = query(store, "MATCH (c:Call) RETURN c.loop AS loop ORDER BY c.id")
     assert [r["loop"] for r in rows] == ["out", "out", "out", "in", "on"]
+
+
+# --- review round 1 ----------------------------------------------------------------
+
+BAD_LINES = {
+    "event is a list": {"v": 1, "event": [], "event_id": "a" * 32, "ts": ts(1)},
+    "event is an object": {"v": 1, "event": {"x": 1}, "event_id": "b" * 32, "ts": ts(1)},
+    "v is true": {**failed(90, ts(1), "bad", 1, 1), "v": True},
+    "gate id ends in a newline": {**failed(91, ts(1), "bad2", 1, 1), "gate": "readme-ko\n"},
+    "time out of range": {**failed(92, ts(1), "bad3", 1, 1), "ts": "0001-01-01T00:00:00+01:00"},
+    "review intent_ts out of range": review(
+        93, ts(1), "bad4", "human", "user", [(FINDING, "x", "P1")],
+        intent_ts="0001-01-01T00:00:00+01:00",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BAD_LINES))
+def test_a_well_formed_line_of_the_wrong_shape_skips_only_itself(tmp_path, case):
+    path = write(tmp_path / "events.jsonl", [BAD_LINES[case], failed(1, ts(2), "good", 1, 1)])
+    store = tmp_path / "store"
+    _ingest(store, None, path)
+    found = set(nodes(store, "Intent"))
+    assert intent("good") in found
+    assert not found & {intent(p) for p in ("bad", "bad2", "bad3")}
+
+
+def test_a_failed_call_with_an_unreadable_time_stops_nothing(tmp_path):
+    logs = tmp_path / "logs"
+    claude(
+        logs / "s.jsonl",
+        "s",
+        [
+            prompt("go", "p1"),
+            bash("cat a", "cat: a: No such file or directory", ts="not a time"),
+            bash("cat b", "cat: b: No such file or directory", ts="2026-12-06T09:00:00.000Z"),
+        ],
+    )
+    store = tmp_path / "store"
+    _ingest(store, logs)
+    assert intent("p1", session="s") in nodes(store, "Intent")
+
+
+def test_the_projection_does_not_depend_on_the_order_it_is_given(tmp_path):
+    from faildex.eventlog import read_events
+    from faildex.projection import project_events
+
+    events = read_events(write(tmp_path / "e.jsonl", _all_events()))
+    want = project_events(events)
+    for seed in range(5):
+        mixed = events[:]
+        random.Random(seed).shuffle(mixed)
+        assert project_events(mixed) == want
+
+
+def test_a_failure_caught_then_failing_again_keeps_no_pass_details(tmp_path):
+    _, store = _states(
+        tmp_path,
+        [
+            failed(1, ts(1), "g", 1, 1),
+            caught(2, ts(2), "g", 2, 2),
+            failed(3, ts(3), "g", 3, 2),
+            failed(4, ts(1), "k", 1, 1),
+            caught(5, ts(2), "k", 2, 2, fixed_paths=()),
+        ],
+    )
+    found = nodes(store, "GateFailure")
+    again = found[f"{intent('g')}:{GATE_KEY}"]
+    assert again["status"] == "pending"
+    assert "runs_to_pass" not in again and "fixed_paths" not in again
+    empty = found[f"{intent('k')}:{GATE_KEY}"]
+    assert empty["status"] == "caught" and empty["runs_to_pass"] == 2
+    assert "fixed_paths" not in empty  # nothing changed on record: null, not ""
+
+
+@pytest.mark.parametrize("source", ["C:/Users/x/log.jsonl", "C:\\x\\log.jsonl:4", "/abs/log.jsonl:3"])
+def test_a_persons_review_source_is_checked_whole_for_a_shared_store(tmp_path, source):
+    import relate
+
+    from faildex.eventlog import read_events
+    from faildex.projection import write as project
+
+    events = read_events(
+        write(tmp_path / "e.jsonl", [review(1, ts(1), "a", "human", "user", [(FINDING, "x", "P1")],
+                                            source=source)])
+    )
+    db = relate.connect(str(tmp_path / "shared"))
+    with pytest.raises(ValueError, match="local path"):
+        project(db, [], None, events)
+
+
+def test_a_parents_instruction_line_wins_over_the_subagents(tmp_path):
+    root = tmp_path / "logs"
+    parent = claude(root / f"{SESSION}.jsonl", SESSION,
+                    [prompt("from the person", "p1", mode="default"), bash("ls")], entrypoint="cli")
+    claude(
+        root / SESSION / "subagents" / "agent-a1.jsonl",
+        SESSION,
+        [prompt("the task the main agent gave", "p1"), bash("make lint", "make: *** No rule to make target 'lint'.  Stop.")],
+        agent_id="a1",
+    )
+    store = tmp_path / "store"
+    _ingest(store, root)
+    found = nodes(store, "Intent")[intent("p1")]
+    assert (found["source_path"], found["sidechain"]) == (str(parent), False)
+
+
+def test_the_way_of_working_stays_the_instructions_and_calls_follow_the_mode(tmp_path):
+    from autolog import permission_mode
+
+    from faildex.loop import config_hash
+
+    logs = tmp_path / "logs"
+    claude(
+        logs / "s.jsonl",
+        "s",
+        [
+            prompt("go", "p1", mode="default"),
+            bash("git status"),
+            permission_mode("acceptEdits"),
+            bash("cat a", "cat: a: No such file or directory"),
+        ],
+    )
+    store = tmp_path / "store"
+    _ingest(store, logs)
+    p1 = intent("p1", session="s")
+    assert nodes(store, "Intent")[p1]["loop_config"] == config_hash(())
+    loops = query(store, "MATCH (i:Intent)-[:WORKED_IN]->(l) RETURN l.id AS l")
+    assert loops == [{"l": "in"}]  # the mode when the instruction started
+    calls = query(store, "MATCH (c:Call) RETURN c.loop AS loop ORDER BY c.seq")
+    assert [c["loop"] for c in calls] == ["in", "on"]
+    _ingest(store, logs, None, "--agent-prompt-prefix", "[PM")
+    assert nodes(store, "Intent")[p1]["loop_config"] == config_hash(("[PM",))
+
+
+def test_a_headless_instruction_is_out_of_the_loop(tmp_path):
+    logs = tmp_path / "logs"
+    claude(logs / "s.jsonl", "s", [prompt("go", "p1", mode="default"),
+                                   bash("cat a", "cat: a: No such file or directory")],
+           entrypoint="sdk-cli")
+    store = tmp_path / "store"
+    _ingest(store, logs)
+    assert query(store, "MATCH (:Intent)-[:WORKED_IN]->(l) RETURN l.id AS l") == [{"l": "out"}]
+
+
+def test_trusting_a_finding_gate_twice_leaves_one_promotion(tmp_path):
+    _, store = _states(
+        tmp_path,
+        [
+            trusted(1, ts(1), gate="example-recovery", finding=FINDING, replay="reproduced"),
+            trusted(2, ts(2), gate="example-recovery", finding=FINDING, replay="none"),
+        ],
+    )
+    rows = query(store, "MATCH (f:Finding)-[r:PROMOTED_TO]->(g:Gate) RETURN f.id AS f, g.id AS g")
+    assert rows == [{"f": FINDING, "g": "a1b2c3d4e5f6:example-recovery"}]
+    assert nodes(store, "Gate")["a1b2c3d4e5f6:example-recovery"]["replay"] == "none"
+
+
+def test_many_finding_texts_are_found_in_one_read(tmp_path):
+    from faildex.eventlog import finding_texts, read_events
+
+    path = write(
+        tmp_path / "events.jsonl",
+        [
+            review(1, ts(1), "a", "human", "user", [(FINDING, "first\tone\x07", "P1")]),
+            review(2, ts(2), "b", "agent", "codex", [(FINDING, "again", "P2"),
+                                                     (OTHER_FINDING, "other", "P0")]),
+        ],
+    )
+    want = {
+        (f"{1:032x}", FINDING): "first one",
+        (f"{2:032x}", FINDING): "again",
+        (f"{2:032x}", OTHER_FINDING): "other",
+    }
+    assert finding_texts(path) == want
+    assert finding_texts(read_events(path)) == want

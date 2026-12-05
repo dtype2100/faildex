@@ -29,10 +29,12 @@ SESSION_EVENTS = STOP_EVENTS | {"notice"}
 EVENTS = SESSION_EVENTS | {"gate_trusted", "review"}
 SEVERITIES = ("P0", "P1", "P2", "correction")  # highest first
 
-_HEX = re.compile(r"^[0-9a-f]+$")
-_GATE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
-_FINDING = re.compile(r"^[0-9a-f]{16}$")
-_PROJECT = re.compile(r"^[0-9a-f]{12}$")
+# Matched with fullmatch: `$` would let a trailing newline through.
+_HEX = re.compile(r"[0-9a-f]+")
+_GATE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+_FINDING = re.compile(r"[0-9a-f]{16}")
+_PROJECT = re.compile(r"[0-9a-f]{12}")
+_DRIVE = re.compile(r"[A-Za-z]:")
 
 
 def default_path() -> Path:
@@ -47,11 +49,11 @@ def second(ts: object) -> str | None:
         return None
     try:
         parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OverflowError):  # not a time, or one UTC cannot hold
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def intent_id(agent: str, session_id: str, prompt_id: str) -> str:
@@ -87,14 +89,16 @@ def _relative(value: object) -> bool:
         _text(value)
         and not value.startswith(("/", "~"))
         and "\\" not in value
-        and not re.match(r"^[A-Za-z]:", value)
+        and not _DRIVE.match(value)
         and ".." not in value.split("/")
     )
 
 
 # Field -> check, per group of events. A field that fails its check is dropped as if
 # it were unknown; an event that then lacks a required field is skipped.
-_COMMON = {"v": lambda v: v == 1, "event": lambda v: v in EVENTS, "event_id": _text, "ts": _text}
+# `v` and `event` are checked in `clean` first: a list or an object must not reach a set
+# lookup, and True is not 1.
+_COMMON = {"v": lambda v: type(v) is int, "event": _text, "event_id": _text, "ts": _text}
 _SESSION = {
     "agent": _text,
     "session_id": _text,
@@ -104,16 +108,16 @@ _SESSION = {
     "event_seq": _int,
 }
 _GATE = {
-    "project": lambda v: isinstance(v, str) and bool(_PROJECT.match(v)),
-    "gate": lambda v: isinstance(v, str) and bool(_GATE_ID.match(v)),
-    "trust_sha256": _opt(lambda v: isinstance(v, str) and bool(_HEX.match(v))),
+    "project": lambda v: isinstance(v, str) and bool(_PROJECT.fullmatch(v)),
+    "gate": lambda v: isinstance(v, str) and bool(_GATE_ID.fullmatch(v)),
+    "trust_sha256": _opt(lambda v: isinstance(v, str) and bool(_HEX.fullmatch(v))),
 }
-_SHA = _opt(lambda v: isinstance(v, str) and bool(_HEX.match(v)))
+_SHA = _opt(lambda v: isinstance(v, str) and bool(_HEX.fullmatch(v)))
 _FIELDS = {
     "notice": {"tool_use_id": _text},
     "gate_failed": {
         "origin": lambda v: v in ("project", "finding"),
-        "finding": _opt(lambda v: isinstance(v, str) and bool(_FINDING.match(v))),
+        "finding": _opt(lambda v: isinstance(v, str) and bool(_FINDING.fullmatch(v))),
         "exit_code": _opt(_int),
         "sig": _text,
         "sig_kind": lambda v: v in ("text", "exit"),
@@ -134,7 +138,7 @@ _FIELDS = {
     "gate_changed": {"blocked": lambda v: isinstance(v, bool)},
     "gate_trusted": {
         "origin": lambda v: v in ("project", "finding"),
-        "finding": _opt(lambda v: isinstance(v, str) and bool(_FINDING.match(v))),
+        "finding": _opt(lambda v: isinstance(v, str) and bool(_FINDING.fullmatch(v))),
         "replay": lambda v: v in (None, "reproduced", "none"),
         "replayed": _int,
         "missing": _int,
@@ -145,7 +149,7 @@ _FIELDS = {
         "reviewer": _text,
         "intent": lambda v: split_intent(v) is not None,
         "intent_ts": _text,
-        "project": _opt(lambda v: isinstance(v, str) and bool(_PROJECT.match(v))),
+        "project": _opt(lambda v: isinstance(v, str) and bool(_PROJECT.fullmatch(v))),
         "source": _opt(_text),
         "recorded_by": _opt(_text),
         "state_commit": _SHA,
@@ -179,7 +183,10 @@ def _findings(value: list) -> list[dict]:
         if not isinstance(item, dict):
             continue
         key, severity, text = item.get("key"), item.get("severity"), item.get("text")
-        if not (isinstance(key, str) and _FINDING.match(key) and severity in SEVERITIES):
+        if not (
+            isinstance(key, str) and _FINDING.fullmatch(key) and isinstance(severity, str)
+            and severity in SEVERITIES
+        ):
             continue
         entry = {"key": key, "severity": severity}
         if isinstance(text, str):
@@ -193,8 +200,8 @@ def clean(obj: object) -> dict | None:
     line is not an event faildex reads."""
     if not isinstance(obj, dict):
         return None
-    name = obj.get("event")
-    if name not in EVENTS or obj.get("v") != 1:
+    name, version = obj.get("event"), obj.get("v")
+    if not (isinstance(name, str) and name in EVENTS and type(version) is int and version == 1):
         return None
     checks = dict(_COMMON)
     if name in SESSION_EVENTS:
@@ -228,10 +235,10 @@ def clean(obj: object) -> dict | None:
 def read_events(*paths: str | Path) -> list[dict]:
     """Every event of the files once, by `event_id`, in a fixed order that does not depend
     on the files (`order_key`). A missing or unreadable file has no events."""
-    found: dict[str, tuple[str, dict]] = {}
+    found: dict[str, dict] = {}
     for path in paths:
         _read_into(path, found)
-    return sorted((event for _, event in found.values()), key=order_key)
+    return sorted(found.values(), key=order_key)
 
 
 def _read_into(path: str | Path, found: dict) -> None:
@@ -248,10 +255,11 @@ def _read_into(path: str | Path, found: dict) -> None:
             event = clean(obj)
             if event is None:
                 continue
-            text = _canonical(event)
             kept = found.get(event["event_id"])
-            if kept is None or text < kept[0]:  # the same id twice: one, the same one always
-                found[event["event_id"]] = (text, event)
+            # The same id twice is one event, always the same one; the normal form is made
+            # only then.
+            if kept is None or _canonical(event) < _canonical(kept):
+                found[event["event_id"]] = event
 
 
 def order_key(event: dict) -> tuple:
@@ -274,13 +282,26 @@ def ordered(events: Iterable[dict]) -> list[dict]:
     return sorted(events, key=order_key)
 
 
+def _one_line(text: str) -> str:
+    """A finding's text for display: control characters become spaces, runs of blanks one."""
+    return " ".join("".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in text).split())
+
+
+def finding_texts(source) -> dict[tuple[str, str], str]:
+    """{(event_id, finding key): one-line text} of every finding the `review` events
+    recorded. `source` is the list `read_events` gave, or a path (read once)."""
+    events = read_events(source) if isinstance(source, (str, Path)) else source
+    out = {}
+    for event in events:
+        if event["event"] != "review":
+            continue
+        for item in event["findings"]:
+            if "text" in item:
+                out[(event["event_id"], item["key"])] = _one_line(item["text"])
+    return out
+
+
 def finding_text(path: str | Path, event_id: str, key: str) -> str | None:
     """The one-line text of finding `key` as the `review` event `event_id` recorded it,
     or None when the log no longer has it. The graph keeps only the key."""
-    for event in read_events(path):
-        if event["event"] != "review" or event["event_id"] != event_id:
-            continue
-        for item in event["findings"]:
-            if item["key"] == key and "text" in item:
-                return " ".join(item["text"].split())
-    return None
+    return finding_texts(path).get((event_id, key))
