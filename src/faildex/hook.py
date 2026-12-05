@@ -154,20 +154,40 @@ def _found(store: Path, payload: object, rebuild: bool, speak):
             index.start_rebuild(store)
 
 
-def failure_payload(raw: str, agent: str = "claude") -> dict | None:
-    """The payload of a Claude Code PostToolUseFailure event, parsed once: the only event
-    the hook answers besides session start, and the only one `--refresh-every` counts.
-    None for another agent, a payload over MAX_STDIN characters (not even parsed), text
-    that is not JSON, and any other event."""
+def parse_payload(raw: str, agent: str = "claude") -> dict | None:
+    """A Claude Code hook payload, parsed once; None for another agent, a payload over
+    MAX_STDIN characters (not even parsed) and text that is not a JSON object."""
     if agent != "claude" or len(raw) > MAX_STDIN:
         return None
     try:
         payload = json.loads(raw)
     except (ValueError, RecursionError):
         return None
-    if isinstance(payload, dict) and payload.get("hook_event_name") == POST_FAILURE:
+    return payload if isinstance(payload, dict) else None
+
+
+def failure_payload(raw: str, agent: str = "claude") -> dict | None:
+    """The payload of a Claude Code PostToolUseFailure event, parsed once: the only event
+    `--refresh-every` counts. None for another agent, a payload over MAX_STDIN characters
+    (not even parsed), text that is not JSON, and any other event (UserPromptSubmit and
+    Stop go to the Stop gate, gatehook.py)."""
+    payload = parse_payload(raw, agent)
+    if payload is not None and payload.get("hook_event_name") == POST_FAILURE:
         return payload
     return None
+
+
+def _note(events: Path, payload: dict) -> None:
+    """Append a `notice` event: a notice was given after the failed call `tool_use_id`."""
+    from faildex import events as ev
+
+    tool_use_id = payload.get("tool_use_id")
+    if not isinstance(tool_use_id, str) or not tool_use_id:
+        return
+    try:
+        ev.append(ev.event("notice", **ev.session_fields(payload), tool_use_id=tool_use_id), events)
+    except OSError:
+        pass  # the notice itself still goes out, unchanged
 
 
 def _failed_call(payload: dict):
@@ -303,12 +323,14 @@ def respond(
     rules: Path | None = None,
     rebuild: bool = False,
     payload: object = _UNREAD,
+    events: Path | None = None,
 ) -> str:
     """Hook stdout for one stdin payload; empty when there is nothing to say.
 
     With `rebuild`, a missing or stale index is rebuilt in the background (the CLI asks
     for it; a test calling this directly does not). `payload` is `failure_payload(raw,
-    agent)` when the caller has parsed it already."""
+    agent)` when the caller has parsed it already. With `events`, a notice given is also
+    noted there as a `notice` event (only ids: never the command or the error)."""
     silent = quiet(agent, "tool")
     try:
         if event == "session-start":
@@ -346,6 +368,8 @@ def respond(
                 _log(log, payload, context)
             except OSError:
                 pass  # an unwritable log must not hide the notice itself
+        if events:
+            _note(events, payload)
     except Exception:  # noqa: BLE001 - see module docstring
         return quiet(agent, event)
     return json.dumps(

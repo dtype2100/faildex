@@ -580,7 +580,7 @@ def _hook(args: argparse.Namespace) -> int:
     """Whatever goes wrong, the hook answers as it does when it has nothing to say."""
     import sys
 
-    from faildex.hook import MAX_STDIN, failure_payload, quiet, respond
+    from faildex.hook import MAX_STDIN, POST_FAILURE, parse_payload, quiet, respond
 
     if args.write_index is not None:  # started in the background by a hook with no index
         from faildex.index import rebuild
@@ -591,21 +591,29 @@ def _hook(args: argparse.Namespace) -> int:
         from faildex.i18n import use
 
         use("en")  # an agent reads this, whatever language the person chose
-        if args.store is None:
-            args.store = _hook_store(args)
         raw = _read_stdin(sys.stdin, MAX_STDIN)
-        payload = failure_payload(raw, args.agent)
-        out = respond(
-            raw,
-            args.store,
-            args.min_sessions,
-            args.log,
-            agent=args.agent,
-            event=args.event,
-            rules=args.encoded_rules or args.rules,
-            rebuild=True,
-            payload=payload,
-        )
+        parsed = parse_payload(raw, args.agent) if args.event == "tool" else None
+        name = parsed.get("hook_event_name") if parsed is not None else None
+        if name in ("UserPromptSubmit", "Stop"):
+            out = _gate_hook(args, parsed)
+        else:
+            if args.store is None:
+                args.store = _hook_store(args)
+            payload = parsed if name == POST_FAILURE else None
+            from faildex.events import EVENTS
+
+            out = respond(
+                raw,
+                args.store,
+                args.min_sessions,
+                args.log,
+                agent=args.agent,
+                event=args.event,
+                rules=args.encoded_rules or args.rules,
+                rebuild=True,
+                payload=payload,
+                events=args.events or EVENTS,
+            )
     except Exception:  # noqa: BLE001 - the hook must never break the session it watches
         out = quiet(args.agent, args.event)
     try:
@@ -624,6 +632,19 @@ def _hook(args: argparse.Namespace) -> int:
         except Exception:  # noqa: BLE001, S110 - the warning is out; a refresh problem stays quiet
             pass
     return 0
+
+
+def _gate_hook(args: argparse.Namespace, payload: dict) -> str:
+    """The Stop gate's answer to a UserPromptSubmit or Stop payload (gatehook.py)."""
+    from faildex.gatehook import respond as gate_respond
+
+    store = args.store
+    if store is None and payload.get("hook_event_name") == "Stop":
+        try:
+            store = _hook_store(args)  # where the record of earlier instructions is
+        except Exception:  # noqa: BLE001 - no record: the gate still runs
+            store = None
+    return gate_respond(payload, events=args.events, store=store)
 
 
 def _read_stdin(stream, limit: int) -> str:
@@ -1299,6 +1320,9 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     hook.add_argument("--write-index", metavar="TOKEN", default=None, help=argparse.SUPPRESS)
     hook.add_argument(
         "--refresh-every", type=_positive, default=None, metavar="N", help=t("opt.hook.refresh")
+    )
+    hook.add_argument(
+        "--events", type=_path, default=None, metavar="FILE", help=t("opt.hook.events")
     )
     hook.set_defaults(run=_hook)
 
