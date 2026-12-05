@@ -3,6 +3,7 @@ instructions where that gate failed that way. Synthetic logs and events only."""
 
 import json
 
+import pytest
 from eventfix import GATE_KEY, SIG, failed, intent, write
 from test_intent_ingest import _events, _ingest, _logs
 
@@ -54,3 +55,23 @@ def test_the_index_keeps_the_50_latest_per_signature(tmp_path):
     assert keys == every[-50:]
 
 
+
+
+@pytest.mark.parametrize(
+    "gates",
+    [
+        {GATE_KEY: []},
+        {GATE_KEY: {SIG: {"not": "a list"}}},
+        {GATE_KEY: {SIG: [{"intent": "x"}]}},
+        {GATE_KEY: {SIG: [{"intent": "x", "ts": 3, "status": "caught", "runs_to_pass": 2,
+                           "fixed_paths": []}]}},
+        {GATE_KEY: {SIG: [{"intent": "x", "ts": None, "status": "caught", "runs_to_pass": "2",
+                           "fixed_paths": []}]}},
+        {GATE_KEY: {SIG: [{"intent": "x", "ts": None, "status": "caught", "runs_to_pass": 2,
+                           "fixed_paths": "README.md"}]}},
+    ],
+)
+def test_a_damaged_gates_entry_says_so_one_way(gates):
+    loaded = index.Index({"commands": {}, "shell": {}, "gates": gates})
+    with pytest.raises(ValueError, match="damaged index entry"):
+        loaded.gate_records(GATE_KEY, SIG)

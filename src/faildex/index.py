@@ -251,6 +251,19 @@ def _replace(tmp: str, path: Path, tries: int = 20) -> None:
             time.sleep(0.05)
 
 
+def _gate_row(row) -> bool:
+    """Whether one `gates` entry is what `gate_records` wrote (contract section 11)."""
+    return (
+        isinstance(row, dict)
+        and isinstance(row.get("intent"), str)
+        and (row.get("ts") is None or isinstance(row["ts"], str))
+        and isinstance(row.get("status"), str)
+        and (row.get("runs_to_pass") is None or type(row["runs_to_pass"]) is int)
+        and isinstance(row.get("fixed_paths"), list)
+        and all(isinstance(path, str) for path in row["fixed_paths"])
+    )
+
+
 class Index:
     """A loaded index: one command's failures, as `insight.failures` gives them."""
 
@@ -262,8 +275,9 @@ class Index:
     def gate_records(self, gate: str, sig: str) -> list[dict]:
         """The instructions on record where gate `gate` (its graph key) failed with `sig`
         (contract section 11); the Stop hook leaves out the current one and later ones."""
-        rows = self._gates.get(gate, {}).get(sig, [])
-        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        by_sig = self._gates.get(gate, {})
+        rows = by_sig.get(sig, []) if isinstance(by_sig, dict) else None
+        if not isinstance(rows, list) or not all(_gate_row(row) for row in rows):
             raise ValueError("damaged index entry")
         return rows
 
