@@ -463,7 +463,7 @@ def test_a_failure_caught_then_failing_again_keeps_no_pass_details(tmp_path):
     assert "fixed_paths" not in empty  # nothing changed on record: null, not ""
 
 
-@pytest.mark.parametrize("source", ["C:/Users/x/log.jsonl", "C:\\x\\log.jsonl:4", "/abs/log.jsonl:3"])
+@pytest.mark.parametrize("source", ["C:/data/x/log.jsonl", "C:\\x\\log.jsonl:4", "/abs/log.jsonl:3"])
 def test_a_persons_review_source_is_checked_whole_for_a_shared_store(tmp_path, source):
     import relate
 
