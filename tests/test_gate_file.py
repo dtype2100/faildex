@@ -45,7 +45,7 @@ def root(tmp_path):
     root = init_repo(tmp_path / "repo")
     (root / "gates").mkdir()
     for name in ("readme_parity.py", "example.py", "common.py"):
-        (root / "gates" / name).write_text(f"# {name}\n", encoding="utf-8")
+        (root / "gates" / name).write_bytes(f"# {name}\n".encode())
     (root / "docs").mkdir()
     (root / "docs" / "target.md").write_text("target\n", encoding="utf-8")
     return root

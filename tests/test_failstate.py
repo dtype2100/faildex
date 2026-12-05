@@ -20,9 +20,9 @@ def repo(tmp_path):
     (root / "gone.txt").write_text("gone\n", encoding="utf-8")
     (root / ".gitignore").write_text("*.log\n", encoding="utf-8")
     commit_all(root, "files")
-    (root / "keep.txt").write_text("edited\n", encoding="utf-8")
+    (root / "keep.txt").write_bytes(b"edited\n")
     (root / "gone.txt").unlink()
-    (root / "새 파일.txt").write_text("untracked\n", encoding="utf-8")
+    (root / "새 파일.txt").write_bytes(b"untracked\n")
     (root / "noise.log").write_text("ignored\n", encoding="utf-8")
     if os.name != "nt":
         (root / "link").symlink_to("keep.txt")

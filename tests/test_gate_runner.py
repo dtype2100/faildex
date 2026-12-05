@@ -131,7 +131,7 @@ def test_the_gate_gets_no_git_variable_and_the_fixed_environment(repo, monkeypat
 
 
 def test_output_is_stderr_then_a_line_break_then_stdout(repo):
-    script = "# both\nimport sys\nprint('out')\nprint('err', end='', file=sys.stderr)\nsys.exit(1)\n"
+    script = "# both\nimport sys\nsys.stdout.buffer.write(b'out\\n')\nprint('err', end='', file=sys.stderr)\nsys.exit(1)\n"
     gate = _gate(repo, "both", "gates/b.py", script)
     assert gates.run_once(gate, repo).output == "err\nout\n"
 
