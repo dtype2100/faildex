@@ -35,7 +35,11 @@ from pathlib import Path
 # 3: `shell` keeps the errors of the shell itself (a glob that matched nothing, a word
 # starting with `=`) pooled across every call, as `insight.failures(db)` pools them: the
 # hook counts those whatever the command.
-INDEX_VERSION = 3
+# 4: `gates` lists, per gate and signature, the instructions where that gate failed that
+# way (contract section 11), so the Stop hook can say how earlier ones got past it.
+INDEX_VERSION = 4
+# Instructions kept per gate and signature: the most recent ones.
+GATE_RECORDS = 50
 # A failed background rebuild is not retried sooner than this.
 REBUILD_PAUSE = 10 * 60
 
@@ -148,6 +152,40 @@ RETURN DISTINCT k.template AS template
 """
 
 
+_GATE_FAILURES = """
+MATCH (f:GateFailure)-[:OF]->(g:Gate)
+MATCH (f)-[:FOR]->(i:Intent)
+MATCH (f)-[:FAILED_WITH]->(e:ErrorSig)
+RETURN g.id AS gate, e.sig AS sig, i.id AS intent, i.ts AS ts, f.status AS status,
+       f.runs_to_pass AS runs_to_pass, f.fixed_paths AS fixed_paths
+"""
+
+
+def gate_records(db) -> dict:
+    """{gate key: {signature: [instruction, ...]}}: every instruction where that gate
+    failed with that signature, the most recent GATE_RECORDS by `Intent.ts` (ties by
+    instruction id), oldest first. `runs_to_pass` is null unless the failure was caught."""
+    found: dict = {}
+    for row in db.execute(_GATE_FAILURES):
+        caught = row["status"] == "caught"
+        paths = row["fixed_paths"] if caught and row["fixed_paths"] else ""
+        entry = {
+            "intent": row["intent"],
+            "ts": row["ts"],
+            "status": row["status"],
+            "runs_to_pass": row["runs_to_pass"] if caught else None,
+            "fixed_paths": [p for p in paths.split("\n") if p],
+        }
+        found.setdefault(row["gate"], {}).setdefault(row["sig"], []).append(entry)
+    out = {}
+    for gate in sorted(found):
+        out[gate] = {}
+        for sig in sorted(found[gate]):
+            rows = sorted(found[gate][sig], key=lambda e: (e["ts"] or "", e["intent"]))
+            out[gate][sig] = rows[-GATE_RECORDS:]
+    return out
+
+
 def build(db) -> dict:
     """The index body for the store `db` is connected to, from the hook's own queries."""
     from faildex.insight import failures, runs_of
@@ -162,7 +200,11 @@ def build(db) -> dict:
         }
     pooled = failures(db)
     shell = {sig: _encode(pooled[sig]) for sig in (NOMATCH_SIG, EQUALS_SIG) if sig in pooled}
-    return {"commands": dict(sorted(commands.items())), "shell": shell}
+    return {
+        "commands": dict(sorted(commands.items())),
+        "shell": shell,
+        "gates": gate_records(db),
+    }
 
 
 def write(path: Path, store_fingerprint: str, body: dict) -> None:
@@ -209,12 +251,35 @@ def _replace(tmp: str, path: Path, tries: int = 20) -> None:
             time.sleep(0.05)
 
 
+def _gate_row(row) -> bool:
+    """Whether one `gates` entry is what `gate_records` wrote (contract section 11)."""
+    return (
+        isinstance(row, dict)
+        and isinstance(row.get("intent"), str)
+        and (row.get("ts") is None or isinstance(row["ts"], str))
+        and isinstance(row.get("status"), str)
+        and (row.get("runs_to_pass") is None or type(row["runs_to_pass"]) is int)
+        and isinstance(row.get("fixed_paths"), list)
+        and all(isinstance(path, str) for path in row["fixed_paths"])
+    )
+
+
 class Index:
     """A loaded index: one command's failures, as `insight.failures` gives them."""
 
     def __init__(self, data: dict):
         self._commands = data["commands"]
         self._shell = data["shell"]
+        self._gates = data["gates"]
+
+    def gate_records(self, gate: str, sig: str) -> list[dict]:
+        """The instructions on record where gate `gate` (its graph key) failed with `sig`
+        (contract section 11); the Stop hook leaves out the current one and later ones."""
+        by_sig = self._gates.get(gate, {})
+        rows = by_sig.get(sig, []) if isinstance(by_sig, dict) else None
+        if not isinstance(rows, list) or not all(_gate_row(row) for row in rows):
+            raise ValueError("damaged index entry")
+        return rows
 
     def command_failures(self, template: str) -> tuple[int, list]:
         if template not in self._commands:
@@ -265,6 +330,7 @@ def candidates(store: Path) -> list[Index]:
             and isinstance(data.get("manifest_sha256"), str)
             and isinstance(data.get("commands"), dict)
             and isinstance(data.get("shell"), dict)
+            and isinstance(data.get("gates"), dict)
             and data["manifest_sha256"] == want
         ):
             found.append(Index(data))

@@ -723,8 +723,17 @@ def _ingest_logs(args: argparse.Namespace) -> int:
         return 1
     # No source given: every agent's default folder that exists on this machine. Such an
     # ingest reads every log there is, so it rebuilds the hints file from nothing.
-    full = not (args.claude or args.codex or args.codex_sessions or args.cursor or args.antigravity)
+    full = not (
+        args.claude
+        or args.codex
+        or args.codex_sessions
+        or args.cursor
+        or args.antigravity
+        or args.events
+    )
     if full:
+        from faildex.eventlog import default_path
+
         home = Path.home()
         found_any = False
         for attr, rel in DEFAULT_SOURCES:
@@ -733,13 +742,26 @@ def _ingest_logs(args: argparse.Namespace) -> int:
                 getattr(args, attr).append(path)
                 print(t("ingest.found", path=path))
                 found_any = True
+        # The event log of the gate hook and `faildex review`: a default source too, so a
+        # full ingest and the hook's background refresh read it. No file, nothing to read.
+        if default_path().is_file():
+            args.events.append(default_path())
+            print(t("ingest.found", path=default_path()))
+            found_any = True
         if not found_any:
             folders = ", ".join("~/" + rel for _, rel in DEFAULT_SOURCES)
             print(t("err.prefix", message=t("err.no_logs", folders=folders)))
             return 1
     missing = [
         str(p)
-        for p in [*args.claude, *args.codex, *args.codex_sessions, *args.cursor, *args.antigravity]
+        for p in [
+            *args.claude,
+            *args.codex,
+            *args.codex_sessions,
+            *args.cursor,
+            *args.antigravity,
+            *args.events,
+        ]
         if not p.exists()
     ]
     if missing:
@@ -750,6 +772,10 @@ def _ingest_logs(args: argparse.Namespace) -> int:
     for path in args.codex:
         if path.is_dir():
             print(t("err.prefix", message=t("err.codex_folder", path=path)))
+            return 1
+    for path in args.events:
+        if not path.is_file():
+            print(t("err.prefix", message=t("err.events_not_file", path=path)))
             return 1
     for flag, attr in (
         ("--claude", "claude"),
@@ -762,8 +788,21 @@ def _ingest_logs(args: argparse.Namespace) -> int:
                 problem = t("err.not_a_folder", path=path, flag=flag, folder=path.parent)
                 print(t("err.prefix", message=problem))
                 return 1
+    from faildex import eventlog, loop, projection
+
     found_hints: dict = {}
-    records = [r for root in args.claude for r in claude_code.read_dir(root, found_hints)]
+    prefixes = loop.prefixes(args.agent_prompt_prefix)
+    # Transcripts are "read" by a full ingest even when there are none: it is the run whose
+    # result the graph is defined by (contract section 10).
+    transcripts: list | None = [] if (full or args.claude) else None
+    records = []
+    for root in args.claude:
+        for found_records, transcript in claude_code.read_transcripts(root, found_hints, prefixes):
+            records += found_records
+            transcripts.append(transcript)
+    events: list | None = None
+    if args.events:
+        events = eventlog.read_events(*args.events)
     records += [r for root in args.codex_sessions for r in codex_local.read_dir(root, found_hints)]
     records += [r for root in args.cursor for r in cursor.read_dir(root, found_hints)]
     records += [r for root in args.antigravity for r in antigravity.read_dir(root, found_hints)]
@@ -779,6 +818,9 @@ def _ingest_logs(args: argparse.Namespace) -> int:
             hints.load(before), index.fingerprint(before), found_hints, reread, full
         )
         result["written"] = ingest(db, records, local_paths=True)
+        result["intents"] = projection.write(
+            db, records, transcripts, events, prefixes, local_paths=True
+        )
         db.commit()
         db.flush()
         result["found"] = counts(db)
@@ -832,6 +874,17 @@ def _ingest_logs(args: argparse.Namespace) -> int:
             keys=f"{found['ErrorSig']:,}",
         )
     )
+    if events is not None:
+        made = result["intents"]
+        print(
+            t(
+                "ingest.events",
+                events=f"{len(events):,}",
+                intents=f"{made['intents']:,}",
+                gates=f"{made['gate_failures']:,}",
+                findings=f"{made['findings']:,}",
+            )
+        )
     return 0
 
 
@@ -1287,6 +1340,21 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
             metavar=metavar,
             help=t(f"opt.ingest.{flag[2:].replace('-', '_')}"),
         )
+    ingest.add_argument(
+        "--events",
+        type=_path,
+        action="append",
+        default=[],
+        metavar="FILE",
+        help=t("opt.ingest.events"),
+    )
+    ingest.add_argument(
+        "--agent-prompt-prefix",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help=t("opt.ingest.agent_prompt_prefix"),
+    )
     ingest.add_argument("--store", type=_path, default=None, help=t("opt.store"))
     ingest.add_argument("--refreshing", action="store_true", help=argparse.SUPPRESS)
     ingest.set_defaults(run=_ingest)
