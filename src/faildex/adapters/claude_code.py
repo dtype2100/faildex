@@ -138,7 +138,8 @@ def _text(content: object) -> str:
 
 def _prompt_text(record: dict) -> str | None:
     """The text of an instruction line: a user line whose content is a string or holds
-    text blocks and no tool_result block. None for any other line."""
+    text blocks (a tool_result block beside them is skipped; a line of tool_result
+    blocks only is not an instruction line). None for any other line."""
     if record.get("type") != "user":
         return None
     message = record.get("message")
@@ -151,8 +152,6 @@ def _prompt_text(record: dict) -> str | None:
     for block in content:
         if not isinstance(block, dict):
             continue
-        if block.get("type") == "tool_result":
-            return None
         if block.get("type") == "text" and isinstance(block.get("text"), str):
             texts.append(block["text"])
     return "\n".join(texts) if texts else None

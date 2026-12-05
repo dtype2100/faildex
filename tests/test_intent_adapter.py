@@ -121,3 +121,36 @@ def test_a_prefix_marks_the_instruction_without_keeping_the_text(tmp_path):
     _, matched = read_transcript(path, prefixes=("[PM",))
     assert plain.prompts[FIRST].prefix_match is False
     assert matched.prompts[FIRST].prefix_match is True
+
+
+def _user_line(content, prompt_id=FIRST):
+    return {
+        "type": "user",
+        "sessionId": SESSION,
+        "timestamp": "2026-11-17T08:00:00.000Z",
+        "promptId": prompt_id,
+        "message": {"role": "user", "content": content},
+    }
+
+
+RESULT = {"type": "tool_result", "tool_use_id": "toolu_x", "is_error": False, "content": "ok"}
+NOTICE = {"type": "text", "text": "<system-reminder>a hook said this</system-reminder>"}
+
+
+def test_a_line_with_text_and_a_tool_result_is_an_instruction_line(tmp_path):
+    # Seen in real logs, either way round: the text blocks are the instruction.
+    for n, content in enumerate(([NOTICE, RESULT], [RESULT, NOTICE])):
+        path = tmp_path / f"mixed{n}.jsonl"
+        path.write_text(json.dumps(_user_line(content)) + "\n", encoding="utf-8")
+        _, found = read_transcript(path)
+        line = found.prompts[FIRST]
+        assert line.kind == "system"
+        assert line.sha256 == hashlib.sha256(NOTICE["text"].encode()).hexdigest()
+
+
+def test_several_text_blocks_are_joined_by_a_newline_before_hashing(tmp_path):
+    blocks = [{"type": "text", "text": "one"}, {"type": "image"}, {"type": "text", "text": "two"}]
+    path = tmp_path / "blocks.jsonl"
+    path.write_text(json.dumps(_user_line(blocks)) + "\n", encoding="utf-8")
+    _, found = read_transcript(path)
+    assert found.prompts[FIRST].sha256 == hashlib.sha256(b"one\ntwo").hexdigest()
