@@ -6,10 +6,12 @@ A failure index for coding agents. faildex reads the session logs of Claude Code
 Codex, Cursor and Antigravity into one embedded [Relate](https://github.com/relatedb/relate) graph
 and finds the failures that keep coming back across sessions. Right after a shell command
 fails in Claude Code the way it failed in other sessions, faildex tells the agent how many
-sessions hit it and how they got past it, as far as their logs show: a retry, a changed call
-of the same command, or another command run first. Approved rules hand the same to all four
-agents when a session starts. faildex keeps no raw commands, so it cannot say what the change
-was; it writes an exact fix only for errors that name it.
+sessions hit it and how they got past it, read off the graph as the same command working
+again within five calls: a retry when the error passes on its own (a refused connection, a
+lock), otherwise a changed call of the same command, or another command run first.
+"Changed" is inferred from the error, not seen: faildex keeps no raw commands, so it cannot
+say what the change was. Approved rules hand the same to all four agents when a session
+starts; an exact fix is written only for errors that name it.
 
 For example, `faildex demo` on the public logs that ship with it:
 
@@ -22,8 +24,13 @@ $ rg 'fetch('
   faildex: `rg` failed with `rg: regex parse error:` in 8 earlier sessions; a later, changed call worked, so fix the cause before running it again.
 ```
 
-faildex keeps no raw commands, so it cannot say what to change in the pattern; Claude picks
-the change.
+Claude also receives the rule behind it, as context (`faildex demo` prints only the line above):
+
+```text
+When `rg` fails with `rg: regex parse error:` (seen in 8 sessions, 12 calls): fix the cause, then run it again; a later, changed call of the same command worked (8 of 10 recoveries).
+```
+
+Claude picks the change itself.
 
 Built for the Relate by Neo4j Hackathon.
 
@@ -38,7 +45,7 @@ faildex demo
 The middle line puts faildex on this terminal's PATH; the installer itself edits no shell
 file. On Windows, see [Install](#install) for the PowerShell line.
 
-![The faildex browser demo: the headline "Agents fail the same way twice."; the command `rg 'fetch('`, its error `rg: regex parse error:` and the notice faildex gives right after it ("faildex: `rg` failed with `rg: regex parse error:` in 8 earlier sessions; a later, changed call worked, so fix the cause before running it again."); "68.4%: 80 of 117 later failures had already happened in an earlier session, 48 of them with a way out on record"; and a graph where that failure is one node joined to the 8 earlier sessions that hit it, all Codex, with its most common way out on record in green (rg working again on the next call; 10 of 12 got past it within 5 calls), a dashed node for the Claude Code session failing now, which is not counted, and three other recurring failures drawn faint](docs/images/overview.jpg)
+![The faildex browser demo: the headline "Agents fail the same way twice."; the command `rg 'fetch('`, its error `rg: regex parse error:` and the notice faildex gives right after it ("faildex: `rg` failed with `rg: regex parse error:` in 8 earlier sessions; a later, changed call worked, so fix the cause before running it again."); "68.4%: 80 of 117 later failures had already happened in an earlier session, 48 of them with a way out on record"; and a graph where that failure is one node joined to the 8 earlier sessions that hit it, all Codex, with its most common way out on record in green (rg working again on the next call; 10 of 12 failed calls got past it within 5 calls), a dashed node for the Claude Code session failing now, which is not counted, and three other recurring failures drawn faint](docs/images/overview.jpg)
 
 *The browser demo rebuilds the graph from 422 public sessions inside Relate
 WebAssembly and recomputes every number on the page. Open it at
@@ -197,10 +204,10 @@ the default applies; `faildex lang ko` leaves such a file as it is and asks you 
 ## Use case
 
 Coding agents do not remember. A session's `rg` fails with `rg: regex parse error:`, a
-later, changed call of the same command works, and the next session hits the same error
-again: in the public logs, eight Codex sessions did, and after 10 of their 12 failed calls
-`rg` worked again within five calls. Each agent keeps its own log format, so nothing carries
-over between sessions or between agents.
+later call of the same command works, and the next session hits the same error again: in
+the public logs, eight Codex sessions hit it, and after 10 of their 12 failed calls `rg`
+worked again within five calls. Each agent keeps its own log format, so nothing carries over
+between sessions or between agents.
 
 On the public session logs committed with this repository, **68% of the failures
 in the later sessions had already happened in an earlier session**, and for 60%
@@ -471,7 +478,9 @@ Counts are per failure, across every command that hit it (`+4 more commands`).
 within the next 5 calls; "21 of 38 recoveries" says how many of those took the step in
 the Action line. The Action says "retry" only for failures that pass on their own
 (timeouts, refused or reset connections, rate limits and server errors, locks); for any
-other failure it says to fix the cause before running the command again. A zsh glob or
+other failure it says to fix the cause before running the command again, and calls the
+call that worked a changed call: that is inferred from the kind of error, not seen, since
+the store keeps no raw commands. A zsh glob or
 `=` failure gets its fixed cure: quote the word. A failure with no recovery on record, for which
 the store's hints give exactly one exact fix (see [automatic rules](#automatic-rules)),
 gets that fix as its Action and in the MCP tools' `rule`, instead of "no recovery on record
@@ -664,7 +673,7 @@ your own logs to get yours.
 |---|---|
 | Use of Relate and connected context | Schema with shared `Command` / `ErrorSig` nodes; recovery read as a `NEXT` path; constraints; committed directory store; read-only readers beside a writer; the same graph and queries running in Relate WebAssembly in the browser demo, with each failure's neighbourhood drawn |
 | Functionality | one-line install and `faildex demo`; `faildex rules`, `check`, `hook`, `mcp`, `eval`, `ingest`, `report`, `build-store`; a browser demo on Relate WebAssembly; CI on macOS, Linux and Windows |
-| Usefulness | 68% of later failures were already in the graph; in one real Claude Code run (`claude -p`, Haiku) on a synthetic seeded store, Claude received the hook's notice right after a failed command and quoted it word for word: delivery, not an effect (whether it reduces repeats [was not measured](docs/evaluation.md#notices-right-after-a-failure-claude-code-posttoolusefailure)); it speaks only when other sessions had the same failure and is silent otherwise; 12 failure keys shared across three agents in the author's own logs |
+| Usefulness | 68% of later failures were already in the graph; in two real Claude Code sessions recorded in the demo video, the hook's notice arrived right after the failed command: delivery, not an effect (whether it reduces repeats [was not measured](docs/evaluation.md#notices-right-after-a-failure-claude-code-posttoolusefailure)); it speaks only when other sessions had the same failure and is silent otherwise; 12 failure keys shared across three agents in the author's own logs |
 | Documentation and reproducibility | This file, `docs/schema.md`, `docs/evaluation.md` (each rule of the method mapped to the test that guards it); every number comes from `make eval` on the committed store, a test fails if a document disagrees, and the WebAssembly build reaches the same numbers |
 | Creativity | Failures learned by one agent become rules and notices for the next session, with the log lines as evidence |
 

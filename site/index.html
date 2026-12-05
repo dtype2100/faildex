@@ -307,7 +307,7 @@
     <div class="hero-text">
       <h1 id="hero-title" data-i18n-html="hero.title">Agents fail the same way twice. <span>faildex tells them what other sessions saw, right after the failure.</span></h1>
       <div class="notice" role="group" data-i18n-aria="hero.notice" aria-label="What the agent sees right after the failure">
-        <div><span class="n-prompt">$</span> <span id="hero-cmd">git status</span></div>
+        <div><span class="n-prompt">$</span> <span id="hero-cmd">rg 'fetch('</span></div>
         <div class="n-err" id="hero-err">…</div>
         <div class="n-hook" id="mini-hook"></div>
       </div>
@@ -366,7 +366,7 @@
       <div class="check">
         <div class="card">
           <label class="field" for="cmd" data-i18n="check.label">Command that just failed</label>
-          <div class="input"><span>$</span><input id="cmd" autocomplete="off" spellcheck="false" list="templates" value="git status"></div>
+          <div class="input"><span>$</span><input id="cmd" autocomplete="off" spellcheck="false" list="templates" value="rg 'fetch('"></div>
           <datalist id="templates"></datalist>
           <p class="field" style="margin:14px 0 0" data-i18n="check.try">Or try one of these:</p>
           <div class="tries" id="tries"></div>
@@ -1038,6 +1038,13 @@ RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
     const picked = recurring[current];
     const pickedSig = picked && (shellSig(picked.failure) || picked.failure);
     const k = known.find((x) => x.known_failure === pickedSig) || known[0];
+    if (!k.shown) {
+      // Codex's own timeout text: in Claude Code such a call is stopped from outside (exit 143)
+      // and the hook says nothing, so neither the notice nor the context is shown.
+      $("term").innerHTML = `<div>● Bash(${shown})</div><div class="dim">  ⎿ Error: ${esc(k.known_failure)}</div><div class="quiet">  ⎿ ${t("check.noNotice")}</div><div class="dim" style="margin-top:14px">${t("check.timeout")}</div>`;
+      $("check-note").textContent = "";
+      return;
+    }
     // What Claude reads too (the hook's additionalContext), word for word: graph.js builds it
     // as hook.py does, and a test holds the two to the same text.
     $("term").innerHTML = `<div>● Bash(${shown})</div><div class="dim">  ⎿ Error: ${esc(k.known_failure)}</div><div class="hook">  ⎿ PostToolUseFailure:Bash says: ${esc(k.notice)}</div><div class="ctx-label">${t("check.contextLabel")}</div><pre class="ctx" id="ctx">${esc(k.context)}</pre><div class="dim" style="margin-top:12px">${t("check.warnAfter")}</div>`;
@@ -1058,7 +1065,8 @@ RETURN e.sig AS sig, s.id AS session, s.agent AS agent, f.ts AS ts`;
       ? (diffScope ? "check.scopeDiff" : "check.scopeSame")
       : (diffScope ? "check.scopeOtherDiff" : "check.scopeOther");
     const scopeMsg = t(scopeKey, scopeVars);
-    $("check-note").innerHTML = `${scopeMsg}${known.length > 1 ? t("check.more", { n: known.length - 1 }) : ""}`;
+    const told = known.filter((x) => x !== k && x.shown).length;
+    $("check-note").innerHTML = `${scopeMsg}${told ? t("check.more", { n: told }) : ""}`;
   };
   let pending;
   $("cmd").addEventListener("input", () => { clearTimeout(pending); pending = setTimeout(check, 120); });

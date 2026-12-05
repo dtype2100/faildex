@@ -839,6 +839,11 @@ export function isCompound(line) {
     || piped.some((t) => !OUTPUT_FILTERS.has(t.split(/\s+/)[0].toLowerCase()));
 }
 
+// The Codex harness's own timeout text. The hook would word a notice for it, but in Claude
+// Code a command that runs out of time is stopped from outside (exit 143, hook.STOPPED) and
+// the hook says nothing, so the page shows silence for it (`shown` false).
+export const CODEX_TIMEOUT = "command timed out after <n> milliseconds";
+
 // The notice the page shows for a line: the first of its commands with a known failure
 // (as `faildex check` lists them), else silence for the first. A line that runs several
 // programs names no next step, as the hook words it then.
@@ -846,7 +851,8 @@ export function lineNotices(db, run, line) {
   const looked = lineTemplates(line);
   const compound = isCompound(line);
   const template = looked.find((c) => notices(db, run, c).length) || looked[0] || null;
-  return { looked, template, compound, notices: template ? notices(db, run, template, 2, !compound) : [] };
+  const found = template ? notices(db, run, template, 2, !compound) : [];
+  return { looked, template, compound, notices: found.map((n) => ({ ...n, shown: n.known_failure !== CODEX_TIMEOUT })) };
 }
 
 // ---- query console values: a node, path or map as JSON, a list item by item.

@@ -163,12 +163,20 @@ def test_the_notice_demo_gives_the_hook_s_notice_for_a_line(public_copy):
     out = subprocess.run(["node", str(site / "check.mjs"), "--lines", *lines],
                          capture_output=True, text=True, check=True, timeout=300)
     shown = json.loads(out.stdout)["lines"]
+    timeout = "command timed out after <n> milliseconds"
     for line in lines:
         got = shown[line]
         assert got["template"] == expected[line]["template"], line
         assert got["compound"] == is_compound(line), line
         notices = {n["known_failure"]: (n["context"], n["notice"]) for n in got["notices"]}
         assert notices == expected[line]["notices"], line
+        # The one exception, explicit (core review r2 #2): Codex's own timeout text is worded
+        # as the hook words it (compared above), but the page shows silence for it, since in
+        # Claude Code a command that runs out of time is stopped with exit 143 and the hook
+        # says nothing for a call stopped from outside (hook.STOPPED).
+        for n in got["notices"]:
+            assert n["shown"] is (n["known_failure"] != timeout), line
+    assert any(n["known_failure"] == timeout for v in shown.values() for n in v["notices"])
     assert sum(1 for v in expected.values() if v["notices"]) >= 10
     assert sum(1 for line in lines if expected[line]["notices"] and is_compound(line)) >= 3
     regex = next(n for n in shown["rg 'fetch('"]["notices"] if n["known_failure"] == "rg: regex parse error:")

@@ -6,10 +6,12 @@
 Antigravity의 세션 기록을 하나의 내장형 [Relate](https://github.com/relatedb/relate)
 그래프로 모으고, 세션을 넘어 계속 되풀이되는 실패를 찾습니다. Claude Code에서 셸 명령이
 다른 세션에서도 겪은 방식으로 실패하면, faildex는 그 직후 같은 실패를 겪은 세션이 몇 개인지와
-그 세션들이 어떻게 넘어갔는지를 기록이 보여 주는 만큼 에이전트에게 알려 줍니다: 다시
-시도했는지, 같은 명령을 바꿔 다시 실행했는지, 다른 명령을 먼저 실행했는지. 승인한 규칙은
-세션이 시작될 때 같은 내용을 네 에이전트 모두에게 넘겨줍니다. faildex는 원래 명령을 저장하지
-않으므로 무엇을 바꿨는지는 말할 수 없고, 오류 문구가 답을 담은 경우에만 정확한 교정을 씁니다.
+그 세션들이 어떻게 넘어갔는지를 에이전트에게 알려 줍니다. 그래프에서 같은 명령이 5호출 안에
+다시 성공한 것으로 읽어 내며, 오류가 저절로 지나가는 종류(연결 거부, 잠금)면 다시 시도한 것,
+그 밖에는 같은 명령을 바꿔 다시 실행한 것, 또는 다른 명령을 먼저 실행한 것으로 알려 줍니다.
+'바꿔'는 본 것이 아니라 오류 종류로 추론한 것입니다. faildex는 원래 명령을 저장하지 않으므로
+무엇을 바꿨는지는 말할 수 없습니다. 승인한 규칙은 세션이 시작될 때 같은 내용을 네 에이전트
+모두에게 넘겨주고, 정확한 교정은 오류 문구가 답을 담은 경우에만 씁니다.
 
 예를 들어 함께 들어 있는 공개 기록으로 `faildex demo`를 실행하면:
 
@@ -22,8 +24,13 @@ $ rg 'fetch('
   faildex: `rg` failed with `rg: regex parse error:` in 8 earlier sessions; a later, changed call worked, so fix the cause before running it again.
 ```
 
-faildex는 원래 명령을 저장하지 않으므로 패턴을 무엇으로 바꿀지는 말할 수 없습니다. 바꾸는 것은
-Claude가 정합니다.
+Claude는 그 뒤에 있는 규칙도 맥락으로 받습니다(`faildex demo`는 위의 한 줄만 출력합니다):
+
+```text
+When `rg` fails with `rg: regex parse error:` (seen in 8 sessions, 12 calls): fix the cause, then run it again; a later, changed call of the same command worked (8 of 10 recoveries).
+```
+
+무엇을 바꿀지는 Claude가 스스로 정합니다.
 
 Relate by Neo4j 해커톤 출품작입니다.
 
@@ -196,8 +203,8 @@ faildex link --remove
 ## 무엇을 해결하나
 
 코딩 에이전트는 기억하지 못합니다. 한 세션의 `rg`가 `rg: regex parse error:`로 실패하고
-나중에 바꾼 같은 명령이 성공해도, 다음 세션은 같은 실패를 또 만납니다. 공개 기록에서는
-Codex 세션 8개가 그랬고, 실패한 호출 12건 중 10건은 그 뒤 5번 호출 안에 `rg`가 다시
+나중에 같은 명령이 성공해도, 다음 세션은 같은 실패를 또 만납니다. 공개 기록에서는 Codex
+세션 8개가 이 실패를 겪었고, 실패한 호출 12건 중 10건은 그 뒤 5번 호출 안에 `rg`가 다시
 성공했습니다. 에이전트마다 기록 형식이 달라서 세션 사이에도, 에이전트 사이에도 아무것도
 이어지지 않습니다.
 
@@ -454,7 +461,9 @@ Showing 2 of 25 recurring (--top 25 for all); full evidence paths: --evidence
 "recovered within 5 calls"는 실패한 호출 뒤 5번 안에 같은 명령이 성공한 횟수이고,
 "21 of 38 recoveries"는 그 복구 가운데 Action 줄의 방법을 쓴 횟수입니다.
 Action은 저절로 풀리는 실패(시간 초과, 연결 거부나 재설정, 요청 한도와 서버 오류, 잠금)에만
-"retry"라고 쓰고, 다른 실패에는 원인을 고친 뒤 다시 실행하라고 씁니다. zsh 글롭이나 `=` 실패에는
+"retry"라고 쓰고, 다른 실패에는 원인을 고친 뒤 다시 실행하라고 쓰며 성공한 호출을 "changed call"(바꾼
+호출)이라고 부릅니다. 이것은 본 것이 아니라 오류 종류로 추론한 것입니다. 스토어는 원래 명령을 저장하지
+않습니다. zsh 글롭이나 `=` 실패에는
 정해진 해결(그 단어를 따옴표로 감싸기)을 붙입니다. 기록된 복구가 없고, 스토어의 힌트가 주는 정확한 교정이
 하나뿐인 실패([자동 규칙](#자동-규칙))는 "아직 복구 기록이 없습니다. 멈추고 확인하세요" 대신 그 교정을 할 일과
 MCP 도구의 `rule`에 보여 줍니다. 이것은 지금 스토어에 맞게 만든 힌트가 있어야 하며(전체 `faildex ingest` 뒤),
@@ -625,7 +634,7 @@ PowerShell, 다른 하나는 Linux의 bash라서 둘 다에 나오는 실패가 
 |---|---|
 | Relate와 연결된 맥락의 활용 | 공유 `Command`/`ErrorSig` 노드가 있는 스키마, `NEXT` 경로로 읽는 복구, 제약, 커밋된 디렉터리 스토어, 쓰는 쪽 옆의 읽기 전용 읽는 쪽, 브라우저 데모의 Relate WebAssembly에서 도는 같은 그래프와 질의, 실패마다 그려지는 이웃 |
 | 기능 | 한 줄 설치와 `faildex demo`; `faildex rules`, `check`, `hook`, `mcp`, `eval`, `ingest`, `report`, `build-store`; Relate WebAssembly 브라우저 데모; macOS·Linux·Windows CI |
-| 유용성 | 뒤 기간 실패의 68%가 이미 그래프에 있었음; 합성 시드 스토어로 한 실제 Claude Code 실행 1회(`claude -p`, Haiku)에서 Claude가 명령이 실패한 직후 훅의 알림을 받아 그대로 인용함. 전달 확인이며 효과가 아님(반복 감소는 [측정하지 않음](docs/evaluation.md#notices-right-after-a-failure-claude-code-posttoolusefailure)); 다른 세션도 같은 실패를 겪었을 때만 말하고 나머지에는 침묵; 작성자 기록에서 세 에이전트가 공유한 실패 키 12개 |
+| 유용성 | 뒤 기간 실패의 68%가 이미 그래프에 있었음; 데모 영상에 녹화한 실제 Claude Code 세션 두 개에서 명령이 실패한 직후 훅의 알림이 도착함. 전달 확인이며 효과가 아님(반복 감소는 [측정하지 않음](docs/evaluation.md#notices-right-after-a-failure-claude-code-posttoolusefailure)); 다른 세션도 같은 실패를 겪었을 때만 말하고 나머지에는 침묵; 작성자 기록에서 세 에이전트가 공유한 실패 키 12개 |
 | 문서와 재현성 | 이 파일, `docs/schema.md`, `docs/evaluation.md`(방법의 각 규칙을 지키는 테스트와 짝지음); 모든 수치는 커밋된 스토어에서 `make eval`로 나오고, 문서가 다르면 테스트가 실패하며, WebAssembly 빌드도 같은 수치에 도달 |
 | 창의성 | 한 에이전트가 배운 실패가 다음 세션의 규칙과 알림이 되고, 로그 위치가 근거로 붙음 |
 

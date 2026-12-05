@@ -319,5 +319,7 @@ often the hook speaks depends on how many sessions a store holds.
   paths, numbers, quoted strings, URLs and hosts; inline scripts whose program cannot be told apart from data share the
   template `<script>`.
 - **A recovery is "the same command worked again soon".** Most recorded
-  recoveries are a retry of the same command; the graph cannot tell what changed
-  in the arguments, because raw commands are not stored.
+  recoveries are the same command succeeding again. For an error that does not pass
+  on its own, faildex calls that a changed call; the change is inferred from the
+  error, not seen, and the graph cannot tell what changed in the arguments, because
+  raw commands are not stored.
