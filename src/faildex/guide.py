@@ -97,6 +97,14 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
     "sources": ("faildex sources",),
     "help": ("faildex help", "faildex help rules"),
     "lang": ("faildex lang", "faildex lang ko", "faildex lang en"),
+    "gate": (
+        "faildex gate init",
+        "faildex gate init --hooks project",
+        "faildex gate list",
+        "faildex gate check",
+        "faildex gate run --all",
+        "faildex gate trust readme-ko",
+    ),
 }
 
 

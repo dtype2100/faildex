@@ -1,0 +1,432 @@
+"""`faildex gate init|list|check|run|trust`: the project's deterministic gates from the
+command line. See gate.py for the gate file and the trust record, docs/gates.md for use.
+
+Exit codes: 0 when done (check: every gate gave the same result twice; run: every gate
+passed), 1 on an error or a gate that did not pass (run) or was not identical (check),
+2 on wrong options.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from faildex import events as ev
+from faildex import fingerprint as fp
+from faildex import gate as gates
+from faildex.i18n import t
+
+ACTIONS = ("init", "list", "check", "run", "trust")
+HOOK_TIMEOUTS = (("UserPromptSubmit", 30), ("Stop", 600))
+STARTER_ID = "no-conflict-markers"
+STARTER_SCRIPT = "gates/no_conflict_markers.py"
+STARTER = '''"""A starter faildex gate: no merge conflict markers left in the project's files.
+
+faildex runs it in the project's top folder with stdin closed; exit 0 passes, anything
+else fails. It reads the files git lists (tracked, and untracked ones not ignored) and
+changes nothing. Replace it with the checks your project needs, then trust the new
+definition in a terminal: faildex gate trust
+"""
+
+import subprocess
+import sys
+
+MARKS = (b"<" * 7 + b" ", b">" * 7 + b" ")
+
+listed = subprocess.run(
+    ["git", "ls-files", "-z", "-co", "--exclude-standard"], capture_output=True, check=True
+).stdout
+found = []
+for raw in sorted(name for name in listed.split(b"\\0") if name):
+    try:
+        with open(raw, "rb") as source:
+            data = source.read(1 << 20)
+    except OSError:
+        continue
+    if b"\\0" in data:
+        continue  # binary
+    for number, line in enumerate(data.splitlines(), start=1):
+        if line.startswith(MARKS):
+            found.append(f"{raw.decode('utf-8', 'replace')}:{number}: conflict marker")
+if found:
+    print("\\n".join(found[:50]))
+    sys.exit(1)
+'''
+
+
+def add_parser(add) -> argparse.ArgumentParser:
+    """The `gate` command's parser, made with cli.build_parser's `add`."""
+    from faildex.cli import _path
+
+    sub = add("gate")
+    sub.add_argument(
+        "action", choices=ACTIONS, metavar="{" + ",".join(ACTIONS) + "}", help=t("opt.gate.action")
+    )
+    sub.add_argument("ids", nargs="*", metavar="ID", help=t("opt.gate.ids"))
+    sub.add_argument(
+        "--hooks", choices=("print", "project", "local"), default=None, help=t("opt.gate.hooks")
+    )
+    sub.add_argument("--json", action="store_true", help=t("opt.gate.json"))
+    sub.add_argument("--all", action="store_true", help=t("opt.gate.all"))
+    sub.add_argument(
+        "--events", type=_path, default=None, metavar="FILE", help=t("opt.gate.events")
+    )
+    sub.set_defaults(run=run, gate_parser=sub)
+    return sub
+
+
+def _check_options(args) -> None:
+    parser = args.gate_parser
+    wrong = []
+    if args.hooks is not None and args.action != "init":
+        wrong.append("--hooks")
+    if args.json and args.action != "list":
+        wrong.append("--json")
+    if args.all and args.action != "run":
+        wrong.append("--all")
+    if args.ids and args.action in ("init", "list"):
+        wrong.append("ID")
+    if args.all and args.ids:
+        wrong.append("--all ID")
+    if wrong:
+        parser.error(t("gate.err.option", options=", ".join(wrong), action=args.action))
+
+
+def run(args) -> int:
+    _check_options(args)
+    root = fp.toplevel(Path.cwd())
+    if root is None:
+        print(t("err.prefix", message=t("gate.err.no_repo", path=Path.cwd())))
+        return 1
+    if args.action == "init":
+        return _init(root, args.hooks or "print")
+    try:
+        defined = gates.load(root)
+    except FileNotFoundError:
+        print(t("err.prefix", message=t("gate.err.no_file", file=gates.GATES_FILE, root=root)))
+        return 1
+    except (gates.GateFileError, OSError) as err:
+        print(t("err.prefix", message=t("gate.err.invalid", file=gates.GATES_FILE, error=err)))
+        return 1
+    chosen = _chosen(defined, args.ids)
+    if chosen is None:
+        return 1
+    if args.action == "list":
+        return _list(root, defined, args.json)
+    if args.action == "check":
+        return _check(root, chosen)
+    if args.action == "run":
+        if not args.ids and not args.all:
+            chosen = _matching(root, defined)
+            if chosen is None:
+                return 1
+            if not chosen:
+                print(t("gate.run.none"))
+                return 0
+        return _run(root, chosen)
+    return _trust(root, chosen, explicit=bool(args.ids), events=args.events)
+
+
+def _chosen(defined: list, ids: list[str]) -> list | None:
+    by_id = {gate.id: gate for gate in defined}
+    missing = [gate_id for gate_id in ids if gate_id not in by_id]
+    if missing:
+        print(
+            t(
+                "err.prefix",
+                message=t("gate.err.unknown", ids=", ".join(missing), file=gates.GATES_FILE),
+            )
+        )
+        return None
+    return [by_id[gate_id] for gate_id in dict.fromkeys(ids)] if ids else list(defined)
+
+
+def _matching(root: Path, defined: list) -> list | None:
+    """The gates whose `when` matches a path changed since HEAD (what Stop would pick
+    for an instruction that started at HEAD)."""
+    try:
+        now = fp.fingerprint(root)
+        paths = fp.changed_paths(root, {"head": now["head"], "dirty": {}}, now)
+    except fp.FingerprintError as err:
+        print(t("err.prefix", message=t("gate.err.fingerprint", reason=err.describe())))
+        return None
+    return [gate for gate in defined if gate.matches(paths)]
+
+
+# init -------------------------------------------------------------------------------------
+
+
+def _starter() -> dict:
+    return {
+        "version": 1,
+        "gates": [
+            {
+                "id": STARTER_ID,
+                "run": [gates.python_word(), STARTER_SCRIPT],
+                "files": [STARTER_SCRIPT],
+                "when": ["*"],
+                "timeout": gates.DEFAULT_TIMEOUT,
+            }
+        ],
+    }
+
+
+def hook_command(where: str) -> str:
+    """The hook command `gate init --hooks` writes: `faildex` by name for the shared
+    project settings, this faildex's full path (quoted for a shell) for local settings."""
+    if where != "local":
+        return "faildex hook --agent claude"
+    import shutil
+
+    from faildex.agent_hooks import find_faildex
+
+    found = find_faildex(sys.argv[0], shutil.which("faildex")) or "faildex"
+    if os.name == "nt":
+        shown = f'"{found}"' if any(ch.isspace() or ch in "&|<>^()" for ch in found) else found
+    else:
+        import shlex
+
+        shown = shlex.quote(found)
+    return f"{shown} hook --agent claude"
+
+
+def hooks_json(command: str) -> dict:
+    return {
+        "hooks": {
+            event: [{"hooks": [{"type": "command", "command": command, "timeout": timeout}]}]
+            for event, timeout in HOOK_TIMEOUTS
+        }
+    }
+
+
+def merge_hooks(settings: dict, command: str) -> bool:
+    """Add the gate hooks to Claude Code settings, keeping everything there; whether
+    anything was added. TypeError when the settings are not shaped as Claude Code reads."""
+    hooks = settings.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise TypeError("hooks is not an object")
+    added = False
+    for event, timeout in HOOK_TIMEOUTS:
+        groups = hooks.setdefault(event, [])
+        if not isinstance(groups, list):
+            raise TypeError(f"hooks.{event} is not a list")
+        present = any(
+            isinstance(group, dict)
+            and isinstance(group.get("hooks"), list)
+            and any(
+                isinstance(hook, dict) and hook.get("command") == command for hook in group["hooks"]
+            )
+            for group in groups
+        )
+        if not present:
+            groups.append({"hooks": [{"type": "command", "command": command, "timeout": timeout}]})
+            added = True
+    return added
+
+
+def _init(root: Path, hooks: str) -> int:
+    gate_file = root / gates.GATES_FILE
+    if gate_file.exists():
+        print(t("gate.init.kept", path=gate_file))
+    else:
+        script = root / STARTER_SCRIPT
+        if not script.exists():
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text(STARTER, encoding="utf-8")
+            print(t("gate.init.wrote", path=script))
+        gate_file.write_text(json.dumps(_starter(), indent=2) + "\n", encoding="utf-8")
+        print(t("gate.init.made", path=gate_file, id=STARTER_ID))
+    command = hook_command(hooks)
+    if hooks == "print":
+        print()
+        print(t("gate.init.print"))
+        print(json.dumps(hooks_json(command), indent=2))
+    else:
+        name = "settings.json" if hooks == "project" else "settings.local.json"
+        path = root / ".claude" / name
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            if not isinstance(settings, dict):
+                raise TypeError("not a JSON object")
+            added = merge_hooks(settings, command)
+        except (ValueError, TypeError, OSError) as err:
+            print(t("err.prefix", message=t("gate.init.broken", path=path, error=err)))
+            return 1
+        if added:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+            print(t("gate.init.hooks", path=path))
+        else:
+            print(t("gate.init.hooks_there", path=path))
+    print()
+    print(t("gate.init.next"))
+    return 0
+
+
+# list -------------------------------------------------------------------------------------
+
+
+def _state(record: dict, project: str, gate, root: Path) -> tuple[str, str]:
+    """(trust state, trust hash now): trusted, untrusted, or changed (trusted before)."""
+    digest = gates.trust_hash(gate, root)
+    known = gates.trusted_hash(record, project, gate.id)
+    if known == digest:
+        return "trusted", digest
+    return ("changed" if known else "untrusted"), digest
+
+
+def _list(root: Path, defined: list, as_json: bool) -> int:
+    project = fp.project_hash(root)
+    record = gates.read_trust()
+    rows = []
+    for gate in defined:
+        state, digest = _state(record, project, gate, root)
+        rows.append(
+            {
+                **gate.spec(),
+                "spec_sha256": gates.spec_hash(gate),
+                "trust_sha256": digest,
+                "trust": state,
+            }
+        )
+    if as_json:
+        print(json.dumps({"project": project, "gates": rows}, indent=2, ensure_ascii=False))
+        return 0
+    if not rows:
+        print(t("gate.list.none", file=gates.GATES_FILE))
+        return 0
+    for row in rows:
+        line = f"{row['id']}  {t('gate.trust.' + row['trust'])}"
+        if row["origin"] == "finding":
+            line += "  " + t("gate.list.finding", key=row["finding"])
+        print(line)
+        print("  " + t("gate.list.when", when=", ".join(row["when"])))
+        print("  " + t("gate.list.run", run=" ".join(row["run"])))
+    return 0
+
+
+# check and run ----------------------------------------------------------------------------
+
+
+def _fail_text(run) -> str:
+    return t("gate.result.fail", sig=run.sig, code=run.exit_code)
+
+
+def _check(root: Path, chosen: list) -> int:
+    worst = 0
+    for gate in chosen:
+        try:
+            result = gates.confirm(gate, root, twice=True)
+        except fp.FingerprintError as err:
+            print(t("err.prefix", message=t("gate.err.fingerprint", reason=err.describe())))
+            return 1
+        if result.verdict in ("pass", "fail"):
+            detail = t("gate.result.pass") if result.verdict == "pass" else _fail_text(result.last)
+            print(t("gate.check.identical", id=gate.id, result=detail))
+        else:
+            worst = 1
+            print(_unsettled(gate.id, result))
+    return worst
+
+
+def _unsettled(gate_id: str, result) -> str:
+    if result.verdict == "flaky":
+        shown = [
+            t("gate.result.pass") if run.outcome == "pass" else _fail_text(run)
+            for run in result.runs
+        ]
+        return t("gate.check.flaky", id=gate_id, first=shown[0], second=shown[1])
+    if result.verdict == "invalid":
+        return t("gate.check.invalid", id=gate_id)
+    return t("gate.check.error", id=gate_id, kind=result.kind)
+
+
+def _run(root: Path, chosen: list) -> int:
+    worst = 0
+    for gate in chosen:
+        try:
+            result = gates.confirm(gate, root)
+        except fp.FingerprintError as err:
+            print(t("err.prefix", message=t("gate.err.fingerprint", reason=err.describe())))
+            return 1
+        if result.verdict == "pass":
+            print(t("gate.run.pass", id=gate.id, seconds=f"{result.last.seconds:.1f}"))
+            continue
+        worst = 1
+        if result.verdict == "fail":
+            print(t("gate.run.fail", id=gate.id, result=_fail_text(result.last)))
+        else:
+            print(_unsettled(gate.id, result))
+        output = gates.tail(result.last.output)
+        if output.strip():
+            print("  " + t("gate.run.output", lines=gates.TAIL_LINES))
+            for line in output.splitlines():
+                print(f"    {line}")
+    return worst
+
+
+# trust ------------------------------------------------------------------------------------
+
+
+def trust(
+    root: Path,
+    gate,
+    *,
+    project: str | None = None,
+    trust_file: Path | None = None,
+    events: Path | None = None,
+) -> str:
+    """Trust `gate` as it is now, without the terminal check `faildex gate trust` makes:
+    write the trust record and a `gate_trusted` event. For setting up a bench or a test
+    session in a temporary home. Returns the trust hash."""
+    project = project or fp.project_hash(root)
+    digest = gates.trust_hash(gate, root)
+    entry = gates.write_trust(project, gate, digest, path=trust_file)
+    ev.append(
+        ev.event(
+            "gate_trusted",
+            ts=entry["at"],
+            project=project,
+            gate=gate.id,
+            trust_sha256=digest,
+            origin=gate.origin,
+            finding=gate.finding,
+            replay=None,
+            replayed=0,
+            missing=0,
+            adoption_id=None,
+        ),
+        events,
+    )
+    return digest
+
+
+def _trust(root: Path, chosen: list, *, explicit: bool, events: Path | None) -> int:
+    if not sys.stdin.isatty():
+        print(t("err.prefix", message=t("gate.trust.tty")))
+        return 1
+    refused = [gate for gate in chosen if gate.origin != "project"]
+    for gate in refused:
+        text = t("gate.trust.finding", id=gate.id)
+        print(t("err.prefix", message=text) if explicit else text)
+    if refused and explicit:
+        return 1
+    project = fp.project_hash(root)
+    record = gates.read_trust()
+    for gate in chosen:
+        if gate.origin != "project":
+            continue
+        state, digest = _state(record, project, gate, root)
+        if state == "trusted":
+            print(t("gate.trust.already", id=gate.id))
+            continue
+        try:
+            trust(root, gate, project=project, events=events)
+        except OSError as err:
+            print(t("err.prefix", message=err))
+            return 1
+        print(t("gate.trust.done", id=gate.id, hash=digest[:12], run=" ".join(gate.run)))
+    return 0

@@ -1364,6 +1364,10 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     web.add_argument("--store", type=_path, default=argparse.SUPPRESS, help=t("opt.web.store"))
     web.set_defaults(run=_export_web)
 
+    from faildex.gatecli import add_parser as add_gate
+
+    add_gate(add)
+
     add("demo").set_defaults(run=_demo)
     add("sources").set_defaults(run=_sources)
 

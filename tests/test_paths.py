@@ -66,11 +66,12 @@ PATH_OPTIONS = {
     "rules": {"store", "to"},
     "link": {"rules"},
     "check": {"store"},
-    "hook": {"rules", "encoded_rules", "log", "store"},
+    "hook": {"rules", "encoded_rules", "log", "store", "events"},
     "report": {"store", "hook_log"},
     "mcp": {"store"},
     "ingest": {"claude", "codex", "codex_sessions", "cursor", "antigravity", "events", "store"},
     "export-web": {"out", "store"},
+    "gate": {"events"},
 }
 
 
