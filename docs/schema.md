@@ -26,6 +26,55 @@ The graph stores pointers (`source_path`, `source_line`), never the raw text.
 
 The single write path is `faildex.schema.ingest(db, records)`.
 
+## Instructions, gates and reviews (private store only)
+
+`faildex ingest` on your own store also reads the event log that the gate hook and
+`faildex review` write (`~/.faildex/events.jsonl`, or `--events FILE`). It records
+failures only: an instruction gets a node only if a call failed under it, a gate failed
+in it, or a review raised a finding on it. A gate that only passed, a review without
+findings and an instruction that only succeeded leave nothing.
+
+| Node | Key | Other properties |
+|---|---|---|
+| `Intent` | `id` = `<agent>:<conversation id>:<prompt id>` | `agent`, `session_id`, `prompt_id`, `ts`, `kind` (`typed`, `system` or `unknown`), `prompt_sha256`, `source_path`, `source_line`, and the evidence of its way of working: `entrypoint`, `permission_mode`, `sidechain`, `prefix_match`, `loop_rule`, `loop_config` |
+| `LoopStyle` | `id` = `in`, `on`, `out` or `unknown` | — |
+| `Gate` | `id` = `<project hash>:<gate id>` | `project`, `name`, `first_seen`, `origin`, `finding`, `trust_sha256`, `trusted_at`, `replay` |
+| `GateFailure` | `id` = `<intent>:<gate key>` | `ts`, `status` (`pending`, `caught` or `escaped`), `attempts`, `runs_to_pass`, `fixed_paths`, `exit_code`, `trust_sha256`, `state_commit`, `tree`, `ref`, `incomplete` |
+| `AgentReview` | `id` = `<intent>:agent:<reviewer>:<round>` | `ts`, `model`, `round` |
+| `HumanReview` | `id` = `<intent>:human:<event id>` | `ts`, `source`, `recorded_by` |
+| `Reviewer` | `id` = `agent:<name>` or `human:<name>` | `kind`, `name` |
+| `Finding` | `id` = finding key | `severity`, `first_seen`, `first_event` |
+
+| Relationship | Meaning |
+|---|---|
+| `(Session)-[:HAS_INTENT]->(Intent)` | the instruction was given in that conversation |
+| `(Call)-[:DURING]->(Intent)` | a failed call made while carrying out the instruction |
+| `(Intent)-[:WORKED_IN]->(LoopStyle)` | how the person worked on it, as inferred from the log |
+| `(GateFailure)-[:OF]->(Gate)`, `(GateFailure)-[:FOR]->(Intent)` | which gate failed, in which instruction |
+| `(GateFailure)-[:FAILED_WITH]->(ErrorSig)` | each distinct signature it failed with; the same `ErrorSig` a failed command shares |
+| `(AgentReview\|HumanReview)-[:REVIEWS]->(Intent)` | the instruction the review was about |
+| `(AgentReview\|HumanReview)-[:BY]->(Reviewer)` | who reviewed |
+| `(AgentReview\|HumanReview)-[:RAISED]->(Finding)` | a finding the review raised |
+| `(Finding)-[:PROMOTED_TO]->(Gate)` | the gate adopted from the finding |
+
+`Call` gains three properties on this path: `loop` (the way of working at that call;
+a subagent's calls are `out`, other agents' `unknown`), `tool_use_id` (failed calls
+only) and `noticed` (true when faildex's notice after that failure was delivered).
+
+The text of an instruction and of a finding is not in the graph. An `Intent` keeps the
+instruction's sha256 and where its line is; a `Finding` keeps its key, severity and the
+id of the first event that raised it, and its one line of text stays in the event log
+(`faildex.eventlog.finding_text`). No command, output or report text is stored either.
+
+The event file is reduced as a whole on every ingest: repeated `event_id`s count once,
+and a Stop's events are ordered by `(stop_seq, event_seq)`, never by line order, so
+line order, repeats and split loads give one graph. The way of working (`in`, `on`,
+`out`, `unknown`) is an estimate, a pure function of the log and the configured
+`agent_prompt_prefixes`; counts per way carry their sample size.
+
+The new labels' key constraints are made only on this private ingest path; `build-store`
+and the committed `store/` never hold them.
+
 ## The committed store
 
 `store/` is a Relate directory store built by `make data && make build-store` from
