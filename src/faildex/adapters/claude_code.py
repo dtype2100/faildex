@@ -7,14 +7,21 @@ JSON or not shaped as expected is skipped rather than raised.
 
 Only normalized values leave this module: the command template and the error
 signature. Raw command text and raw output are never put into a record.
+
+`read_transcript` also says which instruction each call ran under (`promptId`) and
+what each instruction line says about how the person worked (`permission-mode`
+records, `entrypoint`, `isMeta`). The instruction's text is read only to hash it and
+to match the configured prompt prefixes: a `Prompt` keeps its sha256 and its place,
+never the text.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from faildex.autorule import hint_of, keep
@@ -35,6 +42,58 @@ class _Call:
     compound: bool
     ts: str | None
     line: int
+
+
+@dataclass(frozen=True)
+class Prompt:
+    """One instruction line: where it is and what it says about the way of working."""
+
+    prompt_id: str
+    ts: str | None
+    kind: str  # "typed" or "system"
+    sha256: str
+    source_path: str
+    line: int
+    permission_mode: str | None  # the last permission-mode record before the line
+    entrypoint: str | None
+    prefix_match: bool
+
+
+@dataclass(frozen=True)
+class CallMeta:
+    """What a call's lines say beyond its record: its instruction, its tool_use id, and the
+    permission mode and entrypoint in force when it was made."""
+
+    prompt_id: str | None
+    tool_use_id: str | None
+    permission_mode: str | None
+    entrypoint: str | None
+
+
+@dataclass
+class Transcript:
+    """The instruction side of one transcript file."""
+
+    path: str
+    session_id: str  # as the store keys the session (a subagent's has /agent-<id>)
+    prompts: dict[str, Prompt] = field(default_factory=dict)  # the first line per promptId
+    calls: dict[int, CallMeta] = field(default_factory=dict)  # by the record's seq
+
+    @property
+    def conversation(self) -> str:
+        """The conversation id: a subagent's transcript belongs to its parent's."""
+        return self.session_id.split("/agent-", 1)[0]
+
+    @property
+    def sidechain(self) -> bool:
+        return "/agent-" in self.session_id
+
+    def intent_of(self, seq: int) -> str | None:
+        """The instruction id (contract section 1) of the call with this seq, if any."""
+        meta = self.calls.get(seq)
+        if meta is None or not meta.prompt_id:
+            return None
+        return f"{AGENT}:{self.conversation}:{meta.prompt_id}"
 
 
 def _records(path: Path) -> Iterator[tuple[int, dict]]:
@@ -75,6 +134,32 @@ def _text(content: object) -> str:
         elif isinstance(block, dict) and isinstance(block.get("text"), str):
             parts.append(block["text"])
     return "\n".join(parts)
+
+
+def _prompt_text(record: dict) -> str | None:
+    """The text of an instruction line: a user line whose content is a string or holds
+    text blocks and no tool_result block. None for any other line."""
+    if record.get("type") != "user":
+        return None
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return None
+    texts = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "tool_result":
+            return None
+        if block.get("type") == "text" and isinstance(block.get("text"), str):
+            texts.append(block["text"])
+    return "\n".join(texts) if texts else None
+
+
+def _str(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 def _session_id(record: dict) -> str | None:
@@ -142,15 +227,49 @@ def read_session(path: str | Path, hints: dict | None = None) -> list[CallRecord
     `seq` numbers every tool_use block of the file from 0, so a call that never
     got a result leaves a gap in `seq` instead of shifting the calls after it.
     """
+    return read_transcript(path, hints)[0]
+
+
+def read_transcript(
+    path: str | Path, hints: dict | None = None, prefixes: Iterable[str] = ()
+) -> tuple[list[CallRecord], Transcript]:
+    """The records `read_session` gives, and the instruction side of the same file, read
+    in one pass. `prefixes` are the configured prompt prefixes (`loop.prefixes`)."""
+    from faildex.loop import matches
+
+    prefixes = tuple(prefixes)
     session_id = None
     calls: list[_Call] = []
-    # tool_use_id -> (failed, error signature, exit code, time the result arrived, hint);
-    # the first result of an id wins.
-    results: dict[object, tuple[bool, str | None, int | None, str | None, dict | None]] = {}
+    metas: list[tuple[str | None, str | None]] = []  # (permission mode, entrypoint) per call
+    # tool_use_id -> (failed, error signature, exit code, time the result arrived, hint,
+    # promptId of the result line); the first result of an id wins.
+    results: dict[object, tuple] = {}
     tools: dict[object, str] = {}
+    prompts: dict[str, Prompt] = {}
+    mode: str | None = None
 
     for number, record in _records(Path(path)):
         session_id = session_id or _session_id(record)
+        if record.get("type") == "permission-mode":
+            mode = _str(record.get("permissionMode")) or mode
+            continue
+        text = _prompt_text(record)
+        prompt_id = _str(record.get("promptId"))
+        if text is not None and prompt_id and prompt_id not in prompts:
+            ts = record.get("timestamp")
+            system = record.get("isMeta") is True or text.lstrip().startswith("<")
+            prompts[prompt_id] = Prompt(
+                prompt_id=prompt_id,
+                ts=ts if isinstance(ts, str) else None,
+                kind="system" if system else "typed",
+                sha256=hashlib.sha256(text.encode("utf-8", "replace")).hexdigest(),
+                source_path=str(path),
+                line=number,
+                permission_mode=mode,
+                entrypoint=_str(record.get("entrypoint")),
+                prefix_match=matches(text, prefixes),
+            )
+        del text  # the instruction's text goes no further than its hash
         for block in _blocks(record, "assistant", "tool_use"):
             name = block.get("name")
             tool = name if isinstance(name, str) and name else "unknown"
@@ -168,6 +287,7 @@ def read_session(path: str | Path, hints: dict | None = None) -> list[CallRecord
                 line=number,
             )
             calls.append(call)
+            metas.append((mode, _str(record.get("entrypoint"))))
             if isinstance(call.tool_use_id, str):
                 tools.setdefault(call.tool_use_id, tool)
         for block in _blocks(record, "user", "tool_result"):
@@ -177,10 +297,10 @@ def read_session(path: str | Path, hints: dict | None = None) -> list[CallRecord
             failed = bool(block.get("is_error"))
             sig = code = hint = None
             if failed:
-                text = _text(block.get("content"))
+                text_out = _text(block.get("content"))
                 shell = tools.get(tool_use_id) == SHELL_TOOL
-                sig, code = result_failure(text, shell)
-                hint = hint_of(text, shell) if sig and hints is not None else None
+                sig, code = result_failure(text_out, shell)
+                hint = hint_of(text_out, shell) if sig and hints is not None else None
             arrived = record.get("timestamp")
             results[tool_use_id] = (
                 failed,
@@ -188,14 +308,16 @@ def read_session(path: str | Path, hints: dict | None = None) -> list[CallRecord
                 code,
                 arrived if isinstance(arrived, str) else None,
                 hint,
+                prompt_id,
             )
 
     session_id = session_id or Path(path).stem
+    found = Transcript(path=str(path), session_id=session_id, prompts=prompts)
     out = []
-    for call in calls:
+    for call, (call_mode, entrypoint) in zip(calls, metas):
         if not isinstance(call.tool_use_id, str) or call.tool_use_id not in results:
             continue
-        failed, sig, code, arrived, hint = results[call.tool_use_id]
+        failed, sig, code, arrived, hint, prompt_id = results[call.tool_use_id]
         record = CallRecord(
             agent=AGENT,
             session_id=session_id,
@@ -213,7 +335,8 @@ def read_session(path: str | Path, hints: dict | None = None) -> list[CallRecord
         )
         keep(hints, record, hint)
         out.append(record)
-    return out
+        found.calls[call.seq] = CallMeta(prompt_id, call.tool_use_id, call_mode, entrypoint)
+    return out, found
 
 
 def read_dir(root: str | Path, hints: dict | None = None) -> Iterator[CallRecord]:
@@ -221,5 +344,16 @@ def read_dir(root: str | Path, hints: dict | None = None) -> Iterator[CallRecord
     for path in sorted(Path(root).rglob("*.jsonl")):
         try:
             yield from read_session(path, hints)
+        except OSError:
+            continue
+
+
+def read_transcripts(
+    root: str | Path, hints: dict | None = None, prefixes: Iterable[str] = ()
+) -> Iterator[tuple[list[CallRecord], Transcript]]:
+    """`read_transcript` of every `*.jsonl` file under root, in path order."""
+    for path in sorted(Path(root).rglob("*.jsonl")):
+        try:
+            yield read_transcript(path, hints, prefixes)
         except OSError:
             continue
