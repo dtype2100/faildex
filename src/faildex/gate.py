@@ -572,17 +572,19 @@ def run_once(
     *,
     before: dict | None = None,
     deadline: float | None = None,
+    git_env: dict[str, str] | None = None,
 ) -> Run:
     """Run `gate` once in `root`. `before` is the fingerprint just taken (taken here if
     None); a different one after the run makes it invalid, even after a timeout
     (invalid > error). `deadline` (time.monotonic) is the whole budget: a gate whose
     timeout does not fit in it is an error (`budget`), and the fingerprints keep to it
-    (fingerprint.FingerprintError past it)."""
+    (fingerprint.FingerprintError past it). `git_env` is the environment of the
+    fingerprints' git commands (never the gate's)."""
     root = Path(root)
     if deadline is not None and deadline - time.monotonic() < gate.timeout:
         return Run("error", kind="budget")
     if before is None:
-        before = fp.fingerprint(root, deadline)
+        before = fp.fingerprint(root, deadline, env=git_env)
     env = environment(gate.id)
     found = program(gate, root, env)
     if found is None:
@@ -631,7 +633,7 @@ def run_once(
         elif job is not None:
             job.close()  # the same on Windows: what is left in the job ends
     seconds = time.monotonic() - started
-    after = fp.fingerprint(root, deadline)
+    after = fp.fingerprint(root, deadline, env=git_env)
     if after != before:
         output = "" if timed_out else _joined(stderr, stdout)
         code = None if timed_out else process.returncode
@@ -665,20 +667,21 @@ def confirm(
     deadline: float | None = None,
     twice: bool = False,
     ready=None,
+    git_env: dict[str, str] | None = None,
 ) -> Confirmed:
     """Run once; run again when the first run failed (or always, with `twice`, as
     `faildex gate check` does), and combine. `ready`, when given, is asked just before
     each run whether the gate's check is still the trusted one: when it says no, the
-    gate does not run and the verdict is `changed`."""
+    gate does not run and the verdict is `changed`. `git_env`: see run_once."""
     runs: list[Run] = []
     if ready is not None and not ready():
         return Confirmed("changed", runs)
-    first = run_once(gate, root, before=before, deadline=deadline)
+    first = run_once(gate, root, before=before, deadline=deadline, git_env=git_env)
     runs.append(first)
     if first.outcome == "fail" or (twice and first.outcome == "pass"):
         if ready is not None and not ready():
             return Confirmed("changed", runs)
-        runs.append(run_once(gate, root, before=before, deadline=deadline))
+        runs.append(run_once(gate, root, before=before, deadline=deadline, git_env=git_env))
     return Confirmed(combine(runs), runs)
 
 

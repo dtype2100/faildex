@@ -135,10 +135,12 @@ class Workspace:
     def close(self) -> None:
         _remove(self.base)
 
-    def git(self, cwd: Path, *args: str, extra: dict | None = None, check: bool = True):
-        """git with no global or system configuration, no hook, no filesystem monitor and
-        no line-ending conversion."""
-        env = fp.git_env(
+    def env(self, extra: dict | None = None) -> dict:
+        """The environment of every git command in this workspace, the runner's
+        fingerprint included: no global or system configuration (the repositories' own
+        configuration turns hooks, the filesystem monitor and line-ending conversion
+        off). Never the gate's own environment (gate.environment)."""
+        return fp.git_env(
             {
                 "GIT_CONFIG_GLOBAL": os.devnull,
                 "GIT_CONFIG_SYSTEM": os.devnull,
@@ -148,6 +150,11 @@ class Workspace:
                 **(extra or {}),
             }
         )
+
+    def git(self, cwd: Path, *args: str, extra: dict | None = None, check: bool = True):
+        """git with no global or system configuration, no hook, no filesystem monitor and
+        no line-ending conversion."""
+        env = self.env(extra)
         control = [
             "-c", f"core.hooksPath={self.hooks.as_posix()}",
             "-c", "core.fsmonitor=false",
@@ -245,7 +252,7 @@ class Workspace:
         """Check `tree` out, run the gate there (confirmed) and remove the folder."""
         dest = self.checkout(tree)
         try:
-            return gates.confirm(gate, dest, deadline=self.deadline)
+            return gates.confirm(gate, dest, deadline=self.deadline, git_env=self.env())
         finally:
             _remove(dest)
 
@@ -274,6 +281,17 @@ def recorded_states(events: list[dict], key: str) -> tuple[list[str], int]:
     return [commit for commit in order if complete[commit]], missing
 
 
+def hash_now(root: Path, gate_id: str) -> str | None:
+    """The trust hash of gate `gate_id` as the gate file defines it now (read again), or
+    None when the file is gone or not valid, or no longer has that gate."""
+    try:
+        defined = gates.load(root)
+    except (OSError, ValueError):
+        return None
+    found = next((gate for gate in defined if gate.id == gate_id), None)
+    return gates.trust_hash(found, root) if found is not None else None
+
+
 def adoption_id(trust: str, lines: list[str], current: str) -> str:
     text = f"{trust}\n" + "\n".join(sorted(lines)) + f"\ncurrent:{current}"
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
@@ -291,14 +309,16 @@ def check(gate: gates.Gate, root: Path, events: list[dict], replay: bool = True)
     now = gates.confirm(gate, root, twice=True, deadline=deadline)
     found = Check(gate, trust, now)
     try:
+        # The gate file is read again here, after the tree is made (_replay_in) and
+        # before writing (gatecli): a definition changed or removed meanwhile is refused.
+        if hash_now(root, gate.id) != trust:
+            raise Refused("changed_during")
         if _over_budget(now):
             raise Refused("budget")
         if now.verdict != "pass":
             raise Refused("now", result=now)
         if replay:
             _replay(found, root, events, deadline)
-        elif gates.trust_hash(gate, root) != trust:
-            raise Refused("changed_during")
     except Refused as stop:
         found.refusal = (stop.reason, stop.values)
         return found
@@ -324,7 +344,7 @@ def _replay(found: Check, root: Path, events: list[dict], deadline: float) -> No
 def _replay_in(found: Check, workspace: Workspace, events: list[dict]) -> None:
     gate = found.gate
     tree, incomplete = workspace.current(gates.now())
-    if gates.trust_hash(gate, workspace.root) != found.trust:
+    if hash_now(workspace.root, gate.id) != found.trust:
         raise Refused("changed_during")
     if incomplete:
         raise Refused("incomplete")

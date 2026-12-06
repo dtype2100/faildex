@@ -634,7 +634,7 @@ def _adopt(root: Path, gate, args) -> int:
         return 1
     # What is recorded is the hash the check was made with, never one taken again: files
     # changed since then (by an agent working alongside) would be trusted unseen.
-    if gates.trust_hash(gate, root) != result.trust:
+    if adopt.hash_now(root, gate.id) != result.trust:  # the gate file is read again
         print(t("err.prefix", message=t("gate.adopt.changed")))
         return 1
     digest = result.trust

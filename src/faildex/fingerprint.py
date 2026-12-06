@@ -123,15 +123,18 @@ def project_hash(root: Path, deadline: float | None = None) -> str:
     return hashlib.sha256(common.resolve().as_posix().encode("utf-8")).hexdigest()[:12]
 
 
-def head(root: Path, deadline: float | None = None) -> str | None:
+def head(root: Path, deadline: float | None = None, env: dict[str, str] | None = None) -> str | None:
     """The commit HEAD names, or None in a repository with no commit yet."""
-    done = git(root, "rev-parse", "-q", "--verify", "HEAD^{commit}", deadline=deadline, check=False)
+    done = git(
+        root, "rev-parse", "-q", "--verify", "HEAD^{commit}", env=env, deadline=deadline,
+        check=False,
+    )
     sha = _text(done.stdout).strip()
     return sha if done.returncode == 0 and sha else None
 
 
-def _merging(root: Path, deadline: float | None) -> bool:
-    done = git(root, "rev-parse", "--git-path", "MERGE_HEAD", deadline=deadline)
+def _merging(root: Path, deadline: float | None, env: dict[str, str] | None = None) -> bool:
+    done = git(root, "rev-parse", "--git-path", "MERGE_HEAD", env=env, deadline=deadline)
     path = Path(_text(done.stdout).strip())
     return (path if path.is_absolute() else Path(root) / path).exists()
 
@@ -187,7 +190,7 @@ def mark(path: Path, meter: Meter | None = None) -> str:
     return f"file:{run}:{sha256_file(path, meter)}"
 
 
-def _status(root: Path, deadline: float | None) -> list[str]:
+def _status(root: Path, deadline: float | None, env: dict[str, str] | None = None) -> list[str]:
     done = git(
         root,
         "status",
@@ -196,6 +199,7 @@ def _status(root: Path, deadline: float | None) -> list[str]:
         "-uall",
         "--no-renames",
         "--ignore-submodules=none",
+        env=env,
         deadline=deadline,
     )
     paths = []
@@ -210,15 +214,18 @@ def _status(root: Path, deadline: float | None) -> list[str]:
     return paths
 
 
-def fingerprint(root: Path, deadline: float | None = None) -> dict:
+def fingerprint(
+    root: Path, deadline: float | None = None, env: dict[str, str] | None = None
+) -> dict:
     """The state of the working folder at `root` (see the module docstring). Takes at most
-    TIMEOUT seconds unless `deadline` (time.monotonic) is sooner; raises FingerprintError."""
+    TIMEOUT seconds unless `deadline` (time.monotonic) is sooner; raises FingerprintError.
+    `env` is the environment of its git commands (git_env() when None)."""
     limit = time.monotonic() + TIMEOUT
     deadline = limit if deadline is None else min(deadline, limit)
     root = Path(root)
-    if _merging(root, deadline):
+    if _merging(root, deadline, env):
         raise FingerprintError("a merge is in progress")
-    paths = _status(root, deadline)
+    paths = _status(root, deadline, env)
     sizes, problems = {}, {}
     for path in paths:
         try:
@@ -246,7 +253,7 @@ def fingerprint(root: Path, deadline: float | None = None) -> dict:
             raise FingerprintError(err.reason, [path]) from err
         except OSError as err:
             raise FingerprintError(f"unreadable ({err.strerror})", [path]) from err
-    return {"head": head(root, deadline), "dirty": dirty}
+    return {"head": head(root, deadline, env), "dirty": dirty}
 
 
 def same_state(a: dict | None, b: dict | None) -> bool:

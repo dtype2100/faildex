@@ -372,7 +372,8 @@ def faithful_repo(root: Path) -> str:
 
 
 def user_config_with_a_smudge_filter(tmp_path: Path) -> Path:
-    """The user's global git config: autocrlf on, and a smudge filter that leaves a mark."""
+    """The user's global git config: autocrlf on, and a smudge and a clean filter that
+    leave a mark."""
     marker = tmp_path / "smudge-ran"
     script = tmp_path / "smudge.py"
     script.write_text(
@@ -383,7 +384,8 @@ def user_config_with_a_smudge_filter(tmp_path: Path) -> Path:
     )
     exe, path = Path(sys.executable).as_posix(), script.as_posix()
     (Path.home() / ".gitconfig").write_text(
-        f'[core]\n\tautocrlf = true\n[filter "mark"]\n\tsmudge = "{exe}" "{path}"\n',
+        f'[core]\n\tautocrlf = true\n[filter "mark"]\n\tsmudge = "{exe}" "{path}"\n'
+        f'\tclean = "{exe}" "{path}"\n',
         encoding="utf-8",
     )
     return marker
@@ -464,17 +466,8 @@ def big_file(root: Path) -> None:
     [
         big_file,
         lambda root: init_repo(root / "nested"),
-        pytest.param(
-            lambda root: os.mkfifo(root / "pipe"),
-            marks=[
-                pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes"),
-                # git never lists a special file (ls-files -o, status), so the snapshot
-                # cannot see it: reported to the PM against failstate.snapshot (PR-A).
-                pytest.mark.xfail(strict=True, reason="git does not list special files"),
-            ],
-        ),
     ],
-    ids=["big untracked file", "nested repository", "special file"],
+    ids=["big untracked file", "nested repository"],
 )
 def test_a_current_state_that_cannot_be_kept_whole_is_incomplete(tmp_path, make):
     root = init_repo(tmp_path / "repo")
@@ -679,3 +672,139 @@ def test_an_unadopted_finding_gate_never_runs_in_the_stop_hook(repo, capsys, mon
     code, out = hook(monkeypatch, capsys, payload("Stop", repo))
     assert code == 0 and out == "" and not marker.exists()
     assert json.dumps(events()).count("gate_failed") == 0
+
+
+# Q1: the runner's own git (its fingerprint) reads no user configuration either ------------
+
+TOUCH_MARKED = """# gate: gives marked.txt another time, so git status must read it again
+import os
+
+os.utime("marked.txt", (1_000_000, 1_000_000))
+"""
+
+
+def test_running_a_state_runs_no_filter_from_the_users_git_config(tmp_path):
+    root = init_repo(tmp_path / "repo")
+    (root / ".gitattributes").write_bytes(b"marked.txt filter=mark\n")
+    (root / "marked.txt").write_bytes(b"marked\n")
+    write_gates(root, [gate_entry("touch", "gates/touch.py")], {"gates/touch.py": TOUCH_MARKED})
+    commit_all(root)
+    marker = user_config_with_a_smudge_filter(tmp_path)
+    gate = gates.load(root)[0]
+    workspace = adopt.Workspace(root)
+    try:
+        result = workspace.run(gate, workspace.tree_of("HEAD"))
+    finally:
+        workspace.close()
+    assert result.verdict == "pass", result
+    assert not marker.exists()  # neither the checkout nor the runner's git status ran it
+
+
+# Q2: the gate file is read again at each point -----------------------------------------------
+
+
+def edit_gate_file(root: Path, how: str) -> None:
+    target = root / gates.GATES_FILE
+    if how == "broken":
+        target.write_text("{not json", encoding="utf-8")
+        return
+    data = json.loads(target.read_text(encoding="utf-8"))
+    if how == "removed":
+        data["gates"] = []
+    elif how == "when":
+        data["gates"][0]["when"] = ["docs/**"]
+    elif how == "timeout":
+        data["gates"][0]["timeout"] = 30
+    target.write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["when", "removed", "broken"])
+def test_a_gate_file_changed_during_the_check_is_refused(repo, capsys, monkeypatch, how):
+    bad_then_fixed(repo, capsys)
+    real = adopt.Workspace.current
+
+    def then_edit(self, ts):
+        found = real(self, ts)
+        edit_gate_file(repo, how)
+        return found
+
+    monkeypatch.setattr(adopt.Workspace, "current", then_edit)
+    code, out = run(capsys, "gate", "adopt", "example")
+    assert code == 1 and "changed while" in out and "Adoption id" not in out
+
+
+@pytest.mark.parametrize("how", ["timeout", "removed", "broken"])
+def test_a_gate_file_changed_before_writing_is_refused(repo, capsys, monkeypatch, how):
+    bad_then_fixed(repo, capsys)
+    aid = re.search(r"Adoption id: (\w+)", run(capsys, "gate", "adopt", "example")[1]).group(1)
+    real = adopt.check
+
+    def then_edit(*args, **kwargs):
+        found = real(*args, **kwargs)
+        edit_gate_file(repo, how)
+        return found
+
+    monkeypatch.setattr(adopt, "check", then_edit)
+    tty(monkeypatch)
+    code, out = run(capsys, "gate", "adopt", "example", "--approve", "--expect", aid)
+    assert code == 1 and "changed" in out
+    assert trust_record()["projects"] == {} and [e["event"] for e in events()] == ["review"]
+
+
+# Q5: an untracked special file git does not list is not part of the state -----------------
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes")
+def test_an_untracked_special_file_is_left_out_and_the_state_is_whole(repo, capsys):
+    os.mkfifo(repo / "pipe")
+    workspace = adopt.Workspace(repo)
+    try:
+        tree, incomplete = workspace.current("2026-12-06T00:00:00Z")
+        assert incomplete is False and "pipe" not in tree_files(workspace.checkout(tree, "now"))
+    finally:
+        workspace.close()
+    bad_then_fixed(repo, capsys)
+    assert events()[-1]["incomplete"] is False
+    code, out = run(capsys, "gate", "adopt", "example")
+    assert code == 0 and "reproduced" in out
+
+
+# Q6: the user's repository is left exactly as it was, preview and approval -----------------
+
+
+def whole_repo_state(root: Path) -> dict:
+    """Every ref, the config and index bytes, HEAD, the names of all objects (loose and
+    packed) and every working file."""
+    from gatekit import git as run_git
+
+    git_dir = root / ".git"
+    names = run_git(root, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+    files = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if rel == ".git" or rel.startswith(".git/"):
+            continue
+        if path.is_symlink():
+            files[rel] = ("link", os.readlink(path))
+        elif path.is_file():
+            files[rel] = ("file", path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+    return {
+        "refs": run_git(root, "for-each-ref", "--format=%(refname) %(objectname)"),
+        "config": (git_dir / "config").read_bytes(),
+        "index": (git_dir / "index").read_bytes(),
+        "head": (git_dir / "HEAD").read_bytes(),
+        "objects": set(names.split()),
+        "files": files,
+    }
+
+
+def test_preview_and_approval_leave_the_whole_repository_as_it_was(repo, capsys, monkeypatch):
+    bad_then_fixed(repo, capsys)
+    before = whole_repo_state(repo)
+    code, out = run(capsys, "gate", "adopt", "example")
+    assert code == 0
+    assert whole_repo_state(repo) == before
+    aid = re.search(r"Adoption id: (\w+)", out).group(1)
+    tty(monkeypatch)
+    assert run(capsys, "gate", "adopt", "example", "--approve", "--expect", aid)[0] == 0
+    assert whole_repo_state(repo) == before
