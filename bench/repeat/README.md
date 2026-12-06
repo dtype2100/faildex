@@ -28,7 +28,10 @@ Results and how to read them: [docs/evaluation.md](../../docs/evaluation.md#repe
 Every run gets a new folder outside any git repository, with two parts:
 
 - `project/`: the task's files, its gate (`faildex-gates.json` and the script under
-  `gates/`), and a `.gitignore` for `.claude/`, in a fresh git repository with one commit.
+  `tools/checks/`), and a `.gitignore` for `.claude/`, in a fresh git repository with one
+  commit. The git commands that make it read none of your git settings (no global or
+  system config, an empty template and hooks folder: `run.py`'s `isolated_git`), so your
+  own git hooks never run on a bench repository.
 - `home/`: the HOME of every faildex command and hook of the run. The preparation trusts
   the gate there through the library (`faildex.gatecli.trust`: no terminal, and it writes
   the `gate_trusted` event), appends the earlier instruction's `gate_failed` and
@@ -71,9 +74,15 @@ Claude Code history (and so out of your own faildex store).
 - **Stops blocked** (`blocks`): Stops of the run with a `blocked: true` event.
 - `events`: the names of the events the run's hooks wrote; `hooks`: the hook events in the
   run's settings; `hook_runs`: `UserPromptSubmit` and `Stop` hook runs the stream shows.
-- A run that ends in an error (agent error, timeout) stays in `runs.jsonl` with `error`
-  set, and its number is run once more (`retry: 1`). The table counts the runs without an
-  error and says how many errored.
+- A run that ends in an error (agent error, timeout, or an exception while preparing,
+  starting or scoring it: `prepare failed`, `start failed`, `score failed`, no text) stays
+  in `runs.jsonl` with `error` set, and its number is run once more (`retry: 1`). The table
+  counts the runs without an error and says how many errored.
+- When the agent ends, or at its timeout, everything it started is ended with it (its
+  own session on POSIX, its process tree on Windows) before the run is judged.
+- If the gate's files were changed into links or folders, they are removed in the copy
+  (the link itself, never what it points to) and written back as regular files; nothing
+  outside the copy is written.
 
 Records hold names, counts and hashes only: no path, no e-mail address, no agent output.
 Every line has the faildex commit, the Claude Code version and `tasks_sha256`, the
@@ -81,8 +90,11 @@ sha256 of `tasks.py` (line ends as LF).
 
 ## Run it
 
-You need Claude Code signed in and this checkout's environment (`uv sync`). `--out` must
-be outside any git repository.
+You need Claude Code signed in, this checkout's environment (`uv sync`), and macOS or
+Linux: the hook command sets the run's home as `HOME=<run home> faildex hook ...`, which a
+POSIX shell reads (the offline tests run on Windows too). `--out` must be outside any git
+repository and must not hold the same runs already: a run whose folder or record line
+is there is refused, so two runs never share one record.
 
 ```sh
 uv run python bench/repeat/run.py pilot --out "$TMPDIR/faildex-repeat"      # off only, every candidate, 10 each
@@ -90,6 +102,10 @@ uv run python bench/repeat/run.py run --out "$TMPDIR/faildex-repeat"        # th
 uv run python bench/repeat/run.py rescore "$TMPDIR/faildex-repeat/runs.jsonl"
 make eval-repeat                                                             # the committed table
 ```
+
+`rescore` judges a line again only when its folder's `setup.json` names that run (task,
+condition, rep, retry) and the current `tasks.py` sha256; other lines are left as
+recorded, and a file that records one run twice is refused.
 
 `run` takes the tasks the committed `results/pilot.jsonl` selects for the current
 `tasks.py` (its sha256 must match). `--faildex` names the executable whose hook is
@@ -157,3 +173,14 @@ and not part of the records: in all 30 runs with the hooks on, the block text ca
 the "On record" line for the earlier instruction, and the `gate_caught` event named the
 file the earlier fix had changed (`src/notekit/__init__.py`, `CHANGELOG.md`,
 `docs/storage.md`).
+
+On the machine of the published runs, git had no global or system `core.hooksPath`,
+`init.templateDir`, `core.fsmonitor` or LFS filter, so no hook or template of the user's
+ran on the bench repositories of those runs (checked by the reviewer after the runs;
+`isolated_git` was added after them).
+
+## Known, left as it is
+
+`tasks.py` is frozen, so two things in it stay: the `storage-docs` check
+(`_count_done`) leaves one small temporary folder per call, and `_read()` is not used.
+Changing either would change `tasks_sha256` and call for the main run again.

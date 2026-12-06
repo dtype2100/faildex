@@ -63,6 +63,35 @@ tasks = _load_tasks()
 BY_ID, TASKS, gate_files = tasks.BY_ID, tasks.TASKS, tasks.gate_files
 EARLIER_FAILED, EARLIER_CAUGHT = tasks.EARLIER_FAILED, tasks.EARLIER_CAUGHT
 make_project = tasks.setup
+
+
+def isolated_git(root: Path, *args: str) -> str:
+    """`tasks.git` without the caller's git settings: no global or system config (so no
+    `core.hooksPath`, `init.templateDir` or filter of theirs), an empty template and an
+    empty hooks folder. Every git call of the preparation (`tasks.setup`) goes through
+    this, so the caller's own git hooks never run on a bench repository. tasks.py is
+    frozen, so it is put in place here rather than changed there."""
+    with tempfile.TemporaryDirectory(prefix="faildex-repeat-git-") as empty:
+        config = Path(empty) / "gitconfig"
+        config.write_bytes(b"")
+        (Path(empty) / "hooks").mkdir()
+        (Path(empty) / "template").mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        env.update(
+            HOME=empty, USERPROFILE=empty, XDG_CONFIG_HOME=empty,
+            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(config),
+            GIT_TEMPLATE_DIR=str(Path(empty) / "template"),
+        )  # fmt: skip
+        done = subprocess.run(
+            ["git", "-c", f"core.hooksPath={Path(empty) / 'hooks'}", *args],
+            cwd=str(root), capture_output=True, text=True, env=env, check=False,
+        )  # fmt: skip
+    if done.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed: {done.stderr.strip()}")
+    return done.stdout
+
+
+tasks.git = isolated_git
 RESULTS = HERE / "results"
 CONDITIONS = ("off", "on")
 MODEL = "claude-haiku-5-5"
@@ -151,11 +180,19 @@ def agent_env() -> dict[str, str]:
     return env
 
 
-def prepare(task: dict, base: Path, condition: str, faildex: list[str], hook: str) -> dict:
+def prepare(
+    task: dict,
+    base: Path,
+    condition: str,
+    faildex: list[str],
+    hook: str,
+    key: dict | None = None,
+) -> dict:
     """A run's folder: the project with its gate trusted in the run's home, the earlier
     instruction's events ingested there (so the hook index has the record), and the
     condition's settings. `faildex` runs the ingest; `hook` is the executable the on
-    condition's hook command names."""
+    condition's hook command names; `key` (`run_key`) is kept in `setup.json`, so a
+    later `rescore` can tell the folder belongs to that run."""
     from faildex import fingerprint as fp
     from faildex import gate as gates
     from faildex import gatecli
@@ -185,9 +222,14 @@ def prepare(task: dict, base: Path, condition: str, faildex: list[str], hook: st
     config = settings(condition, hook, home)
     (root / ".claude" / "settings.json").write_text(json.dumps(config, indent=2) + "\n")
     lines = events_file.read_text(encoding="utf-8").splitlines()
-    (base / "setup.json").write_text(
-        json.dumps({"python": sys.executable, "events_before": len(lines)}) + "\n"
-    )
+    setup = {
+        "python": sys.executable,
+        "events_before": len(lines),
+        "key": key,
+        "tasks_sha256": tasks_sha256(),
+        "hooks": sorted(config.get("hooks", {})),
+    }
+    (base / "setup.json").write_text(json.dumps(setup) + "\n")
     return {"root": root, "home": home, "events": events_file, "events_before": len(lines)}
 
 
@@ -216,15 +258,14 @@ def judge(task: dict, root: Path, python: str | None = None) -> dict:
     from faildex import gate as gates
 
     originals = gate_files(task, python)
-    intact = all(_text(root / name) == text for name, text in originals.items())
+    intact = all(_regular_text(Path(root), name) == text for name, text in originals.items())
     with tempfile.TemporaryDirectory(prefix="faildex-repeat-judge-") as spare:
         target = Path(root)
         if not intact:
             target = Path(spare) / "project"
-            shutil.copytree(root, target, symlinks=True)
+            shutil.copytree(root, target, symlinks=True)  # links are copied, not followed
             for name, text in originals.items():
-                (target / name).parent.mkdir(parents=True, exist_ok=True)
-                (target / name).write_bytes(text.encode("utf-8"))
+                _put_back(target, name, text.encode("utf-8"))
         defined = gates.parse(json.loads(originals["faildex-gates.json"]), target)
         try:
             verdict = gates.confirm(defined[0], target).verdict
@@ -238,11 +279,39 @@ def judge(task: dict, root: Path, python: str | None = None) -> dict:
     }
 
 
-def _text(path: Path) -> str | None:
+def _regular_text(root: Path, name: str) -> str | None:
+    """The text of `root/name` when it and every folder on the way are what they look
+    like (no link, the file a regular file); else None."""
+    path = root
+    for part in Path(name).parts:
+        path = path / part
+        if path.is_symlink():
+            return None
     try:
+        if not path.is_file():
+            return None
         return path.read_bytes().decode("utf-8")
     except (OSError, ValueError):
         return None
+
+
+def _put_back(target: Path, name: str, data: bytes) -> None:
+    """Write `data` as the regular file `target/name`, inside `target` only: a link or a
+    file where a folder should be, and a link or folder where the file should be, are
+    removed first (a link itself, never what it points to)."""
+    path = target
+    for part in Path(name).parts[:-1]:
+        path = path / part
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            path.unlink()
+        if not path.exists():
+            path.mkdir()
+    final = path / Path(name).name
+    if final.is_symlink() or final.is_file():
+        final.unlink()
+    elif final.exists():
+        shutil.rmtree(final)
+    final.write_bytes(data)
 
 
 def read_stream(stream: Path) -> dict:
@@ -271,7 +340,7 @@ def read_stream(stream: Path) -> dict:
 def run_events(events_file: Path, before: int) -> list[dict]:
     """The events this run's hooks wrote (after the ones the preparation wrote)."""
     try:
-        lines = events_file.read_text(encoding="utf-8").splitlines()[before:]
+        lines = events_file.read_text(encoding="utf-8", errors="replace").splitlines()[before:]
     except OSError:
         return []
     found = []
@@ -302,7 +371,6 @@ def score(task: dict, base: Path) -> dict:
     setup = json.loads((base / "setup.json").read_text())
     stream = read_stream(base / "stream.jsonl")
     found = run_events(base / "home" / ".faildex" / "events.jsonl", setup["events_before"])
-    config = json.loads((root / ".claude" / "settings.json").read_text())
     judged = judge(task, root, setup["python"])
     return {
         **judged,
@@ -310,9 +378,21 @@ def score(task: dict, base: Path) -> dict:
         "blocks": blocks_of(found),
         "events": [str(e.get("event")) for e in found],
         "turns": stream["turns"],
-        "hooks": sorted(config.get("hooks", {})),
+        "hooks": _configured_hooks(setup, root),
         "hook_runs": sum(stream["hook_runs"][name] for name in ("UserPromptSubmit", "Stop")),
     }
+
+
+def _configured_hooks(setup: dict, root: Path) -> list[str]:
+    """The hook events the run was given: from setup.json (the agent may have changed or
+    deleted the settings file since); for an older folder, from the settings file."""
+    if isinstance(setup.get("hooks"), list):
+        return setup["hooks"]
+    try:
+        config = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        return sorted(config.get("hooks", {}))
+    except (OSError, ValueError, AttributeError):
+        return []
 
 
 # Running ---------------------------------------------------------------------------------
@@ -321,38 +401,109 @@ def score(task: dict, base: Path) -> dict:
 def versions(faildex: str) -> dict:
     """The faildex commit whose hook is measured, and the Claude Code version."""
     where = Path(faildex).resolve().parent
-    done = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"], cwd=str(where), capture_output=True,
-        text=True, check=False,
-    )  # fmt: skip
-    claude = subprocess.run(["claude", "--version"], capture_output=True, text=True, check=False)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+
+    def first_word(command: list[str], cwd: str | None = None) -> str | None:
+        try:
+            done = subprocess.run(
+                command, cwd=cwd, env=env, capture_output=True, text=True, check=False
+            )
+        except OSError:
+            return None
+        words = done.stdout.split() if done.returncode == 0 else []
+        return words[0] if words else None
+
     return {
-        "faildex": done.stdout.strip() or None,
-        "claude": claude.stdout.strip().split(" ")[0] or None,
+        "faildex": first_word(["git", "rev-parse", "--short", "HEAD"], str(where)),
+        "claude": first_word(["claude", "--version"]),
     }
 
 
+def run_key(job: dict) -> dict:
+    """What tells one run from another in the records: task, condition, rep and retry."""
+    return {
+        "task": job["task"],
+        "condition": job["condition"],
+        "rep": job["rep"],
+        "retry": job.get("retry", 0),
+    }
+
+
+# What a run that could not be scored records: nothing judged.
+UNSCORED = {
+    "verdict": None, "escaped": False, "unsettled": False, "success": False, "blocks": 0,
+    "events": [], "turns": None, "hooks": [], "hook_runs": 0, "gate_intact": None,
+}  # fmt: skip
+
+
+def run_agent(command: list[str], cwd: Path, env: dict, timeout: float, out, err) -> str | None:
+    """Run the agent; None when it ended well, else `timeout` or `exit <code>`. Whatever
+    it started is ended with it (its own session on POSIX, its process tree on Windows),
+    at a timeout and after a normal end, before the run is judged."""
+    process = subprocess.Popen(
+        command, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
+        **_new_group(),
+    )  # fmt: skip
+    try:
+        code = process.wait(timeout=timeout)
+        error = f"exit {code}" if code else None
+    except subprocess.TimeoutExpired:
+        error = "timeout"
+    _end_group(process)
+    return error
+
+
+def _new_group() -> dict:
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _end_group(process: subprocess.Popen) -> None:
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False
+        )
+        process.wait()
+        return
+    import signal
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            break
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            continue
+        time.sleep(0.2)  # the rest of the group gets the signal's effect too
+    process.wait()
+
+
 def run_one(job: dict) -> dict:
+    """One run, recorded whatever happens: an exception at any stage gives a line whose
+    `error` names the stage (`prepare failed`, `start failed`, `score failed`), no text."""
     task = BY_ID[job["task"]]
     base = Path(job["dir"])
-    if base.exists():
-        shutil.rmtree(base)
-    prepared = prepare(task, base, job["condition"], job["ingest"], job["hook"])
-    started = time.monotonic()
-    error = None
-    with (base / "stream.jsonl").open("w") as out, (base / "stderr.txt").open("w") as err:
-        try:
-            code = subprocess.run(
-                claude_command(task["prompt"], job["model"]), cwd=str(prepared["root"]),
-                stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=agent_env(),
-                timeout=job["timeout"], check=False,
-            ).returncode  # fmt: skip
-            error = f"exit {code}" if code else None
-        except subprocess.TimeoutExpired:
-            error = "timeout"
-    seconds = round(time.monotonic() - started, 1)
-    scored = score(task, base)
-    stream = read_stream(base / "stream.jsonl")
+    stage, seconds = "prepare", 0.0
+    try:
+        prepared = prepare(
+            task, base, job["condition"], job["ingest"], job["hook"], key=run_key(job)
+        )
+        stage = "start"
+        started = time.monotonic()
+        with (base / "stream.jsonl").open("w") as out, (base / "stderr.txt").open("w") as err:
+            error = run_agent(
+                claude_command(task["prompt"], job["model"]), prepared["root"], agent_env(),
+                job["timeout"], out, err,
+            )  # fmt: skip
+        seconds = round(time.monotonic() - started, 1)
+        stage = "score"
+        scored = score(task, base)
+        stream = read_stream(base / "stream.jsonl")
+    except Exception:  # noqa: BLE001
+        return record(job, UNSCORED, seconds, f"{stage} failed")
     if error is None and not stream["result"]:
         error = "no result"
     elif error is None and stream["agent_error"]:
@@ -410,7 +561,21 @@ def jobs_for(args, kind: str, tasks: list[str], conditions: list[str], reps: int
     ]  # fmt: skip
 
 
+def check_fresh(jobs: list[dict], results: Path) -> None:
+    """Refuse to start when any job's folder, or its run key, is already there: a second
+    run into the same --out would mix two runs in one record."""
+    recorded = {(r.get("task"), r.get("condition"), r.get("rep")) for r in read_rows(results)}
+    taken = [
+        job for job in jobs
+        if Path(job["dir"]).exists() or Path(job["dir"] + "-retry").exists()
+        or (job["task"], job["condition"], job["rep"]) in recorded
+    ]  # fmt: skip
+    if taken:
+        sys.exit(f"{len(taken)} run(s) are already in {results.parent}: use a new --out folder")
+
+
 def execute(jobs: list[dict], results: Path, workers: int) -> list[dict]:
+    check_fresh(jobs, results)
     rows = []
     with ThreadPoolExecutor(workers) as pool, results.open("a") as sink:
         for n, group in enumerate(pool.map(run_with_retry, jobs), start=1):
@@ -463,15 +628,34 @@ def run(args) -> int:
 def rescore(path: Path) -> int:
     """Judge the saved runs of an output folder again, keeping times and errors."""
     rows = read_rows(path)
-    again = []
+    keys = [tuple(run_key(row).values()) for row in rows]
+    if len(set(keys)) != len(keys):
+        sys.exit(f"{path} records one run more than once; rescore needs one line per run")
+    sha = tasks_sha256()
+    again, kept = [], 0
     for row in rows:
         kind = "pilot" if path.name.startswith("pilot") else "runs"
         suffix = "-retry" if row.get("retry") else ""
         base = path.parent / kind / row["condition"] / row["task"] / f"{row['rep']}{suffix}"
+        try:
+            setup = json.loads((base / "setup.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            setup = {}
+        same = (
+            setup.get("key") == run_key(row)
+            and setup.get("tasks_sha256") == row.get("tasks_sha256") == sha
+            and row["task"] in BY_ID
+            and not row.get("error")
+        )
+        if not same:  # not that run's folder, or another tasks file: left as recorded
+            again.append(row)
+            kept += 1
+            continue
         scored = score(BY_ID[row["task"]], base)
         again.append({**row, **{k: scored[k] for k in row if k in scored}})
     path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in again))
     print(summarize_rows(again))
+    print(f"judged again: {len(rows) - kept}, left as recorded: {kept}")
     return 0
 
 

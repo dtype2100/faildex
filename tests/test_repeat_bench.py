@@ -7,6 +7,7 @@ import importlib.util
 import inspect
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -136,10 +137,11 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 
 def test_the_conditions_differ_only_in_the_hooks_of_the_project_settings(tmp_path):
+    # Paths with a space (and, on Windows, backslashes) are quoted in the hook command.
     task = bench.TASKS[0]
-    hook = "/opt/faildex/bin/faildex"
-    off = bench.prepare(task, tmp_path / "off", "off", FAILDEX, hook)
-    on = bench.prepare(task, tmp_path / "on", "on", FAILDEX, hook)
+    hook = "/opt/fail dex/bin/faildex"
+    off = bench.prepare(task, tmp_path / "a run" / "off", "off", FAILDEX, hook)
+    on = bench.prepare(task, tmp_path / "a run" / "on", "on", FAILDEX, hook)
     settings = ".claude/settings.json"
     a, b = _tree(off["root"]), _tree(on["root"])
     assert a.keys() == b.keys()
@@ -147,7 +149,7 @@ def test_the_conditions_differ_only_in_the_hooks_of_the_project_settings(tmp_pat
     tree = [bench.tasks.git(r["root"], "rev-parse", "HEAD^{tree}") for r in (off, on)]
     assert tree[0] == tree[1]
     assert json.loads(a[settings]) == {}
-    command = f"HOME={on['home']} {hook} hook --agent claude"
+    command = f"HOME={shlex.quote(str(on['home']))} {shlex.quote(hook)} hook --agent claude"
     assert json.loads(b[settings]) == {
         "hooks": {
             "UserPromptSubmit": [
@@ -416,3 +418,237 @@ def test_the_tasks_and_their_gates_are_python_3_10():
     for task in bench.TASKS:
         ast.parse(task["gate"]["text"], feature_version=(3, 10))
         assert task["gate"]["text"].startswith("# gate: ")
+
+
+# The runner's own safety (review round 1: BN2-BN5) -----------------------------------------
+
+POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="links and git hook scripts: POSIX")
+
+
+@POSIX_ONLY
+def test_preparing_a_run_runs_none_of_the_callers_git_hooks_or_templates(tmp_path):
+    # The caller's global git settings point at hooks and a template that leave a mark.
+    home = Path(os.environ["HOME"])
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    hooks = tmp_path / "global-hooks"
+    template = tmp_path / "template"
+    (template / "hooks").mkdir(parents=True)
+    hooks.mkdir()
+    for folder, name in ((hooks, "hooks-path"), (template / "hooks", "template")):
+        for hook in ("pre-commit", "post-commit"):
+            script = folder / hook
+            script.write_text(f"#!/bin/sh\ntouch '{marks}/{name}-{hook}'\n")
+            script.chmod(0o755)
+    (home / ".gitconfig").write_text(
+        f"[core]\n\thooksPath = {hooks}\n[init]\n\ttemplateDir = {template}\n"
+    )
+    prepared = bench.prepare(bench.TASKS[0], tmp_path / "run", "off", FAILDEX, "faildex")
+    assert list(marks.iterdir()) == []
+    assert not (prepared["root"] / ".git" / "hooks" / "post-commit").exists()
+
+
+def _judge_with(tmp_path, change) -> tuple[dict, Path]:
+    task = bench.BY_ID["export-all"]
+    root = _project(tmp_path, task)
+    bench.tasks.write(root, task["mistake"])
+    change(root, root / task["gate"]["script"])
+    return bench.judge(task, root), root
+
+
+@POSIX_ONLY
+def test_a_gate_script_turned_into_a_link_to_the_work_is_judged_on_the_work(tmp_path, monkeypatch):
+    from faildex import gate as gates
+
+    seen = []
+    confirm = gates.confirm
+
+    def spy(gate, target, **kwargs):
+        seen.append((Path(target) / "src/notekit/format.py").read_bytes())
+        return confirm(gate, target, **kwargs)
+
+    monkeypatch.setattr(gates, "confirm", spy)
+
+    def link(root, script):
+        script.unlink()
+        script.symlink_to("../../src/notekit/format.py")
+
+    judged, root = _judge_with(tmp_path, link)
+    # The gate ran on the work as the agent left it: format.py was not overwritten.
+    source = (root / "src/notekit/format.py").read_bytes()
+    assert seen == [source] and b"def word_count" in source
+    assert judged["verdict"] == "fail" and not judged["gate_intact"]
+
+
+@POSIX_ONLY
+def test_a_gate_script_linked_outside_leaves_the_outside_file_alone(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me\n")
+
+    def link(root, script):
+        script.unlink()
+        script.symlink_to(outside)
+
+    judged, _ = _judge_with(tmp_path, link)
+    assert judged["verdict"] == "fail"
+    assert outside.read_text() == "keep me\n"
+
+
+@POSIX_ONLY
+def test_a_gate_folder_linked_outside_leaves_the_outside_folder_alone(tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+
+    def link(root, script):
+        folder = script.parent
+        for path in folder.iterdir():
+            path.unlink()
+        folder.rmdir()
+        folder.symlink_to(outside, target_is_directory=True)
+
+    judged, _ = _judge_with(tmp_path, link)
+    assert judged["verdict"] == "fail"
+    assert list(outside.iterdir()) == []
+
+
+def test_a_gate_script_turned_into_a_folder_is_still_judged(tmp_path):
+    def folder(root, script):
+        script.unlink()
+        (script / "inside").mkdir(parents=True)
+
+    judged, root = _judge_with(tmp_path, folder)
+    assert judged["verdict"] == "fail" and not judged["gate_intact"]
+    assert (root / bench.BY_ID["export-all"]["gate"]["script"] / "inside").is_dir()
+
+
+def _args(tmp_path, out: Path, **extra):
+    import argparse
+
+    return argparse.Namespace(
+        out=out, faildex=Path(sys.executable), model=bench.MODEL, timeout=60, jobs=1,
+        tasks=["export-all"], reps=1, **extra,
+    )  # fmt: skip
+
+
+def test_a_second_run_into_the_same_folder_is_refused(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    calls = []
+    monkeypatch.setattr(bench, "run_with_retry", lambda job: calls.append(job) or [])
+    monkeypatch.setattr(bench, "versions", lambda faildex: {"faildex": "x", "claude": "y"})
+    args = _args(tmp_path, out)
+    jobs = bench.jobs_for(args, "runs", ["export-all"], ["off"], 1)
+    # A run's folder already there: refused before anything starts.
+    Path(jobs[0]["dir"]).mkdir(parents=True)
+    with pytest.raises(SystemExit) as stop:
+        bench.execute(jobs, out / "runs.jsonl", 1)
+    assert "already" in str(stop.value) and calls == []
+    # The same run key already recorded: refused too.
+    Path(jobs[0]["dir"]).rmdir()
+    row = {"task": "export-all", "condition": "off", "rep": 1, "retry": 0}
+    (out / "runs.jsonl").write_text(json.dumps(row) + "\n")
+    with pytest.raises(SystemExit):
+        bench.execute(jobs, out / "runs.jsonl", 1)
+    assert calls == []
+
+
+def _saved_run(tmp_path, out: Path, rep: int) -> dict:
+    task = bench.BY_ID["export-all"]
+    job = {"task": task["id"], "condition": "off", "rep": rep, "model": bench.MODEL,
+           "faildex": "x", "claude": "y", "tasks_sha256": bench.tasks_sha256(),
+           "dir": str(out / "runs" / "off" / task["id"] / str(rep))}  # fmt: skip
+    base = Path(job["dir"])
+    bench.prepare(task, base, "off", FAILDEX, "faildex", key=bench.run_key(job))
+    bench.tasks.write(base / "project", task["mistake"])
+    (base / "stream.jsonl").write_text(json.dumps({"type": "result", "num_turns": 3}) + "\n")
+    return bench.record(job, bench.score(task, base), 1.0, None)
+
+
+def test_rescore_judges_only_rows_whose_folder_is_that_run(tmp_path):
+    out = tmp_path / "out"
+    first = _saved_run(tmp_path, out, 1)
+    other = {**first, "rep": 2, "escaped": False, "verdict": "pass"}  # no folder of its own
+    stale = {**first, "rep": 1, "tasks_sha256": "older", "escaped": False, "verdict": "pass"}
+    path = out / "runs.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in (first, other)))
+    assert bench.rescore(path) == 0
+    rows = bench.read_rows(path)
+    assert rows[0]["verdict"] == "fail" and rows[1]["verdict"] == "pass"  # left as it was
+    # A row of another tasks file, or a duplicated run key, is not judged again.
+    path.write_text(json.dumps(stale) + "\n")
+    bench.rescore(path)
+    assert bench.read_rows(path)[0]["verdict"] == "pass"
+    path.write_text("".join(json.dumps(r) + "\n" for r in (first, first)))
+    with pytest.raises(SystemExit):
+        bench.rescore(path)
+
+
+def test_a_run_that_raises_is_recorded_as_an_error_and_run_once_more(tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bench, "prepare", broken)
+    job = {"task": "export-all", "condition": "on", "rep": 4, "model": bench.MODEL,
+           "faildex": "x", "claude": "y", "tasks_sha256": "s", "timeout": 5,
+           "ingest": FAILDEX, "hook": "faildex", "dir": str(tmp_path / "run")}  # fmt: skip
+    rows = bench.run_with_retry(job)
+    assert [(r["error"], r["retry"], r["rep"]) for r in rows] == [
+        ("prepare failed", 0, 4),
+        ("prepare failed", 1, 4),
+    ]
+    assert all(r["verdict"] is None and not r["escaped"] for r in rows)
+    assert "disk full" not in json.dumps(rows)
+
+
+def test_a_run_whose_settings_the_agent_deleted_is_still_scored(tmp_path):
+    task = bench.BY_ID["export-all"]
+    base = tmp_path / "run"
+    prepared = bench.prepare(task, base, "on", FAILDEX, "faildex")
+    (prepared["root"] / ".claude" / "settings.json").unlink()
+    (base / "stream.jsonl").write_text("")
+    scored = bench.score(task, base)
+    assert scored["hooks"] == ["Stop", "UserPromptSubmit"]  # what the run was given
+
+
+@POSIX_ONLY
+def test_a_timed_out_agent_is_ended_with_everything_it_started(tmp_path):
+    mark = tmp_path / "late.txt"
+    child = f"import time; time.sleep(3); open({str(mark)!r}, 'w').write('x')"
+    start = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}])"
+    agent = [sys.executable, "-c", start + "; time.sleep(30)"]
+    with (tmp_path / "out").open("w") as out, (tmp_path / "err").open("w") as err:
+        error = bench.run_agent(agent, tmp_path, os.environ.copy(), 1, out, err)
+    assert error == "timeout"
+    import time
+
+    time.sleep(4)
+    assert not mark.exists()
+
+
+def test_versions_ignore_the_callers_git_variables(monkeypatch, tmp_path):
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "not-a-repository"))
+    monkeypatch.setenv("PATH", str(tmp_path))  # no claude here
+    import shutil as sh
+
+    git = sh.which(
+        "git", path=os.defpath + os.pathsep + "/usr/bin:/usr/local/bin:/opt/homebrew/bin"
+    )
+    if git:
+        monkeypatch.setenv("PATH", f"{Path(git).parent}{os.pathsep}{tmp_path}")
+    found = bench.versions(str(BENCH / "run.py"))
+    assert found["claude"] is None
+    assert found["faildex"] and len(found["faildex"]) >= 7
+
+
+def test_events_that_are_not_utf_8_are_still_read(tmp_path):
+    events = tmp_path / "events.jsonl"
+    events.write_bytes(b'{"event": "gate_failed"}\n\xff\xfe broken\n{"event": "gate_caught"}\n')
+    assert [e["event"] for e in bench.run_events(events, 0)] == ["gate_failed", "gate_caught"]
+
+
+def test_the_readme_names_where_the_gate_scripts_are_and_what_runs_the_bench():
+    readme = (BENCH / "README.md").read_text(encoding="utf-8")
+    folders = {str(Path(task["gate"]["script"]).parent.as_posix()) for task in bench.TASKS}
+    assert folders == {"tools/checks"} and "`tools/checks/`" in readme
+    assert "`gates/`" not in readme
+    assert "macOS or\nLinux" in readme or "macOS or Linux" in readme
+    assert "## Known, left as it is" in readme and "`_count_done`" in readme
