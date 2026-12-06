@@ -424,6 +424,14 @@ def _block_text(blocks: int, failures: list, changed: list, record: dict, state:
     return "\n".join(lines).rstrip()
 
 
+def block_text(blocks: int, failures: list, changed: list, record: dict, state: dict) -> str:
+    """The `reason` a Stop gives when it blocks (contract section 11), for showing it
+    elsewhere: `faildex demo` and the docs build the scenario's from here. `failures` is
+    [(gate id, `gate.Confirmed`)], `changed` [(gate id, origin)], `record` the hook
+    index's `gates`, `state` needs `session_id`, `prompt_id`, `project` and `ts`."""
+    return _block_text(blocks, failures, changed, record, state)
+
+
 def _trust_command(gate_id: str, origin: str | None) -> str:
     if origin == "finding":
         return f"faildex gate adopt {gate_id}"

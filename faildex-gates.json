@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "gates": [
+    {
+      "id": "readme-parity",
+      "run": ["python3", "gates/readme_parity.py"],
+      "when": ["README.md", "README.ko.md"],
+      "timeout": 30,
+      "files": ["gates/readme_parity.py"]
+    },
+    {
+      "id": "message-keys",
+      "run": ["python3", "gates/message_keys.py"],
+      "when": ["src/faildex/i18n.py"],
+      "timeout": 30,
+      "files": ["gates/message_keys.py"]
+    }
+  ]
+}

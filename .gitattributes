@@ -2,6 +2,8 @@
 # of its schema mirror makes Relate refuse to open it (seen on Windows CI).
 store/** -text
 src/faildex/_store/** -text
+# The synthetic scenario's files are read and hashed byte for byte (its store's cache name).
+src/faildex/scenario/data/** -text
 # Scripts keep the line endings their shells expect.
 *.sh text eol=lf
 *.ps1 text eol=crlf
