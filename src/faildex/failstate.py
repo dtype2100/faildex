@@ -59,10 +59,20 @@ def _git_path(root: Path, name: str, deadline: float | None) -> Path:
     return path if path.is_absolute() else Path(root) / path
 
 
-def snapshot(root: Path, ts: str, deadline: float | None = None) -> dict:
+def snapshot(
+    root: Path, ts: str, deadline: float | None = None, *, objects: Path | None = None
+) -> dict:
     """Commit the working state of `root` (see the module docstring) without a ref.
+    With `objects`, every new object goes in that folder and the repository's own are
+    only read (`gate adopt` replays a state without writing in the user's repository).
     Returns {"state_commit", "tree", "incomplete"}; raises fingerprint.FingerprintError."""
     root = Path(root)
+    where: dict[str, str] = {}
+    if objects is not None:
+        where = {
+            "GIT_OBJECT_DIRECTORY": str(Path(objects).resolve()),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(_git_path(root, "objects", deadline).resolve()),
+        }
     handle, index = tempfile.mkstemp(prefix="faildex-index-")
     try:
         os.close(handle)
@@ -71,7 +81,7 @@ def snapshot(root: Path, ts: str, deadline: float | None = None) -> dict:
             shutil.copyfile(real, index)
         else:
             os.unlink(index)  # git starts an empty index where none exists
-        env = fp.git_env({"GIT_INDEX_FILE": index})
+        env = fp.git_env({"GIT_INDEX_FILE": index, **where})
         fp.git(root, "add", "-u", env=env, deadline=deadline)
         done = fp.git(
             root, "ls-files", "-z", "--others", "--exclude-standard", env=env, deadline=deadline
@@ -122,7 +132,7 @@ def snapshot(root: Path, ts: str, deadline: float | None = None) -> dict:
     args = ["commit-tree", "--no-gpg-sign", tree, "-m", MESSAGE]
     if parent:
         args[3:3] = ["-p", parent]
-    commit = fp.git(root, *args, env=fp.git_env(stamp), deadline=deadline)
+    commit = fp.git(root, *args, env=fp.git_env({**stamp, **where}), deadline=deadline)
     return {
         "state_commit": commit.stdout.decode().strip(),
         "tree": tree,
@@ -135,6 +145,28 @@ def lock_path(lock: Path | None = None) -> Path:
     path = (lock or LOCK).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def exposed(root: Path, paths: list[Path], deadline: float | None = None) -> list[str]:
+    """The `paths` (faildex's own files: the event log, the state) that lie in the working
+    tree of `root` and that git does not ignore: a failure state would take them in."""
+    try:
+        top = Path(root).resolve()
+    except (OSError, RuntimeError):
+        return []
+    found = []
+    for path in paths:
+        try:
+            real = Path(path).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if top not in real.parents:
+            continue
+        name = real.relative_to(top).as_posix()
+        done = fp.git(root, "check-ignore", "-q", "--", name, deadline=deadline, check=False)
+        if done.returncode != 0:  # 1: not ignored; 128: git could not tell
+            found.append(name)
+    return found
 
 
 def create_ref(root: Path, ref: str, commit: str, deadline: float | None = None) -> bool:

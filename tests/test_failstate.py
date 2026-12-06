@@ -183,3 +183,29 @@ def test_an_interrupted_snapshot_leaves_no_temporary_index(repo, monkeypatch):
 def test_the_lock_path_is_public(tmp_path):
     assert failstate.lock_path() == Path.home() / ".faildex" / "gate-state" / ".lock"
     assert failstate.lock_path(tmp_path / "x.lock") == tmp_path / "x.lock"
+
+
+# Review round 2 ----------------------------------------------------------------------------
+
+
+def test_a_snapshot_into_other_objects_makes_none_in_the_repository(repo, tmp_path):
+    from gatekit import object_count
+
+    objects = tmp_path / "objects"
+    objects.mkdir()
+    before = object_count(repo)
+    state = failstate.snapshot(repo, TS, objects=objects)
+    assert object_count(repo) == before
+    assert sum(1 for p in objects.rglob("*") if p.is_file()) > 0
+    env = fp.git_env({
+        "GIT_OBJECT_DIRECTORY": str(objects),
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(_objects_dir(repo)),
+    })
+    out = fp.git(repo, "ls-tree", "-r", "-z", "--name-only", state["tree"], env=env).stdout
+    names = out.decode("utf-8").split("\0")
+    assert "keep.txt" in names and "새 파일.txt" in names
+
+
+def _objects_dir(root):
+    path = Path(git(root, "rev-parse", "--git-path", "objects").strip())
+    return path if path.is_absolute() else root / path
