@@ -1680,6 +1680,8 @@ def main(argv: list[str] | None = None) -> int:
         _check_report_options(args, commands["report"])
     if args.command == "intent":
         _check_intent_options(args, commands["intent"])
+    if args.command == "findings":
+        _check_scenario(args, commands["findings"])
     from faildex.store import CacheUnwritable
 
     try:
