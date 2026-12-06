@@ -310,9 +310,15 @@ def test_too_little_budget_is_an_error_and_does_not_block(session, repo):
 def test_when_the_state_file_cannot_be_written_nothing_is_blocked(session, monkeypatch):
     session.prompt()
     session.readme("BAD\n")
-    monkeypatch.setattr(gatehook, "_write_state", lambda path, state: False)
+    calls = []
+
+    def refuse(*args, **kwargs):
+        calls.append(args)
+        return False
+
+    monkeypatch.setattr(gatehook, "_write_state", refuse)
     assert session.stop() is None
-    assert _failed() == []
+    assert calls and _failed() == []  # the real branch: a save was tried and refused
 
 
 # A7: trust, and gates changed during an instruction -----------------------------------------
@@ -1113,3 +1119,32 @@ def test_events_are_written_only_once_the_state_is_saved(session, repo, monkeypa
     monkeypatch.setattr(gatehook, "_write_state", real)
     assert session.stop() is None
     assert len(_failed("gate_caught")) == 1
+
+
+# Review round 3 ------------------------------------------------------------------------------
+
+
+def test_respond_marks_its_start_as_a_clock_pair(repo, monkeypatch):
+    seen = {}
+
+    def spy(payload, **kwargs):
+        seen.update(kwargs)
+        return ""
+
+    monkeypatch.setattr(gatehook, "stop", spy)
+    gatehook.respond(payload("Stop", repo))
+    mono, wall = seen["started"]
+    assert abs(mono - gatehook.clock()[0]) < 5 and abs(wall - gatehook.clock()[1]) < 5
+
+
+def test_user_prompt_submit_saves_its_state_within_the_deadline(repo, monkeypatch):
+    seen = []
+    real = gatehook._write_state
+
+    def spy(path, state, deadline=None):
+        seen.append(deadline)
+        return real(path, state, deadline)
+
+    monkeypatch.setattr(gatehook, "_write_state", spy)
+    gatehook.prompt_submit(payload("UserPromptSubmit", repo))
+    assert seen and all(d is not None for d in seen)

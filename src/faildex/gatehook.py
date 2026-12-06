@@ -17,8 +17,8 @@ any event or block: if either fails, nothing is blocked.
 
 One conversation's hooks take turns under `gate-state/<session id>.lock`. Two Stop hooks
 of one conversation can run at once (the hook registered in both project and local
-settings): the state file keeps `stop_done`, when a Stop last wrote it (Unix time), and a
-Stop that started before that time overlapped it and ends without a word.
+settings): the state file keeps `stop_done`, when a Stop last wrote it (a `clock()`
+pair), and a Stop that started before that time overlapped it and ends without a word.
 
 Time: UserPromptSubmit keeps within UPS_BUDGET seconds, Stop within BUDGET; every git
 call, hash, gate run, lock wait and event write gets what is left of it. Worst case for
@@ -178,7 +178,7 @@ def prompt_submit(
     try:
         with _session_lock(session, state_home, deadline):
             state = _start(payload, root, trust, deadline)
-            if state is None or not _write_state(path, state):
+            if state is None or not _write_state(path, state, deadline):
                 _drop(path)
     except ev.LockBusy:
         pass  # another hook of this conversation holds it; Stop will not match this prompt
@@ -722,11 +722,12 @@ def respond(
     store: Path | None = None,
     state_home: Path | None = None,
     trust: Path | None = None,
-    started: float | None = None,
+    started: tuple[float, float] | None = None,
 ) -> str:
     """The hook's stdout for a UserPromptSubmit or Stop payload; "" on any problem.
-    `started`: when the hook process began (Unix time), for telling overlapping Stops."""
-    started = time.time() if started is None else started
+    `started`: when the hook process began (a `clock()` pair; now when None), for telling
+    overlapping Stops."""
+    started = clock() if started is None else started
     try:
         if skipped():
             return ""
