@@ -77,6 +77,35 @@ with `faildex gate adopt`, not trusted with `gate trust`.
 - `FAILDEX_SKIP_GATES=1` turns the gates off for a session. Inside a gate
   (`FAILDEX_GATE=1`) the hook never runs gates again.
 
+## When something fails
+
+The rule: when what is needed to judge the work is broken, the hook checks nothing and
+says so; when a gate's definition can no longer be read, that is a change of the
+definition and it blocks; when a record (events, the hook index, a notice) is broken,
+the judgment does not change.
+
+| What fails | What the hook does | Test (`tests/`) |
+|---|---|---|
+| The state file cannot be read (missing, damaged, another instruction's) | Ends quietly | `test_gate_hook.py::test_silent_without_a_start_state_or_for_another_prompt` |
+| The state file cannot be written | Ends quietly (no block) | `test_gate_hook.py::test_when_the_state_file_cannot_be_written_nothing_is_blocked` |
+| The gate file is invalid when the instruction starts | Not checked (one line on stderr only: UserPromptSubmit prints nothing) | `test_gate_hook.py::test_an_invalid_gate_file_at_the_start_leaves_the_instruction_unchecked` |
+| The gate file cannot be read, or is broken, during the instruction (not UTF-8, a link loop, a FIFO, deleted, any error) | Blocks (`gate_changed`) | `test_gate_hook.py::test_a_gate_file_turned_to_bytes_mid_instruction_blocks_as_changed`, `::test_any_failure_reading_the_definitions_blocks_as_changed`, `::test_a_gate_changed_during_the_instruction_blocks_then_is_released` |
+| The trust record cannot be read | At the start: nothing is trusted, ends quietly. During the instruction: the hashes kept at the start still hold, the judgment does not change | `test_gate_hook.py::test_a_damaged_trust_record_mid_instruction_changes_nothing` |
+| The hook index is damaged | Blocks as usual, without the "On record" line | `test_gate_hook.py::test_any_index_still_gives_the_block_text` |
+| The conversation's lock is not had in time | Ends quietly | `test_gate_hook.py::test_a_conversation_lock_that_stays_held_ends_the_stop_quietly` |
+| The event log's or the failure refs' lock is not had in time | The event or the ref is left out; the judgment does not change | `test_gate_hook.py::test_past_the_deadline_nothing_waits_for_a_lock`, `test_failstate.py::test_a_busy_lock_makes_nothing` |
+| The working tree cannot be fingerprinted | Not checked, with a one-line notice | `test_gate_hook.py::test_a_tree_that_cannot_be_fingerprinted_is_skipped_with_a_notice` |
+| An event cannot be written | The judgment does not change | `test_gate_hook.py::test_an_event_log_that_cannot_be_written_still_blocks`, `test_notice_event.py::test_an_event_log_in_a_link_loop_leaves_the_notice_as_it_is` |
+| The time budget runs out (20 s for UserPromptSubmit, 540 s for Stop) | A gate that does not fit is `gate_error` (`budget`), no block; a fingerprint that does not fit is not checked, with a notice; UserPromptSubmit drops the start | `test_gate_hook.py::test_too_little_budget_is_an_error_and_does_not_block`, `::test_user_prompt_submit_keeps_to_its_budget` |
+| Two Stop hooks of one conversation run at once | The one that began first answers; the other ends quietly | `test_gate_hook.py::test_two_stops_at_once_run_the_gates_once_and_block_once` |
+| A gate changes files | `gate_error` (`invalid`), no block; the next gate starts from the changed files | `test_gate_hook.py::test_a_gate_that_changes_files_does_not_spoil_the_next_gate` |
+| A gate runs out of time | `gate_error` (`timeout`), no block (`invalid` if it also changed files) | `test_gate_hook.py::test_a_gate_that_times_out_in_the_hook_does_not_block`, `test_gate_runner.py::test_a_gate_that_changes_files_and_then_times_out_is_invalid` |
+
+One conversation's hooks take turns under a lock (`~/.faildex/gate-state/<session>.lock`).
+Claude Code runs matching hooks at once, so a hook registered in both project and local
+settings runs twice per stop: the state file keeps `stop_done`, when a Stop last wrote
+it, and a Stop that began before that time ends without a word.
+
 What it writes: one line per event in `~/.faildex/events.jsonl` (`gate_failed`,
 `gate_caught`, `gate_escaped`, `gate_flaky`, `gate_error`, `gate_changed`,
 `gate_trusted`, and `notice` when a notice after a failed shell call went out). Events hold
@@ -91,7 +120,9 @@ temporary index; your index, HEAD, branches and files are not touched). Only the
 A gate's input is its trusted definition, the files of the working folder, and a fixed
 environment: every `GIT_*` variable removed, and `LC_ALL=C`, `LANG=C`, `TZ=UTC`,
 `NO_COLOR=1`, `TERM=dumb`, `PYTHONHASHSEED=0`, `FAILDEX_GATE=1`, `FAILDEX_GATE_ID=<id>`.
-Standard input is closed. No list of changed paths is handed to it, so the hook,
+Standard input is closed. It runs in its own process group (a job object on Windows):
+whatever it started ends with it, even what outlives the gate itself. No list of changed
+paths is handed to it, so the hook,
 `faildex gate check`, `faildex gate run` and a rerun of an earlier state judge from the
 same input.
 
