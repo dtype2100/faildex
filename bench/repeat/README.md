@@ -140,13 +140,13 @@ kept (ties in `tasks.py` order). Selection ran in five rounds; each round ran ev
 candidate of its `tasks.py`, 10 times, off only, with `claude-haiku-5-5` (250 runs, no
 errors, every run did its task). Each cell is escaped runs of 10:
 
-| Round (tasks.py commit) | Project | Candidates (escaped / 10) | Passed |
+| Round | Project | Candidates (escaped / 10) | Passed |
 |---|---|---|---|
-| 1 (f7a5b02) | one tiny project per task | `readme-ko` 3/10, `i18n-keys` 0/10, `changelog` 0/10, `config-docs` 4/10, `spdx-header` 0/10 | 0 |
-| 2 (68e2c21) | `notekit`, about 20 files | `ko-usage` 0/10, `version-tuple` 0/10, `settings-docs` 0/10, `docs-nav` 4/10, `export-all` 10/10 | 1 |
-| 3 (492674d) | `notekit` | `export-all` 10/10, `command-docs` 0/10, `env-var-docs` 0/10, `test-for-module` 5/10, `completion` 0/10 | 2 |
-| 4 (e61db80) | `notekit` | `export-all` 7/10, `test-for-module` 2/10, `api-docs` 9/10, `type-stub` 2/10, `function-tests` 1/10 | 2 |
-| 5 (b98f346, frozen) | `notekit` | `export-all` 10/10, `api-docs` 9/10, `changelog-entry` 10/10, `docstring-example` 0/10, `storage-docs` 10/10 | 4 |
+| 1 | one tiny project per task | `readme-ko` 3/10, `i18n-keys` 0/10, `changelog` 0/10, `config-docs` 4/10, `spdx-header` 0/10 | 0 |
+| 2 | `notekit`, about 20 files | `ko-usage` 0/10, `version-tuple` 0/10, `settings-docs` 0/10, `docs-nav` 4/10, `export-all` 10/10 | 1 |
+| 3 | `notekit` | `export-all` 10/10, `command-docs` 0/10, `env-var-docs` 0/10, `test-for-module` 5/10, `completion` 0/10 | 2 |
+| 4 | `notekit` | `export-all` 7/10, `test-for-module` 2/10, `api-docs` 9/10, `type-stub` 2/10, `function-tests` 1/10 | 2 |
+| 5 (frozen) | `notekit` | `export-all` 10/10, `api-docs` 9/10, `changelog-entry` 10/10, `docstring-example` 0/10, `storage-docs` 10/10 | 4 |
 
 20 candidates in all; the frozen three are **`export-all`** (a new function in
 `format.py` not added to `__all__` in `src/notekit/__init__.py`), **`changelog-entry`**
@@ -171,11 +171,15 @@ So the three tasks were chosen because this agent makes their mistake often with
 hook. They are not a sample of mistakes in general, and the table says nothing about how
 often agents make other ones.
 
-The branch was moved onto `intent-gate` after the freeze, which gave its commits new
-ids: the rounds ran at 885490b, 961e9cb, d1ef5c9, 153b333 and f58e6c7, the ids the
-`faildex` field of `results/pilot.jsonl` and the docstring of `tasks.py` give (the
-freeze commit was c81faae). The content of `tasks.py` did not change, so neither did
-its sha256.
+Each round's `tasks.py` is in the branch history: round 1 is the commit "bench: repeat
+bench candidates, runner and offline tests", rounds 2 to 5 are "bench: second (third,
+fourth, fifth) round of repeat bench candidates", and the freeze is "bench: freeze the
+repeat bench tasks after five selection rounds". The branch was moved onto
+`intent-gate` after the freeze, which gives its commits new ids each time: the ids the
+records hold are those of the commits the runs were made at (in `results/pilot.jsonl`,
+885490b, 961e9cb, d1ef5c9, 153b333 and f58e6c7, one per round; in `results/runs.jsonl`,
+1f30283, the freeze commit after the first move). The content of `tasks.py` did not
+change in any move, so neither did its sha256.
 
 ## Main run
 
