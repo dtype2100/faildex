@@ -170,13 +170,18 @@ gate, so that from then on the trigger is a gate failure, not a person noticing.
    `faildex review add --human --previous --finding "<one line>"`. An agent reviewer's
    findings are recorded with `--agent <name> --model <model> --round <n>`. The instruction is
    `--intent claude-code:<session id>:<prompt id>`, or `--current`/`--previous`: the last
-   instruction typed in this folder's newest Claude Code conversation, or the one before it.
-   With several conversations in one folder those can pick the wrong one; `--intent` is the
-   sure way. `--same-as <key>` repeats a finding recorded before, by its key.
+   instruction typed in the newest Claude Code conversation held in this folder (the working
+   folder written in the conversation must be this one: two folders whose names differ only
+   in punctuation share a transcript folder), or the one before it. With several
+   conversations in one folder those can pick the wrong one; `--intent` is the sure way.
+   `--same-as <key>` repeats a finding recorded before, by its key.
 2. **Count.** `faildex ingest`, then `faildex findings`: each finding with how many
    instructions people raised it in, how many agent reviews did, when it was first and last
    seen, and its gate. A finding people raised in 2 or more instructions with no adopted gate
-   is a **gate candidate**.
+   is a **gate candidate**. Run inside the gate's repository, an adopted gate counts only
+   while it is trusted as it is now: one whose definition or files changed since, or whose
+   gate file is gone or broken, shows as **changed since adoption** and counts as not
+   adopted. Run elsewhere, the adoption on record is shown as not checked.
 3. **Write a gate** for it in `faildex-gates.json` with `"origin": "finding"` and
    `"finding": "<key>"`, like any other gate (it checks the finished files, nothing else).
 4. **Adopt it.** `faildex gate adopt <id>` checks it and prints a preview; nothing is
@@ -213,9 +218,10 @@ objects kept in a temporary folder) gets each `files` path set to the working st
 in a temporary git index, never on disk. The result is checked out (`git read-tree` and
 `git checkout-index`, never `git archive`, whose `export-ignore` and `export-subst` would
 change it) into a new temporary repository that reads your objects through its alternates,
-the gate runs there, and the folder is removed at once. The git that does this reads none
-of your global or system configuration and runs no hook, no filesystem monitor and no
-line-ending conversion, so what comes out depends only on the tree and the
+the gate runs there, and the folder is removed at once. The git that does this, and the git
+the runner uses to see whether the gate changed the folder, read none of your global or
+system configuration and run no hook, no filesystem monitor and no line-ending conversion
+(the gate itself runs in the environment described in the determinism contract), so what comes out depends only on the tree and the
 `.gitattributes` in it: a smudge filter or `core.autocrlf` in your configuration does not
 apply. The whole check has a budget of 10 minutes.
 
@@ -226,7 +232,9 @@ recorded state (it does not catch the finding there), gives a flaky or other uns
 result, fails on the working state in a clean folder (it needs something outside the
 repository), a `files` path is not a regular file now, the working state cannot be kept
 whole (a big untracked file or a nested repository), the gate's definition or files changed
-during the check or between the preview and the approval, or the budget ran out. A recorded
+during the check or between the preview and the approval (the gate file is read again each
+time: a gate removed from it, or a file that no longer parses, counts as changed), or the
+budget ran out. A recorded
 state that cannot be used is counted as missing: one recorded without a commit, only ever
 recorded incomplete, or a commit this repository no longer has. A link (to a file or to a
 folder) where a `files` path goes in a recorded state is replaced in the index, so that
@@ -235,7 +243,9 @@ branches, objects and files are not touched.
 
 **The committed shape.** States are replayed as git would commit them: content after your
 clean filters (taking the working state runs them, as `git add` does), line endings as the
-tree's attributes say. A gate that reads a file a filter changes (Git LFS, for one), or
+tree's attributes say. An untracked special file (a named pipe, a socket) is never listed
+by git, so it is left out without making the state incomplete. A gate that reads a file a
+filter changes (Git LFS, for one), or
 that needs something the repository does not hold, can only be adopted with
 `--no-replay`.
 
