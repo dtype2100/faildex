@@ -20,6 +20,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -63,8 +64,8 @@ def snapshot(root: Path, ts: str, deadline: float | None = None) -> dict:
     Returns {"state_commit", "tree", "incomplete"}; raises fingerprint.FingerprintError."""
     root = Path(root)
     handle, index = tempfile.mkstemp(prefix="faildex-index-")
-    os.close(handle)
     try:
+        os.close(handle)
         real = _git_path(root, "index", deadline)
         if real.is_file():
             shutil.copyfile(real, index)
@@ -129,7 +130,8 @@ def snapshot(root: Path, ts: str, deadline: float | None = None) -> dict:
     }
 
 
-def _lock_path(lock: Path | None) -> Path:
+def lock_path(lock: Path | None = None) -> Path:
+    """The lock failure refs are made and pruned under (`lock`, else LOCK), its folder made."""
     path = (lock or LOCK).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
@@ -179,12 +181,13 @@ def record_failure(
     """Keep the working state of `root` at a gate failure under `ref` (made only if it
     does not exist) and prune the oldest failure refs past KEEP, all under the lock.
     Returns {"state_commit", "tree", "ref", "incomplete"}; all None (incomplete False)
-    when the lock is not had within LOCK_WAIT seconds or git fails."""
+    when the lock is not had within LOCK_WAIT seconds (or before `deadline`) or git fails."""
     from faildex.events import LockBusy, locked
 
     nothing = {"state_commit": None, "tree": None, "ref": None, "incomplete": False}
+    wait = LOCK_WAIT if deadline is None else max(0.0, min(LOCK_WAIT, deadline - time.monotonic()))
     try:
-        with locked(_lock_path(lock), LOCK_WAIT):
+        with locked(lock_path(lock), wait):
             state = snapshot(root, ts, deadline)
             made = create_ref(root, ref, state["state_commit"], deadline)
             prune(root, FAILURES, KEEP, deadline)

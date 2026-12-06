@@ -3,6 +3,7 @@
 import io
 import os
 import tarfile
+from pathlib import Path
 
 import pytest
 from gatekit import commit_all, git, init_repo, repo_state
@@ -135,3 +136,50 @@ def test_ref_parts_escape_other_characters():
 def _refs(root):
     out = git(root, "for-each-ref", "--format=%(refname)", failstate.FAILURES)
     return [line for line in out.splitlines() if line]
+
+
+# Review round 1: the gaps both reviewers named ---------------------------------------------
+
+
+def test_a_repository_without_a_commit(tmp_path):
+    root = init_repo(tmp_path / "empty", commit=False)
+    (root / "first.txt").write_bytes(b"first\n")
+    kept = failstate.record_failure(root, _ref(), TS)
+    assert kept["ref"] == _ref() and kept["state_commit"]
+    assert git(root, "rev-list", "--parents", "-n", "1", kept["state_commit"]).split() == [
+        kept["state_commit"]
+    ]  # no parent: HEAD names no commit yet
+    assert git(root, "show", f"{kept['state_commit']}:first.txt") == "first\n"
+    assert git(root, "rev-parse", "-q", "--verify", "HEAD", check=False) == ""
+
+
+def test_inside_a_worktree(repo, tmp_path):
+    other = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", str(other))
+    (other / "keep.txt").write_bytes(b"in the worktree\n")
+    kept = failstate.record_failure(other, _ref(), TS)
+    assert kept["ref"] == _ref()
+    assert git(repo, "show", f"{_ref()}:keep.txt") == "in the worktree\n"  # one ref store
+    assert git(other, "status", "--porcelain=v1").strip() == "M keep.txt"
+
+
+def test_an_interrupted_snapshot_leaves_no_temporary_index(repo, monkeypatch):
+    import tempfile
+
+    real = fp.git
+
+    def interrupted(root, *args, **kwargs):
+        if args and args[0] == "write-tree":
+            raise KeyboardInterrupt
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(fp, "git", interrupted)
+    folder = Path(tempfile.gettempdir())
+    with pytest.raises(KeyboardInterrupt):
+        failstate.snapshot(repo, TS)
+    assert list(folder.glob("faildex-index-*")) == []
+
+
+def test_the_lock_path_is_public(tmp_path):
+    assert failstate.lock_path() == Path.home() / ".faildex" / "gate-state" / ".lock"
+    assert failstate.lock_path(tmp_path / "x.lock") == tmp_path / "x.lock"
