@@ -343,3 +343,50 @@ def test_init_in_a_folder_it_cannot_write_is_one_error_line(repo, capsys):
         repo.chmod(0o755)
     assert code == 1 and "error:" in out and "Traceback" not in out
     assert not (repo / gates.GATES_FILE).exists()
+
+
+# Review round 2 -------------------------------------------------------------------------
+
+
+@posix_links
+def test_init_stops_at_a_link_loop_before_writing_anything(repo, capsys):
+    (repo / ".claude").symlink_to(".claude2")
+    (repo / ".claude2").symlink_to(".claude")
+    code, out = _run(capsys, "init", "--hooks", "project")
+    assert code == 1 and "error:" in out
+    assert not (repo / gates.GATES_FILE).exists() and not (repo / "gates").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_init_gives_project_files_the_usual_permissions(repo, capsys):
+    import stat
+
+    (repo / ".claude").mkdir()
+    settings = repo / ".claude" / "settings.json"
+    settings.write_text("{}\n", encoding="utf-8")
+    settings.chmod(0o640)
+    umask = os.umask(0o022)
+    try:
+        assert _run(capsys, "init", "--hooks", "project")[0] == 0
+    finally:
+        os.umask(umask)
+    assert stat.S_IMODE(settings.stat().st_mode) == 0o640  # kept
+    for made in (repo / gates.GATES_FILE, repo / gatecli.STARTER_SCRIPT):
+        assert stat.S_IMODE(made.stat().st_mode) == 0o644  # 0o666 & ~umask
+
+
+def test_init_checks_each_target_again_just_before_writing_it(repo, capsys, monkeypatch):
+    real = gatecli.inside
+    seen = []
+
+    def moved(root, target):
+        seen.append(target.name)
+        if target.name == "settings.json" and seen.count("settings.json") > 1:
+            return None  # its folder became a link out of the project meanwhile
+        return real(root, target)
+
+    monkeypatch.setattr(gatecli, "inside", moved)
+    code, out = _run(capsys, "init", "--hooks", "project")
+    assert code == 1 and "error:" in out
+    assert seen.count("settings.json") == 2
+    assert not (repo / ".claude" / "settings.json").exists()

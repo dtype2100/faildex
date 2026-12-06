@@ -253,24 +253,21 @@ def inside(root: Path, target: Path) -> Path | None:
     try:
         top = Path(root).resolve()
         real = Path(target).resolve()
+        os.stat(target)  # a link loop on the way: resolve() lets it pass on Python 3.13
+    except FileNotFoundError:
+        pass  # not there yet: it will be made
     except (OSError, RuntimeError, ValueError):
         return None
     return real if real == top or top in real.parents else None
 
 
 def _write(path: Path, text: str) -> None:
-    """Write `text` to `path` whole: aside first, then renamed over it."""
-    import tempfile
+    """Write `text` to `path` whole (aside first, then renamed over it) with the usual
+    permissions of a project file: the file's own when it is there, else `0o666 &
+    ~umask`, as rulesfile.write gives them."""
+    from faildex.rulesfile import write
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as out:
-            out.write(text)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    write(path, text.encode("utf-8"))
 
 
 def _init(root: Path, hooks: str) -> int:
@@ -292,14 +289,15 @@ def _init(root: Path, hooks: str) -> int:
             print(t("err.prefix", message=t("gate.init.outside", path=target)))
             return 1
         plan[key] = real
-    writes: list[tuple[Path, str, str]] = []  # (where, text, what to say)
+    writes: list[tuple[Path, Path, str, str]] = []  # (target, where, text, what to say)
     if gate_file.exists():
         print(t("gate.init.kept", path=gate_file))
     else:
         if not script.exists():
-            writes.append((plan["script"], STARTER, t("gate.init.wrote", path=script)))
+            writes.append((script, plan["script"], STARTER, t("gate.init.wrote", path=script)))
         text = json.dumps(_starter(), indent=2) + "\n"
-        writes.append((plan["gates"], text, t("gate.init.made", path=gate_file, id=STARTER_ID)))
+        said = t("gate.init.made", path=gate_file, id=STARTER_ID)
+        writes.append((gate_file, plan["gates"], text, said))
     command = hook_command(hooks)
     hooks_said = None
     if settings_path is not None:
@@ -314,10 +312,13 @@ def _init(root: Path, hooks: str) -> int:
             return 1
         if added:
             text = json.dumps(settings, indent=2) + "\n"
-            writes.append((real, text, t("gate.init.hooks", path=settings_path)))
+            writes.append((settings_path, real, text, t("gate.init.hooks", path=settings_path)))
         else:
             hooks_said = t("gate.init.hooks_there", path=settings_path)
-    for where, text, said in writes:
+    for target, where, text, said in writes:
+        if inside(root, target) != where:  # checked again: a folder may have moved since
+            print(t("err.prefix", message=t("gate.init.outside", path=target)))
+            return 1
         try:
             _write(where, text)
         except OSError as err:
