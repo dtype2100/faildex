@@ -564,3 +564,24 @@ def test_many_finding_texts_are_found_in_one_read(tmp_path):
     }
     assert finding_texts(path) == want
     assert finding_texts(read_events(path)) == want
+
+
+def test_finding_texts_reads_the_file_once(tmp_path, monkeypatch):
+    # Review round 2 (U3).
+    import builtins
+
+    from faildex import eventlog
+
+    path = write(
+        tmp_path / "events.jsonl",
+        [review(n, ts(n), f"p{n}", "human", "user", [(FINDING, f"text {n}", "P1")]) for n in range(1, 6)],
+    )
+    opened = []
+
+    def counting(file, *args, **kwargs):
+        opened.append(str(file))
+        return builtins.open(file, *args, **kwargs)
+
+    monkeypatch.setattr(eventlog, "open", counting, raising=False)
+    assert len(eventlog.finding_texts(path)) == 5
+    assert opened == [str(path)]

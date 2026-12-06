@@ -154,3 +154,31 @@ def test_several_text_blocks_are_joined_by_a_newline_before_hashing(tmp_path):
     path.write_text(json.dumps(_user_line(blocks)) + "\n", encoding="utf-8")
     _, found = read_transcript(path)
     assert found.prompts[FIRST].sha256 == hashlib.sha256(b"one\ntwo").hexdigest()
+
+
+def test_a_mixed_line_still_gives_its_failed_call_and_is_its_instructions_first_line(tmp_path):
+    # Review round 2 (U2): the tool_result beside the text is still read as the call's
+    # result, and the mixed line is the first line of its promptId.
+    def line(**fields):
+        return {"sessionId": SESSION, "timestamp": "2026-11-17T08:00:00.000Z", **fields}
+
+    use = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "cat a"}}
+    failed = {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": True,
+              "content": "cat: a: No such file or directory"}
+    order = {"type": "text", "text": "[PM order] next"}
+    lines = [
+        line(type="user", promptId=FIRST, message={"role": "user", "content": "start"}),
+        line(type="assistant", message={"role": "assistant", "content": [use]}),
+        line(type="user", promptId=SECOND, message={"role": "user", "content": [failed, order]}),
+        line(type="user", promptId=SECOND, message={"role": "user", "content": "a later line"}),
+    ]
+    path = tmp_path / "mixed.jsonl"
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+    records, found = read_transcript(path, prefixes=("[PM",))
+    [call] = records
+    assert not call.ok and call.error_sig and call.command == "cat"
+    assert found.intent_of(call.seq) == f"claude-code:{SESSION}:{SECOND}"
+    second = found.prompts[SECOND]
+    assert (second.line, second.kind, second.prefix_match) == (3, "typed", True)
+    assert second.sha256 == hashlib.sha256(order["text"].encode()).hexdigest()
+    assert found.prompts[FIRST].prefix_match is False
