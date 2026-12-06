@@ -252,13 +252,16 @@ def _replace(tmp: str, path: Path, tries: int = 20) -> None:
 
 
 def _gate_row(row) -> bool:
-    """Whether one `gates` entry is what `gate_records` wrote (contract section 11)."""
+    """Whether one `gates` entry is what `gate_records` wrote (contract section 11). A key
+    that may be null must still be there."""
     return (
         isinstance(row, dict)
         and isinstance(row.get("intent"), str)
-        and (row.get("ts") is None or isinstance(row["ts"], str))
+        and "ts" in row
+        and (row["ts"] is None or isinstance(row["ts"], str))
         and isinstance(row.get("status"), str)
-        and (row.get("runs_to_pass") is None or type(row["runs_to_pass"]) is int)
+        and "runs_to_pass" in row
+        and (row["runs_to_pass"] is None or type(row["runs_to_pass"]) is int)
         and isinstance(row.get("fixed_paths"), list)
         and all(isinstance(path, str) for path in row["fixed_paths"])
     )

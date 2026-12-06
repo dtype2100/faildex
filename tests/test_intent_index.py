@@ -69,6 +69,9 @@ def test_the_index_keeps_the_50_latest_per_signature(tmp_path):
                            "fixed_paths": []}]}},
         {GATE_KEY: {SIG: [{"intent": "x", "ts": None, "status": "caught", "runs_to_pass": 2,
                            "fixed_paths": "README.md"}]}},
+        # A key that may be null must still be there (review round 2, H4).
+        {GATE_KEY: {SIG: [{"intent": "x", "status": "caught", "runs_to_pass": 2, "fixed_paths": []}]}},
+        {GATE_KEY: {SIG: [{"intent": "x", "ts": None, "status": "caught", "fixed_paths": []}]}},
     ],
 )
 def test_a_damaged_gates_entry_says_so_one_way(gates):
