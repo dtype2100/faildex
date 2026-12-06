@@ -21,7 +21,9 @@ settings): the state file keeps `stop_done`, when a Stop last wrote it (Unix tim
 Stop that started before that time overlapped it and ends without a word.
 
 Time: UserPromptSubmit keeps within UPS_BUDGET seconds, Stop within BUDGET; every git
-call, hash, gate run, lock wait and event write gets what is left of it.
+call, hash, gate run, lock wait and event write gets what is left of it. Worst case for
+Stop: 540 s, then at most gate.CLEANUP_FLOOR (1 s) each to kill and drain a gate that
+ran out of time and a few file writes, well inside the hook's 600 s timeout.
 
 It never raises: any problem means it says nothing and lets the session go on.
 """
