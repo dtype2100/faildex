@@ -33,6 +33,7 @@ from faildex.cli import main
 
 REPO = Path(__file__).resolve().parents[1]
 NO_INTENTS = "No failed instructions on record in this store."
+TRY_SCENARIO = "To see an example: faildex intent list --scenario"
 
 
 def ts(day: int, minute: int = 0) -> str:
@@ -405,7 +406,7 @@ def _no_intents(tmp_path: Path) -> Path:
 def test_a_store_without_instructions_says_so_in_one_line(tmp_path, capsys, public_copy, argv):
     for store in (public_copy, _no_intents(tmp_path)):
         code, out = _run(capsys, *argv, "--store", store)
-        assert (code, out) == (0, NO_INTENTS + "\n"), store
+        assert (code, out) == (0, NO_INTENTS + "\n" + TRY_SCENARIO + "\n"), store
 
 
 def test_repeats_of_commands_show_without_instructions(capsys, public_copy):
