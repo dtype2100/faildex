@@ -115,11 +115,11 @@ def test_the_recorded_signature_is_the_one_the_mistake_gives(tmp_path, task_id):
 
 
 def test_the_prompts_do_not_say_what_the_gates_require():
-    words = ("gate", "spdx", "license", "changelog", "korean", "ko.", "docs", "translat")
+    words = ("gate", "check", "korean", "ko/", "translat", "nav", "__all__", "export", "_version")
     for task in bench.TASKS:
         only_fix = [p for p in task["fix"] if p not in task["mistake"]]
         for path in [*task["fixed_paths"], *only_fix]:
-            assert Path(path).name not in task["prompt"], (task["id"], path)
+            assert path not in task["prompt"], (task["id"], path)
         assert not [w for w in words if w in task["prompt"].lower()], task["id"]
 
 

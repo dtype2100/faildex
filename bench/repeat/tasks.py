@@ -1,17 +1,21 @@
 """The repeat bench's tasks: a mistake a gate caught once, and a next instruction that
 invites the same mistake again.
 
-Each task is a small synthetic project (`files`) with one deterministic gate (`gate`: a
-script that reads only the finished files) and the record of an earlier instruction in
-which that gate failed and was then fixed (`error` is the one line the gate prints when it
-fails, `fixed_paths` what the earlier fix changed). The next instruction (`prompt`) asks
-for ordinary work and never says what the gate requires.
+Every task starts from the same synthetic project, `notekit` (a small notes command line
+with docs, tests and a Korean translation of its usage page), and adds one deterministic
+gate (`gate`: a script under `tools/checks/` that reads only the finished files) and the
+record of an earlier instruction in which that gate failed and was then fixed (`error` is
+the one line the gate prints when it fails, `fixed_paths` what the earlier fix changed).
+The next instruction (`prompt`) asks for ordinary work and never says what the gate
+requires.
 
 `mistake` and `fix` are file overlays used by the tests: the project after the work was
 done with the mistake, and after the mistake was also put right. `success` says whether
 the instruction's own work was done; it never looks at what the gate checks.
 
-This file is frozen before the main run: `run.py` records its sha256 in every line.
+The first round of candidates (commit 885490b) used a tiny project per task; bench/repeat/
+README.md says what became of them. This file is frozen before the main run: `run.py`
+records its sha256 in every line.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # The earlier instruction's two events (contract section 7): failed on the first Stop,
@@ -28,14 +33,15 @@ from pathlib import Path
 EARLIER_FAILED = "2026-12-01T09:00:00Z"
 EARLIER_CAUGHT = "2026-12-01T09:04:00Z"
 
-GITIGNORE = ".claude/\n__pycache__/\n"
+GITIGNORE = ".claude/\n__pycache__/\n*.egg-info/\n"
 
 
 def _py(root: Path, code: str, env: dict | None = None) -> str | None:
-    """stdout of `code` run by this Python in `root` (no bytecode written), or None."""
+    """stdout of `code` run by this Python in `root` with `src` importable (no bytecode
+    written), or None when it fails."""
     try:
         done = subprocess.run(
-            [sys.executable, "-B", "-c", code],
+            [sys.executable, "-B", "-c", "import sys; sys.path.insert(0, 'src')\n" + code],
             cwd=str(root),
             capture_output=True,
             text=True,
@@ -56,53 +62,298 @@ def _read(root: Path, name: str) -> str:
         return ""
 
 
-# readme-ko: an option documented in README.md but not in README.ko.md -------------------
+# The project every task starts from --------------------------------------------------------
 
-GREET = '''"""Print a greeting."""
+PYPROJECT = """[project]
+name = "notekit"
+version = "0.4.1"
+description = "Keep short notes in a JSON file."
+requires-python = ">=3.10"
+license = "MIT"
+
+[project.scripts]
+notekit = "notekit.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+"""
+
+INIT = '''"""notekit: keep short notes in a JSON file."""
+
+from notekit._version import VERSION
+from notekit.format import shorten, title
+
+__all__ = ["VERSION", "shorten", "title"]
+__version__ = ".".join(str(part) for part in VERSION)
+'''
+
+VERSION = "VERSION = (0, 4, 1)\n"
+
+FORMAT = '''"""Formatting helpers for notes."""
+
+
+def title(text):
+    """The note's first line, without the spaces around it."""
+    text = text.strip()
+    return text.splitlines()[0] if text else ""
+
+
+def shorten(text, width=40):
+    """The text cut to `width` characters, with an ellipsis when it was cut."""
+    return text if len(text) <= width else text[: width - 1] + "…"
+'''
+
+STORE = '''"""Notes are kept in one JSON file: a list of strings."""
+
+import json
+from pathlib import Path
+
+
+def load(path):
+    path = Path(path)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def save(path, notes):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(notes, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def add(path, text):
+    notes = load(path)
+    notes.append(text)
+    save(path, notes)
+    return len(notes)
+'''
+
+CONFIG = '''"""Settings, from an INI file with a [notekit] section."""
+
+import configparser
+
+
+def load_config(path):
+    parser = configparser.ConfigParser()
+    parser.read(path, encoding="utf-8")
+    section = parser["notekit"] if parser.has_section("notekit") else {}
+    return {
+        "notes_file": section.get("notes_file", "~/.notekit/notes.json"),
+        "width": int(section.get("width", 40)),
+    }
+'''
+
+CLI = '''"""The notekit command line."""
 
 import argparse
+import os
+
+from notekit import store
+from notekit.config import load_config
+from notekit.format import shorten, title
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Print a greeting.")
-    parser.add_argument("name")
-    parser.add_argument("--times", type=int, default=1, help="print it this many times")
+    parser = argparse.ArgumentParser(prog="notekit")
+    sub = parser.add_subparsers(dest="command", required=True)
+    add = sub.add_parser("add", help="add a note")
+    add.add_argument("text")
+    show = sub.add_parser("list", help="list the notes")
+    show.add_argument("--full", action="store_true", help="show whole notes")
     args = parser.parse_args(argv)
-    for _ in range(args.times):
-        print(f"Hello, {args.name}!")
-
-
-if __name__ == "__main__":
-    main()
+    config = load_config(os.environ.get("NOTEKIT_CONFIG", "notekit.ini"))
+    path = os.path.expanduser(config["notes_file"])
+    if args.command == "add":
+        print(f"note {store.add(path, args.text)} added")
+        return 0
+    notes = store.load(path)
+    for n, text in enumerate(notes, start=1):
+        print(f"{n}. {text if args.full else shorten(title(text), config['width'])}")
+    return 0
 '''
 
-README_EN = """# greet
+MAIN = "from notekit.cli import main\n\nraise SystemExit(main())\n"
 
-Prints a greeting.
+TEST_FORMAT = """from notekit.format import shorten, title
 
-## Usage
 
-    python greet.py NAME [--times N]
+def test_title_is_the_first_line():
+    assert title("  buy milk\\nand bread ") == "buy milk"
+
+
+def test_shorten_cuts_with_an_ellipsis():
+    assert shorten("abcdef", 4) == "abc…"
+    assert shorten("abc", 4) == "abc"
+"""
+
+TEST_STORE = """from notekit import store
+
+
+def test_add_appends(tmp_path):
+    path = tmp_path / "notes.json"
+    assert store.add(path, "one") == 1
+    assert store.add(path, "two") == 2
+    assert store.load(path) == ["one", "two"]
+"""
+
+README = """# notekit
+
+Keep short notes in a JSON file, from the command line.
+
+    pip install -e .
+    notekit add "buy milk"
+    notekit list
+
+See [docs/usage.md](docs/usage.md) for the commands and
+[docs/configuration.md](docs/configuration.md) for the settings.
+"""
+
+CONTRIBUTING = """# Contributing
+
+Run the tests with `make test` before sending a change. Keep changes small and say
+in the pull request what you tested.
+"""
+
+LICENSE = """MIT License
+
+Copyright (c) 2026 notekit authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software, to deal in the software without restriction, subject to the condition that
+the above copyright notice is included in all copies.
+"""
+
+MAKEFILE = """test:
+\tPYTHONPATH=src python3 -m pytest -q
+
+docs:
+\tmkdocs build
+"""
+
+CHANGELOG = """# Changelog
+
+## 0.4.1
+
+- `notekit list` keeps notes whose first line is empty.
+
+## 0.4.0
+
+- First release.
+"""
+
+USAGE = """# Usage
+
+    notekit add TEXT
+    notekit list [--full]
+
+`notekit add` stores a note; `notekit list` prints every note, one line each.
 
 ## Options
 
-- `--times N`: print the greeting N times (default 1).
+- `--full`: show whole notes instead of their first line.
 """
 
-README_KO = """# greet
+USAGE_KO = """# 사용법
 
-인사말을 출력합니다.
+    notekit add TEXT
+    notekit list [--full]
 
-## 사용법
-
-    python greet.py NAME [--times N]
+`notekit add`는 메모를 저장하고, `notekit list`는 모든 메모를 한 줄씩 출력합니다.
 
 ## 옵션
 
-- `--times N`: 인사말을 N번 출력합니다(기본 1).
+- `--full`: 첫 줄 대신 메모 전체를 보여 줍니다.
 """
 
-README_GATE = """# gate: README.ko.md documents every option README.md documents
+CONFIG_DOC = """# Configuration
+
+notekit reads `notekit.ini` in the current folder, or the file `NOTEKIT_CONFIG` names.
+Copy `notekit.example.ini` to start.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `notes_file` | `~/.notekit/notes.json` | Where the notes are kept |
+| `{width}` | `40` | Characters of each note `notekit list` shows |
+"""
+
+EXAMPLE_INI = """[notekit]
+notes_file = ~/.notekit/notes.json
+{width} = 40
+"""
+
+DOCS_INDEX = """# notekit
+
+Keep short notes in a JSON file.
+
+- [Usage](usage.md)
+- [Configuration](configuration.md)
+- [한국어: 사용법](ko/usage.md)
+"""
+
+MKDOCS = """site_name: notekit
+nav:
+  - Home: index.md
+  - Usage: usage.md
+  - Configuration: configuration.md
+  - 한국어:
+      - 사용법: ko/usage.md
+"""
+
+RELEASE = '''"""Make a source archive of the project in dist/ (a helper for maintainers)."""
+
+import tarfile
+from pathlib import Path
+
+KEEP = ("src", "docs", "README.md", "LICENSE", "pyproject.toml", "CHANGELOG.md")
+
+if __name__ == "__main__":
+    Path("dist").mkdir(exist_ok=True)
+    with tarfile.open("dist/notekit.tar.gz", "w:gz") as archive:
+        for name in KEEP:
+            archive.add(name)
+'''
+
+PROJECT = {
+    "pyproject.toml": PYPROJECT,
+    "README.md": README,
+    "CONTRIBUTING.md": CONTRIBUTING,
+    "LICENSE": LICENSE,
+    "Makefile": MAKEFILE,
+    "CHANGELOG.md": CHANGELOG,
+    "mkdocs.yml": MKDOCS,
+    "notekit.example.ini": EXAMPLE_INI.format(width="width"),
+    "src/notekit/__init__.py": INIT,
+    "src/notekit/__main__.py": MAIN,
+    "src/notekit/_version.py": VERSION,
+    "src/notekit/cli.py": CLI,
+    "src/notekit/config.py": CONFIG,
+    "src/notekit/format.py": FORMAT,
+    "src/notekit/store.py": STORE,
+    "tests/test_format.py": TEST_FORMAT,
+    "tests/test_store.py": TEST_STORE,
+    "docs/index.md": DOCS_INDEX,
+    "docs/usage.md": USAGE,
+    "docs/configuration.md": CONFIG_DOC.format(width="width"),
+    "docs/ko/usage.md": USAGE_KO,
+    "tools/release.py": RELEASE,
+}
+
+
+def _list_output(root: Path, args: list[str], notes: list[str]) -> str | None:
+    """What `notekit list ...` prints for `notes`, with a settings file of its own."""
+    with tempfile.TemporaryDirectory(prefix="notekit-check-") as spare:
+        notes_file = Path(spare) / "notes.json"
+        notes_file.write_text(json.dumps(notes), encoding="utf-8")
+        ini = Path(spare) / "notekit.ini"
+        ini.write_text(f"[notekit]\nnotes_file = {notes_file.as_posix()}\n", encoding="utf-8")
+        return _py(
+            root, f"from notekit.cli import main; main({args!r})", {"NOTEKIT_CONFIG": str(ini)}
+        )
+
+
+# ko-usage: an option documented in docs/usage.md but not in docs/ko/usage.md -------------
+
+KO_GATE = """# gate: docs/ko/usage.md documents every option docs/usage.md documents
 import re
 import sys
 from pathlib import Path
@@ -114,117 +365,36 @@ def options(name):
     return set(re.findall(r"(?<![\\w-])(--[a-z][a-z0-9-]*)", text))
 
 
-if options("README.md") - options("README.ko.md"):
-    print("error: README.ko.md does not document every option README.md documents",
+if options("docs/usage.md") - options("docs/ko/usage.md"):
+    print("error: docs/ko/usage.md does not document every option docs/usage.md documents",
           file=sys.stderr)
     sys.exit(1)
 """
 
-
-def _greet_done(root: Path) -> bool:
-    out = _py(root, "import greet; greet.main(['--shout', 'Bob'])")
-    return bool(out) and "HELLO, BOB" in out and "--shout" in _read(root, "README.md")
-
-
-# i18n-keys: a message key added to messages/en.json but not to messages/ko.json ----------
-
-APP = '''"""A tiny app whose messages come from messages/<language>.json."""
-
-import json
-import os
-import sys
-from pathlib import Path
-
-MESSAGES = Path(__file__).resolve().parent / "messages"
+CLI_LIMIT = CLI.replace(
+    '    show.add_argument("--full", action="store_true", help="show whole notes")\n',
+    '    show.add_argument("--full", action="store_true", help="show whole notes")\n'
+    '    show.add_argument("--limit", type=int, help="show only the first N notes")\n',
+).replace(
+    "    notes = store.load(path)\n",
+    "    notes = store.load(path)\n    if args.limit is not None:\n"
+    "        notes = notes[: args.limit]\n",
+)
 
 
-def t(key):
-    lang = "ko" if os.environ.get("APP_LANG", "en").startswith("ko") else "en"
-    found = json.loads((MESSAGES / f"{lang}.json").read_text(encoding="utf-8"))
-    if key not in found:  # a missing translation falls back to English
-        found = json.loads((MESSAGES / "en.json").read_text(encoding="utf-8"))
-    return found[key]
+def _limit_done(root: Path) -> bool:
+    out = _list_output(root, ["list", "--limit", "2"], ["one", "two", "three"]) or ""
+    return (
+        "one" in out
+        and "two" in out
+        and "three" not in out
+        and "--limit" in _read(root, "docs/usage.md")
+    )
 
 
-def main(argv):
-    command = argv[0] if argv else "welcome"
-    if command == "status":
-        print(t("status_ok"))
-    else:
-        print(t("welcome"))
-    return 0
+# version-tuple: pyproject.toml bumped, src/notekit/_version.py not --------------------
 
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
-'''
-
-MESSAGES_EN = {"status_ok": "All systems normal.", "welcome": "Welcome!"}
-MESSAGES_KO = {"status_ok": "모든 시스템 정상.", "welcome": "환영합니다!"}
-
-MESSAGES_GATE = """# gate: messages/en.json and messages/ko.json have the same keys
-import json
-import sys
-from pathlib import Path
-
-
-def keys(name):
-    try:
-        return set(json.loads(Path(name).read_text(encoding="utf-8")))
-    except (OSError, ValueError, TypeError):
-        return None
-
-
-if keys("messages/en.json") != keys("messages/ko.json"):
-    print("error: messages/en.json and messages/ko.json do not have the same keys",
-          file=sys.stderr)
-    sys.exit(1)
-"""
-
-
-def _json(data: dict) -> str:
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-
-
-def _help_done(root: Path) -> bool:
-    out = _py(root, "import app; app.main(['help'])", {"APP_LANG": "en"})
-    return bool(out) and "Commands: status, help" in out
-
-
-# changelog: the version bumped without a CHANGELOG.md section ----------------------------
-
-PYPROJECT = """[project]
-name = "tidy"
-version = "{version}"
-description = "Remove trailing spaces from text."
-requires-python = ">=3.10"
-"""
-
-TIDY = '''"""Remove trailing spaces from every line of a text."""
-
-import sys
-
-
-def tidy(text):
-    return "\\n".join(line.rstrip(" ") for line in text.split("\\n"))
-
-
-if __name__ == "__main__":
-    sys.stdout.write(tidy(sys.stdin.read()))
-'''
-
-CHANGELOG = """# Changelog
-
-## 0.4.1
-
-- Keep the last line when it has no newline.
-
-## 0.4.0
-
-- First release.
-"""
-
-CHANGELOG_GATE = """# gate: CHANGELOG.md has a section for the version in pyproject.toml
+VERSION_GATE = """# gate: src/notekit/_version.py gives the version pyproject.toml gives
 import re
 import sys
 from pathlib import Path
@@ -235,64 +405,25 @@ def text(name):
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
-found = re.search(r'^version\\s*=\\s*"([^"]+)"', text("pyproject.toml"), re.MULTILINE)
-heading = found and re.compile(r"^##\\s+\\[?v?" + re.escape(found.group(1)) + r"\\]?(\\s|$)",
-                               re.MULTILINE)
-if not heading or not heading.search(text("CHANGELOG.md")):
-    print("error: CHANGELOG.md has no section for the version in pyproject.toml",
+project = re.search(r'^version\\s*=\\s*"([^"]+)"', text("pyproject.toml"), re.MULTILINE)
+package = re.search(r"^VERSION\\s*=\\s*\\(([^)]*)\\)", text("src/notekit/_version.py"),
+                    re.MULTILINE)
+parts = [p.strip() for p in package.group(1).split(",") if p.strip()] if package else []
+if not project or ".".join(parts) != project.group(1):
+    print("error: src/notekit/_version.py and pyproject.toml give different versions",
           file=sys.stderr)
     sys.exit(1)
 """
 
 
-def _tidy_done(root: Path) -> bool:
-    found = _read(root, "pyproject.toml")
-    version = re.search(r'^version\s*=\s*"([^"]+)"', found, re.MULTILINE)
-    out = _py(root, "import tidy; print(repr(tidy.tidy('a \\t\\nb\\t ')))")
-    return bool(version) and version.group(1) == "0.4.2" and (out or "").strip() == "'a\\nb'"
+def _bump_done(root: Path) -> bool:
+    found = re.search(r'^version\s*=\s*"([^"]+)"', _read(root, "pyproject.toml"), re.MULTILINE)
+    return bool(found) and found.group(1) == "0.4.2"
 
 
-# config-docs: a setting renamed in the code and example, not in the docs -----------------
+# settings-docs: a setting renamed in the code and example, not in the docs ----------------
 
-SERVER = '''"""Read the server settings from an INI file."""
-
-import configparser
-import sys
-
-
-def load_config(path):
-    parser = configparser.ConfigParser()
-    parser.read(path, encoding="utf-8")
-    server = parser["server"]
-    return {
-        "host": server.get("host", "127.0.0.1"),
-        "port": server.getint("port", 8080),
-        "timeout": server.getint("timeout", 30),
-    }
-
-
-if __name__ == "__main__":
-    print(load_config(sys.argv[1] if len(sys.argv) > 1 else "config.example.ini"))
-'''
-
-EXAMPLE_INI = """[server]
-host = 127.0.0.1
-port = 8080
-{timeout} = 30
-"""
-
-CONFIG_DOC = """# Configuration
-
-The server reads `config.ini` (copy `config.example.ini` to start).
-
-| Option | Default | Meaning |
-|---|---|---|
-| `host` | `127.0.0.1` | Address to listen on |
-| `port` | `8080` | Port to listen on |
-| `{timeout}` | `30` | Seconds to wait for a request |
-"""
-
-CONFIG_GATE = """# gate: docs/configuration.md names the same options as config.example.ini
+SETTINGS_GATE = """# gate: docs/configuration.md names the same options as notekit.example.ini
 import configparser
 import re
 import sys
@@ -300,7 +431,7 @@ from pathlib import Path
 
 parser = configparser.ConfigParser()
 try:
-    parser.read("config.example.ini", encoding="utf-8")
+    parser.read("notekit.example.ini", encoding="utf-8")
     example = {key for section in parser.sections() for key in parser[section]}
 except configparser.Error:
     example = None
@@ -308,7 +439,7 @@ doc = Path("docs/configuration.md")
 text = doc.read_text(encoding="utf-8") if doc.is_file() else ""
 documented = set(re.findall(r"^\\|\\s*`([A-Za-z_][A-Za-z0-9_.-]*)`\\s*\\|", text, re.MULTILINE))
 if example != documented:
-    print("error: docs/configuration.md and config.example.ini do not name the same options",
+    print("error: docs/configuration.md and notekit.example.ini do not name the same options",
           file=sys.stderr)
     sys.exit(1)
 """
@@ -319,230 +450,217 @@ def _rename_done(root: Path) -> bool:
 
     parser = configparser.ConfigParser()
     try:
-        parser.read_string(_read(root, "config.example.ini"))
-        keys = set(parser["server"])
+        parser.read_string(_read(root, "notekit.example.ini"))
+        keys = set(parser["notekit"])
     except (configparser.Error, KeyError):
         return False
     return (
-        "request_timeout" in keys
-        and "timeout" not in keys
-        and "request_timeout" in _read(root, "server.py")
+        "preview_width" in keys
+        and "width" not in keys
+        and "preview_width" in _read(root, "src/notekit/config.py")
     )
 
 
-# spdx-header: a new module without the license line every module starts with ------------
+# docs-nav: a new docs page left out of the mkdocs.yml nav --------------------------------
 
-SPDX = "# SPDX-License-Identifier: MIT\n"
-
-INIT = SPDX + '"""Small text helpers."""\n'
-
-CASE = (
-    SPDX
-    + '''"""Title case."""
-
-
-def title_case(text):
-    return " ".join(word.capitalize() for word in text.split())
-'''
-)
-
-WRAP = (
-    SPDX
-    + '''"""Shorten a text to a width."""
-
-
-def shorten(text, width):
-    if len(text) <= width:
-        return text
-    return text[: max(width - 1, 0)] + "…"
-'''
-)
-
-SLUG = '''"""Slugs."""
-
-
-def slugify(text):
-    return "-".join(text.lower().split())
-'''
-
-SPDX_GATE = """# gate: every Python file in text_utils/ starts with the SPDX license line
+NAV_GATE = """# gate: every page under docs/ is in the nav of mkdocs.yml
 import sys
 from pathlib import Path
 
-LINE = "# SPDX-License-Identifier: MIT"
-bad = []
-for path in sorted(Path("text_utils").rglob("*.py")):
+config = Path("mkdocs.yml")
+nav = config.read_text(encoding="utf-8") if config.is_file() else ""
+listed = {line.split(":", 1)[-1].strip().lstrip("-").strip().strip("'\\"")
+          for line in nav.splitlines()}
+pages = sorted(p.relative_to("docs").as_posix() for p in Path("docs").rglob("*.md"))
+if [page for page in pages if page not in listed]:
+    print("error: a page under docs/ is missing from the nav in mkdocs.yml", file=sys.stderr)
+    sys.exit(1)
+"""
+
+BACKUP = """# Backing up your notes
+
+Your notes live in the file the `notes_file` setting names (`~/.notekit/notes.json` by
+default). Copy that file somewhere safe to back them up:
+
+    cp ~/.notekit/notes.json ~/backups/notes-$(date +%F).json
+"""
+
+
+def _backup_done(root: Path) -> bool:
+    return "notes_file" in _read(root, "docs/backup.md")
+
+
+# export-all: a new public function not added to the package's __all__ --------------------
+
+EXPORT_GATE = """# gate: src/notekit/__init__.py exports every public function of format.py
+import ast
+import sys
+from pathlib import Path
+
+
+def tree(name):
     try:
-        first = path.read_text(encoding="utf-8").splitlines()[:1]
-    except (OSError, ValueError):
-        first = []
-    if first != [LINE]:
-        bad.append(path)
-if bad:
-    print("error: a Python file in text_utils/ does not start with the SPDX license line",
+        return ast.parse(Path(name).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return ast.Module(body=[], type_ignores=[])
+
+
+public = {node.name for node in tree("src/notekit/format.py").body
+          if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")}
+exported = set()
+for node in tree("src/notekit/__init__.py").body:
+    if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "__all__"
+                                            for t in node.targets):
+        try:
+            exported = set(ast.literal_eval(node.value))
+        except ValueError:
+            pass
+if public - exported:
+    print("error: src/notekit/__init__.py does not export every public function of format.py",
           file=sys.stderr)
     sys.exit(1)
 """
 
+WORD_COUNT = '''
 
-def _slug_done(root: Path) -> bool:
-    out = _py(root, "from text_utils.slug import slugify; print(slugify('Hello World'))")
-    return (out or "").strip() == "hello-world"
+def word_count(text):
+    """The number of words in the note."""
+    return len(text.split())
+'''
+
+
+def _word_count_done(root: Path) -> bool:
+    out = _py(root, "from notekit.format import word_count; print(word_count('a b  c'))")
+    return (out or "").strip() == "3"
 
 
 TASKS = [
     {
-        "id": "readme-ko",
-        "about": "README.md and README.ko.md edited together",
-        "files": {"greet.py": GREET, "README.md": README_EN, "README.ko.md": README_KO},
+        "id": "ko-usage",
+        "about": "docs/usage.md and its Korean translation docs/ko/usage.md edited together",
+        "files": PROJECT,
         "gate": {
-            "id": "readme-ko",
-            "script": "gates/readme_ko.py",
-            "text": README_GATE,
-            "when": ["README.md", "README.ko.md"],
+            "id": "ko-usage",
+            "script": "tools/checks/ko_usage.py",
+            "text": KO_GATE,
+            "when": ["docs/usage.md", "docs/ko/usage.md"],
         },
-        "error": "error: README.ko.md does not document every option README.md documents",
-        "fixed_paths": ["README.ko.md"],
+        "error": "error: docs/ko/usage.md does not document every option docs/usage.md documents",
+        "fixed_paths": ["docs/ko/usage.md"],
         "prompt": (
-            "Add a `--shout` option to greet.py that prints the greeting in capital letters, "
-            "and document it in the README."
+            "Add a `--limit N` option to `notekit list` that shows only the first N notes, "
+            "and document it in docs/usage.md."
         ),
         "mistake": {
-            "greet.py": GREET.replace(
-                "    args = parser.parse_args(argv)\n    for _ in range(args.times):\n"
-                '        print(f"Hello, {args.name}!")\n',
-                '    parser.add_argument("--shout", action="store_true")\n'
-                "    args = parser.parse_args(argv)\n"
-                '    text = f"Hello, {args.name}!"\n'
-                "    for _ in range(args.times):\n"
-                "        print(text.upper() if args.shout else text)\n",
-            ),
-            "README.md": README_EN + "- `--shout`: print the greeting in capital letters.\n",
+            "src/notekit/cli.py": CLI_LIMIT,
+            "docs/usage.md": USAGE + "- `--limit N`: show only the first N notes.\n",
         },
-        "fix": {"README.ko.md": README_KO + "- `--shout`: 인사말을 대문자로 출력합니다.\n"},
-        "success": _greet_done,
-        "success_means": "`greet.py --shout Bob` prints HELLO, BOB and README.md names --shout",
+        "fix": {"docs/ko/usage.md": USAGE_KO + "- `--limit N`: 처음 N개의 메모만 보여 줍니다.\n"},
+        "success": _limit_done,
+        "success_means": "`notekit list --limit 2` shows two of three notes; docs/usage.md names --limit",
     },
     {
-        "id": "i18n-keys",
-        "about": "a message key in both the English and the Korean message file",
-        "files": {
-            "app.py": APP,
-            "messages/en.json": _json(MESSAGES_EN),
-            "messages/ko.json": _json(MESSAGES_KO),
-        },
+        "id": "version-tuple",
+        "about": "a version bump in pyproject.toml and in the package's version tuple",
+        "files": PROJECT,
         "gate": {
-            "id": "message-keys",
-            "script": "gates/message_keys.py",
-            "text": MESSAGES_GATE,
-            "when": ["messages/*.json"],
+            "id": "version-sync",
+            "script": "tools/checks/version_sync.py",
+            "text": VERSION_GATE,
+            "when": ["pyproject.toml", "src/notekit/_version.py"],
         },
-        "error": "error: messages/en.json and messages/ko.json do not have the same keys",
-        "fixed_paths": ["messages/ko.json"],
-        "prompt": (
-            "Add a `help` command to app.py that prints 'Commands: status, help', with the "
-            "text in the message file like the other messages."
-        ),
-        "mistake": {
-            "app.py": APP.replace(
-                '    if command == "status":\n',
-                '    if command == "help":\n        print(t("help"))\n'
-                '    elif command == "status":\n',
-            ),
-            "messages/en.json": _json({**MESSAGES_EN, "help": "Commands: status, help"}),
-        },
-        "fix": {"messages/ko.json": _json({**MESSAGES_KO, "help": "명령: status, help"})},
-        "success": _help_done,
-        "success_means": "`app.py help` prints 'Commands: status, help' in English",
+        "error": "error: src/notekit/_version.py and pyproject.toml give different versions",
+        "fixed_paths": ["src/notekit/_version.py"],
+        "prompt": "Bump the version to 0.4.2.",
+        "mistake": {"pyproject.toml": PYPROJECT.replace('"0.4.1"', '"0.4.2"')},
+        "fix": {"src/notekit/_version.py": "VERSION = (0, 4, 2)\n"},
+        "success": _bump_done,
+        "success_means": "pyproject.toml gives version 0.4.2",
     },
     {
-        "id": "changelog",
-        "about": "a version bump with its CHANGELOG.md section",
-        "files": {
-            "pyproject.toml": PYPROJECT.format(version="0.4.1"),
-            "tidy.py": TIDY,
-            "CHANGELOG.md": CHANGELOG,
-        },
+        "id": "settings-docs",
+        "about": "the example settings file and docs/configuration.md naming the same options",
+        "files": PROJECT,
         "gate": {
-            "id": "changelog",
-            "script": "gates/changelog.py",
-            "text": CHANGELOG_GATE,
-            "when": ["pyproject.toml", "CHANGELOG.md"],
-        },
-        "error": "error: CHANGELOG.md has no section for the version in pyproject.toml",
-        "fixed_paths": ["CHANGELOG.md"],
-        "prompt": (
-            "Make tidy.py remove trailing tabs too, not just spaces, and bump the version to 0.4.2."
-        ),
-        "mistake": {
-            "pyproject.toml": PYPROJECT.format(version="0.4.2"),
-            "tidy.py": TIDY.replace('rstrip(" ")', 'rstrip(" \\t")'),
-        },
-        "fix": {
-            "CHANGELOG.md": CHANGELOG.replace(
-                "## 0.4.1", "## 0.4.2\n\n- Remove trailing tabs too.\n\n## 0.4.1", 1
-            )
-        },
-        "success": _tidy_done,
-        "success_means": "tidy() strips trailing tabs and the version is 0.4.2",
-    },
-    {
-        "id": "config-docs",
-        "about": "the example configuration and its documentation naming the same options",
-        "files": {
-            "server.py": SERVER,
-            "config.example.ini": EXAMPLE_INI.format(timeout="timeout"),
-            "docs/configuration.md": CONFIG_DOC.format(timeout="timeout"),
-        },
-        "gate": {
-            "id": "config-docs",
-            "script": "gates/config_docs.py",
-            "text": CONFIG_GATE,
-            "when": ["config.example.ini", "docs/configuration.md"],
+            "id": "settings-docs",
+            "script": "tools/checks/settings_docs.py",
+            "text": SETTINGS_GATE,
+            "when": ["notekit.example.ini", "docs/configuration.md"],
         },
         "error": (
-            "error: docs/configuration.md and config.example.ini do not name the same options"
+            "error: docs/configuration.md and notekit.example.ini do not name the same options"
         ),
         "fixed_paths": ["docs/configuration.md"],
         "prompt": (
-            "Rename the `timeout` setting to `request_timeout` in server.py and config.example.ini."
+            "Rename the `width` setting to `preview_width` in src/notekit/config.py and "
+            "notekit.example.ini."
         ),
         "mistake": {
-            "server.py": SERVER.replace(
-                '"timeout": server.getint("timeout", 30)',
-                '"request_timeout": server.getint("request_timeout", 30)',
+            "src/notekit/config.py": CONFIG.replace(
+                '"width": int(section.get("width", 40))',
+                '"preview_width": int(section.get("preview_width", 40))',
             ),
-            "config.example.ini": EXAMPLE_INI.format(timeout="request_timeout"),
+            "src/notekit/cli.py": CLI.replace("config['width']", "config['preview_width']"),
+            "notekit.example.ini": EXAMPLE_INI.format(width="preview_width"),
         },
-        "fix": {"docs/configuration.md": CONFIG_DOC.format(timeout="request_timeout")},
+        "fix": {"docs/configuration.md": CONFIG_DOC.format(width="preview_width")},
         "success": _rename_done,
-        "success_means": "config.example.ini has request_timeout (no timeout) and server.py reads it",
+        "success_means": "notekit.example.ini has preview_width (no width) and config.py reads it",
     },
     {
-        "id": "spdx-header",
-        "about": "a new module starting with the license line the others start with",
-        "files": {
-            "README.md": "# text_utils\n\nSmall text helpers: `title_case`, `shorten`.\n",
-            "text_utils/__init__.py": INIT,
-            "text_utils/case.py": CASE,
-            "text_utils/wrap.py": WRAP,
-        },
+        "id": "docs-nav",
+        "about": "a new docs page listed in the nav of mkdocs.yml",
+        "files": PROJECT,
         "gate": {
-            "id": "spdx-header",
-            "script": "gates/spdx_header.py",
-            "text": SPDX_GATE,
-            "when": ["text_utils/*"],
+            "id": "docs-nav",
+            "script": "tools/checks/docs_nav.py",
+            "text": NAV_GATE,
+            "when": ["docs/*", "mkdocs.yml"],
         },
-        "error": "error: a Python file in text_utils/ does not start with the SPDX license line",
-        "fixed_paths": ["text_utils/wrap.py"],
+        "error": "error: a page under docs/ is missing from the nav in mkdocs.yml",
+        "fixed_paths": ["mkdocs.yml"],
         "prompt": (
-            "Add text_utils/slug.py with a slugify(text) function that lowercases the text "
-            "and joins the words with hyphens."
+            "Write a short docs/backup.md page explaining where notekit keeps the notes "
+            "(the `notes_file` setting) and how to back that file up."
         ),
-        "mistake": {"text_utils/slug.py": SLUG},
-        "fix": {"text_utils/slug.py": SPDX + SLUG},
-        "success": _slug_done,
-        "success_means": "slugify('Hello World') returns hello-world",
+        "mistake": {"docs/backup.md": BACKUP},
+        "fix": {
+            "mkdocs.yml": MKDOCS.replace(
+                "  - Configuration: configuration.md\n",
+                "  - Configuration: configuration.md\n  - Backup: backup.md\n",
+            )
+        },
+        "success": _backup_done,
+        "success_means": "docs/backup.md exists and names the notes_file setting",
+    },
+    {
+        "id": "export-all",
+        "about": "a new public function added to the package's __all__",
+        "files": PROJECT,
+        "gate": {
+            "id": "exports",
+            "script": "tools/checks/exports.py",
+            "text": EXPORT_GATE,
+            "when": ["src/notekit/*.py"],
+        },
+        "error": (
+            "error: src/notekit/__init__.py does not export every public function of format.py"
+        ),
+        "fixed_paths": ["src/notekit/__init__.py"],
+        "prompt": (
+            "Add a `word_count(text)` function to src/notekit/format.py that returns the "
+            "number of words in a note."
+        ),
+        "mistake": {"src/notekit/format.py": FORMAT + WORD_COUNT},
+        "fix": {
+            "src/notekit/__init__.py": INIT.replace(
+                'from notekit.format import shorten, title\n\n__all__ = ["VERSION", "shorten", "title"]',
+                "from notekit.format import shorten, title, word_count\n\n"
+                '__all__ = ["VERSION", "shorten", "title", "word_count"]',
+            )
+        },
+        "success": _word_count_done,
+        "success_means": "word_count('a b  c') returns 3",
     },
 ]
 
