@@ -316,3 +316,20 @@ def test_a_scenario_store_that_fits_nowhere_says_so_in_one_line(capsys, tmp_path
     code, out = _run(capsys, "intent", "list", "--scenario")
     assert code == 1 and len(out.splitlines()) == 1
     assert "synthetic scenario" in out and "public demo store" not in out
+
+
+def test_findings_scenario_json_on_a_console_that_is_not_utf8_keeps_its_mark(monkeypatch):
+    """PR #77's rule (escape every non-ASCII character unless stdout is UTF-8) and the
+    scenario's mark hold together; the note stays in English, as JSON does in any --lang."""
+    import io
+    import json
+    import sys
+
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    assert main(["--lang", "ko", "findings", "--scenario", "--json"]) == 0
+    out.flush()
+    raw = out.buffer.getvalue()
+    assert raw.isascii()
+    data = json.loads(raw.decode("cp1252"))
+    assert data["synthetic_scenario"] is True and data["note"].startswith(HEAD)
