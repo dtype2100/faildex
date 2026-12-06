@@ -80,14 +80,33 @@ def test_message_keys_fails_when_one_table_lacks_a_key(tmp_path):
     assert "the KO table lacks 1 key(s)" in done.stdout and "only.english" in done.stdout
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the gate file names python3")
 def test_gate_check_on_the_repository_gives_identical_runs(capsys, monkeypatch):
-    if shutil.which("python3") is None:
-        pytest.skip("no python3 on PATH")
+    """Every OS, Windows included: with python3 on PATH both gates are identical; without
+    it each says in one line that it did not start (review E-5), and nothing blocks."""
     monkeypatch.chdir(ROOT)
-    assert main(["gate", "check"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert sorted(lines) == [
-        "message-keys: pass, identical (2 runs)",
-        "readme-parity: pass, identical (2 runs)",
-    ]
+    code = main(["gate", "check"])
+    lines = sorted(capsys.readouterr().out.splitlines())
+    if shutil.which("python3") is None:
+        assert (code, lines) == (1, NOT_STARTED)
+    else:
+        assert (code, lines) == (0, [
+            "message-keys: pass, identical (2 runs)",
+            "readme-parity: pass, identical (2 runs)",
+        ])
+
+
+NOT_STARTED = ["message-keys: error (not_started)", "readme-parity: error (not_started)"]
+
+
+def test_without_python3_on_path_the_gates_say_they_did_not_start(capsys, monkeypatch):
+    from faildex import gate
+
+    real = gate.program
+    monkeypatch.setattr(
+        gate, "program", lambda g, root, env: None if g.run[0] == "python3" else real(g, root, env)
+    )
+    monkeypatch.chdir(ROOT)
+    code = main(["gate", "check"])
+    captured = capsys.readouterr()
+    assert (code, sorted(captured.out.splitlines())) == (1, NOT_STARTED)
+    assert "Traceback" not in captured.err

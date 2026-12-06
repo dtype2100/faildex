@@ -25,15 +25,19 @@ faildex findings --scenario
 faildex report --repeats --scenario
 ```
 
-In it, five conversations tell the whole loop. In the first two (worked `in`, a person
-approving each step) a `tidepool` command fails and the notice after it is delivered,
-the `tests` gate fails and is caught on its second run, and a person raises the finding
-"The Korean README was not updated along with the English one" each time. In the third
-(`on`, edits accepted) an agent review raises it again, and the gate `readme-ko` is
-adopted from it (`reproduced`). In the fourth (`on`) that gate fails and is caught; in
-the fifth (`out`, headless) it fails, the agent stops without changing anything, and it
-escapes. `faildex intent show ID --scenario` prints one of them as a chain, and the last
-part of `faildex demo` shows the block text the agent read.
+In it, five conversations tell the whole loop (each id ends as shown; the way of working is
+the estimate from the log):
+
+| Conversation | Way | What is recorded |
+|---|---|---|
+| `…5e01` | `in` | a failed `tidepool` command, got past by installing the project; a person's finding "The Korean README was not updated along with the English one" (`review`) |
+| `…5e02` | `in` | a failed `tidepool` command whose notice was delivered (`notice`); a gate failure for `tests` (`gate_failed`), fixed before the report (`gate_caught`); the same finding from a person again (`review`) |
+| `…5e03` | `on` | the same finding from an agent review (`review`); then the gate `readme-ko` is adopted from it, `reproduced` (`gate_trusted`) |
+| `…5e04` | `on` | a gate failure for `readme-ko` (`gate_failed`), fixed before the report (`gate_caught`) |
+| `…5e05` | `out` | a failed `tidepool` command whose notice was delivered (`notice`); a gate failure for `readme-ko` (`gate_failed`); headless, the agent stops without changing anything and it escapes (`gate_escaped`) |
+
+`faildex intent show ID --scenario` prints one of them as a chain, and the last part of
+`faildex demo` shows the block text the agent read in the fifth.
 
 On your own project:
 
@@ -94,6 +98,17 @@ JSON is left as it is.
 
 `--hooks print` (the default) only prints them. The hooks are the gate's only way in:
 `faildex link` and the notice hooks are separate and not changed by `gate init`.
+
+### This repository's gates
+
+faildex checks itself with two gates in its own `faildex-gates.json`: `readme-parity`
+(`gates/readme_parity.py`: the English and Korean READMEs have the same headings and the
+same code blocks) and `message-keys` (`gates/message_keys.py`: the English and Korean
+message tables have the same keys). Each takes well under 5 seconds and gives
+`identical (2 runs)`. Both call `python3`, and one gate file cannot name another program
+per platform: on Windows `python3` must be on `PATH`, or `faildex gate check` reports each
+as `error (not_started)`, which never blocks. The hooks are not committed: run
+`faildex gate trust` and `faildex gate init --hooks local` in your checkout to use them.
 
 ## The verdict and its determinism
 
@@ -335,6 +350,14 @@ otherwise the Stop runs as usual.
   changed paths, a special file, more than 64 MB to hash, more than 15 seconds, or an
   unfinished merge: the hook checks nothing for that stop and says so in one line.
 - The Stop gate runs in Claude Code only; the CLI commands work anywhere.
+- **A failure the agent hides is not seen.** A shell call that ends well although a
+  command in it failed (`cmd; echo $?`, `cmd || true`) reports no failure: no notice
+  follows it and it is not recorded as a failed call. The Stop gate still judges the
+  finished files, so a gate catches what such a command left wrong.
+- **Some gates can only be adopted without replay.** A gate that needs a tool, a service
+  or an ignored file from outside the repository cannot run in the clean copy that
+  `gate adopt` replays the recorded states in; it can be adopted only with `--no-replay`
+  (recorded as `replay: none`), and nothing then shows that it catches the finding.
 - **The way of working is an estimate.** `in`, `on` and `out` are a classification
   estimated from the log (entrypoint and permission mode), not something the person
   declared; counts per way carry their sample size.

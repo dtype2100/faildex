@@ -241,15 +241,78 @@ def test_findings_scenario_shows_the_finding_its_counts_and_its_adopted_gate(cap
     assert "readme-ko" in out and "reproduced" in out
 
 
-def test_findings_scenario_json_has_no_head_line(capsys):
+def test_findings_scenario_json_says_it_is_the_scenario(capsys):
     import json
 
     code, out = _run(capsys, "findings", "--scenario", "--json")
-    rows = json.loads(out)["findings"]
+    data = json.loads(out)
+    rows = data["findings"]
     assert code == 0 and [r["key"] for r in rows] == [scenario.FINDING_KEY]
     assert (rows[0]["human_instructions"], rows[0]["agent_reviews"]) == (2, 1)
+    assert data["synthetic_scenario"] is True
+    assert data["note"].startswith(HEAD)
+
+
+def test_findings_json_of_a_real_store_carries_no_scenario_mark(capsys, public_copy):
+    import json
+
+    code, out = _run(capsys, "findings", "--store", public_copy, "--json")
+    assert code == 0 and json.loads(out) == {"findings": []}
 
 
 def test_no_findings_points_at_the_scenario(capsys, public_copy):
     code, out = _run(capsys, "findings", "--store", public_copy)
     assert code == 0 and out.splitlines()[-1] == "To see an example: faildex findings --scenario"
+
+
+# --- docs/gates.md tells each conversation as the generated files have it ---------------
+
+EVENT_NAMES = ("notice", "gate_failed", "gate_caught", "gate_escaped", "gate_trusted", "review")
+
+
+def _story_rows() -> dict[str, tuple[str, str]]:
+    """docs/gates.md's scenario table: conversation suffix -> (way of working, what)."""
+    text = (scenario.DATA.parents[3] / "docs" / "gates.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| `…(5e0\d)` \| `(\w+)` \| (.*) \|$", text, re.MULTILINE)
+    return {suffix: (loop, what) for suffix, loop, what in rows}
+
+
+def test_the_docs_tell_each_conversation_as_the_files_have_it(scenario_db):
+    rows = _story_rows()
+    assert sorted(rows) == [c[-4:] for c in scenario.CONVERSATIONS]
+    records, _, events = scenario.read()
+    trusted = [e for e in events if e["event"] == "gate_trusted"
+               and e.get("finding") == scenario.FINDING_KEY]
+    assert len(trusted) == 1
+    starts = [next(iter(scenario_db.execute(
+        "MATCH (i:Intent {id: $id}) RETURN i.ts AS ts", {"id": scenario.intent(n)})))["ts"]
+        for n in range(len(scenario.CONVERSATIONS))] + ["9999"]
+    for n, conv in enumerate(scenario.CONVERSATIONS):
+        loop, what = rows[conv[-4:]]
+        intent = scenario.intent(n)
+        shown = next(iter(scenario_db.execute(
+            "MATCH (:Intent {id: $id})-[:WORKED_IN]->(l) RETURN l.id AS l", {"id": intent})))
+        assert shown["l"] == loop, conv
+        said = {name for name in EVENT_NAMES if f"`{name}`" in what}
+        had = {e["event"] for e in events if e["event"] != "gate_trusted" and (
+            e.get("session_id") == conv or conv in (e.get("intent") or ""))}
+        if "gate_trusted" in said:  # adopted after this conversation, before the next
+            said.discard("gate_trusted")
+            assert starts[n] < trusted[0]["ts"] < starts[n + 1], conv
+        assert said == had, (conv, said, had)
+        failed = any(r.session_id == conv and not r.ok for r in records)
+        assert ("failed `tidepool` command" in what) == failed, conv
+        for gate in ("tests", "readme-ko"):
+            gated = any(e.get("gate") == gate and e.get("session_id") == conv for e in events)
+            assert (f"for `{gate}`" in what) == gated, (conv, gate)
+
+
+def test_a_scenario_store_that_fits_nowhere_says_so_in_one_line(capsys, tmp_path, monkeypatch):
+    from faildex import store
+
+    blocked = tmp_path / "a-file"
+    blocked.write_text("")
+    monkeypatch.setattr(store, "_cache_roots", lambda: [blocked / "faildex"])
+    code, out = _run(capsys, "intent", "list", "--scenario")
+    assert code == 1 and len(out.splitlines()) == 1
+    assert "synthetic scenario" in out and "public demo store" not in out

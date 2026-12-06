@@ -102,7 +102,7 @@ PATH 설정도 고치지 않고, PATH에 폴더를 넣어야 할 때는 그렇�
 faildex demo
 ```
 
-바뀌는 것: 처음 실행할 때 faildex에 들어 있는 공개 스토어를 캐시 폴더(`~/.cache/faildex/store-<id>`, 약 1MB. `$XDG_CACHE_HOME`이 있으면 그 아래)에 복사해, 설치된 패키지 안에서는 열지 않습니다. 그 밖에는 아무것도 쓰지 않습니다. 그 공개 기록으로 규칙, 명령이 실패한 직후의 알림, 수치를 보여 줍니다.
+바뀌는 것: 처음 실행할 때 faildex에 들어 있는 공개 스토어를 캐시 폴더(`~/.cache/faildex/store-<id>`, 약 1MB. `$XDG_CACHE_HOME`이 있으면 그 아래)에 복사해, 설치된 패키지 안에서는 열지 않고, 그 옆에 합성 시나리오의 작은 스토어(`~/.cache/faildex/scenario-<id>`)를 만듭니다. 그 밖에는 아무것도 쓰지 않습니다. 그 공개 기록으로 규칙, 명령이 실패한 직후의 알림, 수치를 보여 주고, 이어서 합성 시나리오(지어낸 프로젝트의 지어낸 세션)로 게이트가 막은 문구, 실패한 지시 하나의 연결, 다시 나온 것을 보여 줍니다.
 
 **3. 내 기록 모으기**
 
@@ -216,7 +216,7 @@ faildex gate check
 ```bash
 faildex gate trust
 ```
-바뀌는 것: 저장소 밖의 `~/.faildex/gate-trust.json`에 씁니다. 게이트나 그 `files`를 고치면 신뢰가 풀립니다. 터미널 확인은 에이전트가 실수로 게이트를 승인하지 않게 하는 장치이고, 보안 경계가 아닙니다.
+바뀌는 것: 저장소 밖의 `~/.faildex/gate-trust.json`에 쓰고, `~/.faildex/events.jsonl`에 `gate_trusted` 사건을 남깁니다. 게이트나 그 `files`를 고치면 신뢰가 풀립니다. 터미널 확인은 에이전트가 실수로 게이트를 승인하지 않게 하는 장치이고, 보안 경계가 아닙니다.
 
 **4. 이 프로젝트에 게이트 훅 켜기**
 ```bash
@@ -234,7 +234,7 @@ faildex gate run --all
 ```bash
 faildex review add --human --previous --finding "The Korean README was not updated"
 ```
-바뀌는 것: 지적 한 줄이 든 `review` 사건 하나를 `~/.faildex/events.jsonl`에 씁니다. 지적이 없으면 아무것도 쓰지 않습니다. 에이전트 리뷰는 `--agent 이름 --model 모델 --round N`을 씁니다.
+바뀌는 것: 지적 한 줄이 든 `review` 사건 하나를 `~/.faildex/events.jsonl`에 쓰고, git 저장소 안이면 그때 작업 상태를 `refs/faildex/findings/` 아래 커밋으로 남깁니다. 지적이 없으면 아무것도 쓰지 않습니다. `--previous`는 이 폴더의 가장 최근 대화에서 마지막으로 입력한 지시의 앞 지시입니다. 지시가 하나뿐이면 `--current`나 `--intent ID`를 쓰세요. 에이전트 리뷰는 `--agent 이름 --model 모델 --round N`을 씁니다.
 
 **7. 게이트 사건과 지적 모으기**
 ```bash
@@ -268,7 +268,7 @@ faildex report --repeats --by-loop
 ```
 바뀌는 것: 아무것도 쓰지 않습니다. 실패 키마다 그 실패가 있었던 세션 또는 지시의 수와 그중 처음 뒤의 수, 게이트는 caught·escaped를 셉니다. `--by-loop`는 작업 방식별로 나눕니다.
 
-한계: 게이트는 Claude Code에서만 돕니다. 게이트는 작업 폴더의 파일을 보며, 밖에서 읽는 것(네트워크, 시계, 설치된 도구) 때문에 flaky해질 수 있고 flaky는 막지 않습니다. 신뢰하기 전에는 아무것도 막지 않고, 작업 방식은 기록에서 추정한 것입니다. 자세한 내용은 [docs/gates.md](docs/gates.md#limits)에 있습니다.
+한계: 게이트는 Claude Code에서만 돕니다. 게이트는 작업 폴더의 파일을 보며, 밖에서 읽는 것(네트워크, 시계, 설치된 도구) 때문에 flaky해질 수 있고 flaky는 막지 않습니다. 신뢰하기 전에는 아무것도 막지 않고, 작업 방식은 기록에서 추정한 것입니다. 에이전트가 실패를 가리면(`cmd; echo $?`) 알림도 기록도 없지만, 게이트는 끝난 파일로 여전히 판정합니다. 저장소 밖의 도구, 서비스, 무시된 파일이 필요한 게이트는 `--no-replay`로만 채택할 수 있습니다. 자세한 내용은 [docs/gates.md](docs/gates.md#limits)에 있습니다.
 
 ### 되돌리기
 
@@ -278,6 +278,7 @@ faildex link --remove
 
 - 이 명령은 faildex 항목(가져오기 줄, 훅)과 faildex 자신의 복사본(스킬, Antigravity 플러그인)만, 그것도 바이트가 faildex가 쓴 것과 같을 때만 지웁니다. 고친 복사본은 `left`로 알리고 남기며, 다른 서버가 든 `mcp_config.json`에서는 faildex 항목만 뺍니다. 설정 파일(`CLAUDE.md`, `settings.json`, `hooks.json`)과 모든 백업은 link가 만든 것이라도 남기고, 무엇이 남았는지 알려 주므로 필요 없으면 직접 지우세요. `~/faildex-rules.md`도 남습니다.
 - `~/.claude/settings.json`의 `PostToolUseFailure`와 `PreToolUse`에서 `faildex link`가 쓴 faildex 훅도 빼고, 다른 훅과 설정은 그대로 둡니다. 직접 쓴 `faildex hook`은 남고(`관리 밖`으로 보여 줌), 프로젝트의 `.claude/settings.json`에 넣은 것도 남습니다.
+- 게이트 훅도 남습니다. 프로젝트의 `.claude/settings.local.json`(또는 `.claude/settings.json`)에서 `faildex hook --agent claude`를 실행하는 `UserPromptSubmit`과 `Stop` 항목을 지우세요. 게이트와 리뷰 기록은 `~/.faildex`(`events.jsonl`, `gate-trust.json`, `gate-state/`)에 있고, 저장소에 남긴 상태는 ref이며 POSIX 셸에서 `git for-each-ref --format='%(refname)' refs/faildex/ | xargs -n 1 git update-ref -d`로 지웁니다.
 - `~/.faildex`를 지우면 개인 스토어와 저장된 언어가 사라지고, `--store` 없이 실행한 명령은 `FAILDEX_STORE`나 `./store`가 없으면 공개 데모 스토어를 씁니다.
 
 ### 출력 언어
@@ -405,8 +406,8 @@ faildex demo
 faildex check "git status"
 ```
 
-앞의 것은 공개 기록으로 규칙 제안, 실패 직후 알림, 수치를 보여 주고, 뒤의 것은 이 명령에 알려진
-실패가 있는지 보여 줍니다.
+앞의 것은 공개 기록으로 규칙 제안, 실패 직후 알림, 수치를 보여 주고 이어서 게이트와 지적의 합성
+시나리오를 보여 주며, 뒤의 것은 이 명령에 알려진 실패가 있는지 보여 줍니다.
 
 CI에서 macOS, Linux, Windows 모두 설치하고 실행합니다. Windows에서 심볼릭 링크를 만들 수
 없으면 `faildex link`는 규칙 파일을 Antigravity 플러그인에 복사합니다. 규칙을 새로 승인한
@@ -471,7 +472,8 @@ make install
 
 `make setup`은 의존성과 비밀 정보 검사 훅을 설치하고, `make demo`는 같은 데모를 커밋된 스토어로
 보여 주고, `make eval`은 평가 표만 출력하고, `make test`는 테스트 1,300개 이상을 돌리고(약 6분),
-`make install`은 이 저장소를 `faildex` 명령으로 PATH에 올립니다.
+`make install`은 이 저장소를 `faildex` 명령으로 PATH에 올립니다. 이 저장소의 게이트(`faildex-gates.json`)는 `python3`를
+부릅니다. Windows에서는 `python3`가 `PATH`에 있어야 하고, 없으면 `faildex gate check`가 시작하지 못했다고 알립니다([자세히](docs/gates.md#this-repositorys-gates)).
 
 공개 데이터셋으로 스토어를 다시 만들기(내려받기 약 120MB):
 
