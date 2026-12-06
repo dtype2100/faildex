@@ -49,3 +49,12 @@ def test_a_busy_lock_gives_up_after_the_wait(tmp_path):
     path = tmp_path / "events.jsonl"
     with held(ev.lock_beside(path)), pytest.raises(ev.LockBusy):
         ev.append(ev.event("gate_trusted"), path, wait=0.2)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_the_event_log_is_made_for_its_owner_only(tmp_path):
+    import stat
+
+    path = tmp_path / "events.jsonl"
+    ev.append(ev.event("gate_trusted"), path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600

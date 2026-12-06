@@ -74,13 +74,16 @@ def _locked(lock: Path, wait: float):
 
 def append(entry: dict, path: Path | None = None, wait: float = LOCK_WAIT) -> dict:
     """Append one event (made with `event`, or any dict: missing `v`, `event_id`, `ts` are
-    filled) as one line. Raises OSError when the file cannot be written."""
+    filled) as one line, waiting at most `wait` seconds for the lock. A new file is the
+    owner's only (0o600). Raises OSError (LockBusy past the wait) when it is not written."""
     entry = {"v": 1, "event_id": uuid.uuid4().hex, "ts": now(), **entry}
     target = path_of(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     line = (json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
     with _locked(lock_beside(target), wait):
-        fd = os.open(target, os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0))
+        fd = os.open(
+            target, os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600
+        )
         try:
             size = os.fstat(fd).st_size
             if size:
