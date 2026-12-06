@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import glob
 import hashlib
-import json
-import os
 import re
 import unicodedata
 from collections import defaultdict
@@ -134,51 +132,20 @@ def _folders(cwd: Path) -> list[Path]:
     return found
 
 
-def held_in(path: Path) -> Path | None:
-    """The working folder a transcript's conversation was held in: the `cwd` Claude Code
-    writes on its message lines (the first one found), as written."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                try:
-                    row = json.loads(line)
-                except (ValueError, RecursionError):
-                    continue
-                folder = row.get("cwd") if isinstance(row, dict) else None
-                if isinstance(folder, str) and folder:
-                    return Path(folder)
-    except OSError:
-        return None
-    return None
-
-
-def same_folder(a: Path | None, b: Path) -> bool:
-    """Whether two paths name one folder: os.path.samefile when both exist (a file system
-    that ignores case sees `Work` and `work` as one), else the same real path as the
-    system compares names (normcase); a path that cannot be read (a NUL in it) is not.
-    The rule PR-D uses for its transcripts."""
-    if a is None:
-        return False
-    try:
-        if os.path.exists(a) and os.path.exists(b):
-            return os.path.samefile(a, b)
-        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
-    except (OSError, ValueError):
-        return False
-
-
 def newest_transcript(cwd: Path) -> Path | None:
     """The newest top-level transcript (by modification time) of a conversation held in
     this folder (or its repository's top folder). Two folders can share a transcript
     folder (`project.a` and `project_a` both become `project-a`), so a transcript counts
     only when the working folder written in it is the folder it was looked up for."""
+    from faildex.intents import ran_in  # the working folder written in it (`cwd`)
+
     files = []
     for folder, where in _places(cwd):
         try:
             found = [p for p in where.glob("*.jsonl") if p.is_file()]
         except OSError:
             continue
-        files += [p for p in found if p not in files and same_folder(held_in(p), folder)]
+        files += [p for p in found if p not in files and ran_in(p, folder)]
     if not files:
         return None
     return max(files, key=lambda p: (p.stat().st_mtime, str(p)))
@@ -371,28 +338,10 @@ def _rows(db, query: str) -> list[dict]:
         return []
 
 
-def earliest_texts(events: list[dict]) -> dict[str, str]:
-    """{finding key: the words of the earliest `review` event that has them}, in log
-    order (eventlog.ordered), never by event id."""
-    texts = eventlog.finding_texts(events)
-    out: dict[str, str] = {}
-    for event in eventlog.ordered(events):
-        for item in event["findings"] if event["event"] == "review" else ():
-            text = texts.get((event["event_id"], item["key"]))
-            if text is not None:
-                out.setdefault(item["key"], text)
-    return out
-
-
-def finding_text(events: list[dict], key: str, first: str | None = None) -> str | None:
-    """The words shown for finding `key` (findings and gate adopt show the same): those
-    of event `first` (the store's first_event) when the log still has them, else the
-    earliest that remain; None when no event has them."""
-    if first is not None:
-        text = eventlog.finding_texts(events).get((first, key))
-        if text is not None:
-            return text
-    return earliest_texts(events).get(key)
+def shown_texts(events: list[dict]) -> dict[tuple[str, str], str]:
+    """eventlog.finding_texts in log order (eventlog.ordered), as eventlog.pick_text needs
+    them: findings and gate adopt show the same words."""
+    return eventlog.finding_texts(eventlog.ordered(events))
 
 
 def _project_gates(root: Path | None):
@@ -487,7 +436,7 @@ def collect(db, events: list[dict], root: Path | None) -> list[dict]:
         gate = row["g"] or {}
         if gate.get("finding") == row["key"] and gate.get("trusted_at"):
             adopted[row["key"]].append(gate)
-    texts, earliest = eventlog.finding_texts(events), earliest_texts(events)
+    texts = shown_texts(events)
     here = _project_gates(root)
     proposed = _proposed(root, here)
     rows = []
@@ -496,7 +445,7 @@ def collect(db, events: list[dict], root: Path | None) -> list[dict]:
         key = props.get("id")
         if not isinstance(key, str):
             continue
-        text = texts.get((props.get("first_event"), key)) or earliest.get(key)
+        text = eventlog.pick_text(texts, props.get("first_event"), key)
         times = [t for t in [*human[key].values(), *agent[key].values()] if t]
         if props.get("first_seen"):
             times.append(props["first_seen"])

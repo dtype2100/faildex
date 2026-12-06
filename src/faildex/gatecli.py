@@ -584,7 +584,7 @@ def _approve_line(args, aid: str) -> str:
 def _adopt(root: Path, gate, args) -> int:
     from faildex import adopt
     from faildex import review as rv
-    from faildex.eventlog import default_path, read_events
+    from faildex.eventlog import default_path, pick_text, read_events
 
     if gate.origin != "finding":
         print(t("err.prefix", message=t("gate.adopt.project", id=gate.id)))
@@ -597,7 +597,8 @@ def _adopt(root: Path, gate, args) -> int:
         print(t("gate.adopt.already", id=gate.id))
         return 0
     found_events = read_events(args.events or default_path())
-    text = rv.finding_text(found_events, gate.finding or "") or t("gate.adopt.no_text")
+    texts = rv.shown_texts(found_events)
+    text = pick_text(texts, None, gate.finding or "") or t("gate.adopt.no_text")
     try:
         result = adopt.check(gate, root, found_events, replay=not args.no_replay)
     except fp.FingerprintError as err:
