@@ -380,6 +380,17 @@ def test_a_current_export_copies_the_working_folder(tmp_path):
         assert os.readlink(dest / "link") == "kept.txt"
 
 
+def test_the_export_reads_the_project_objects_through_one_clean_line(tmp_path):
+    """The alternates line ends in a bare newline on every system (a \\r would be read as
+    part of the folder name, and the export would find no objects)."""
+    root = init_repo(tmp_path / "repo")
+    dest = (tmp_path / "out").resolve()
+    assert adopt.export_current(root, dest) is None
+    data = (dest / ".git" / "objects" / "info" / "alternates").read_bytes()
+    assert data.endswith(b"/objects\n") and b"\r" not in data
+    assert git(dest, "rev-parse", "HEAD").strip() == git(root, "rev-parse", "HEAD").strip()
+
+
 def test_a_current_export_with_a_big_untracked_file_is_incomplete(tmp_path):
     root = init_repo(tmp_path / "repo")
     with open(root / "big.bin", "wb") as out:

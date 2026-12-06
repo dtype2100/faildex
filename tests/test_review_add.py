@@ -254,8 +254,8 @@ def test_no_transcript_is_an_error(tmp_path, monkeypatch, capsys):
 def test_inside_a_repository_one_commit_and_a_ref_per_key(tmp_path, monkeypatch, capsys):
     root = init_repo(tmp_path / "repo")
     monkeypatch.chdir(root)
-    (root / "README.md").write_text("changed\n", encoding="utf-8")
-    (root / "new.txt").write_text("untracked\n", encoding="utf-8")
+    (root / "README.md").write_bytes(b"changed\n")  # exact bytes: no \r on Windows
+    (root / "new.txt").write_bytes(b"untracked\n")
     before = repo_state(root)
     code, _ = add(capsys, "--human", "--intent", IID, "--finding", "one", "--finding", "two")
     assert code == 0

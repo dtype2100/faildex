@@ -152,7 +152,10 @@ def _make_repository(dest: Path, root: Path, commit: str | None) -> None:
     fp.git(dest, "init", "-q", ".")
     info = dest / ".git" / "objects" / "info"
     info.mkdir(parents=True, exist_ok=True)
-    (info / "alternates").write_text(_objects(root).as_posix() + "\n", encoding="utf-8")
+    # Bytes, not text: on Windows text mode would end the line with \r, which git keeps
+    # as part of the folder name and then finds no objects there.
+    path = _objects(root).as_posix() + "\n"
+    (info / "alternates").write_bytes(path.encode("utf-8", "surrogateescape"))
     if commit:
         fp.git(dest, "read-tree", commit)
         fp.git(dest, "update-index", "-q", "--refresh", check=False)
