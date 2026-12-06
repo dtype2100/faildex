@@ -71,9 +71,13 @@ with `faildex gate adopt`, not trusted with `gate trust`.
   you something). A gate fixed later in the same instruction is recorded as **caught**.
 - A gate whose definition changed during the instruction and is not trusted blocks too
   ("put it back, or trust it"); this is not counted as a failure of the work.
-- A gate that gives a different result the second time (**flaky**), cannot start, runs
-  out of time, or changes files in the working folder (**invalid**) never blocks; it is
-  recorded as such.
+- A gate that gives a different result the second time (**flaky**, event `gate_flaky`),
+  cannot start, runs out of time or does not fit in the time left (**error**,
+  `gate_error` with `kind` `not_started`, `timeout` or `budget`), or changes files in
+  the working folder (**invalid**, `gate_error` with `kind` `modified`) never blocks.
+- Just before each run, the confirming second run included, the gate's check is hashed
+  again: one changed since it was trusted (by another gate, or by its own first run)
+  does not run, and blocks as a changed definition.
 - `FAILDEX_SKIP_GATES=1` turns the gates off for a session. Inside a gate
   (`FAILDEX_GATE=1`) the hook never runs gates again.
 
@@ -98,13 +102,25 @@ the judgment does not change.
 | An event cannot be written | The judgment does not change | `test_gate_hook.py::test_an_event_log_that_cannot_be_written_still_blocks`, `test_notice_event.py::test_an_event_log_in_a_link_loop_leaves_the_notice_as_it_is` |
 | The time budget runs out (20 s for UserPromptSubmit, 540 s for Stop) | A gate that does not fit is `gate_error` (`budget`), no block; a fingerprint that does not fit is not checked, with a notice; UserPromptSubmit drops the start | `test_gate_hook.py::test_too_little_budget_is_an_error_and_does_not_block`, `::test_user_prompt_submit_keeps_to_its_budget` |
 | Two Stop hooks of one conversation run at once | The one that began first answers; the other ends quietly | `test_gate_hook.py::test_two_stops_at_once_run_the_gates_once_and_block_once` |
-| A gate changes files | `gate_error` (`invalid`), no block; the next gate starts from the changed files | `test_gate_hook.py::test_a_gate_that_changes_files_does_not_spoil_the_next_gate` |
-| A gate runs out of time | `gate_error` (`timeout`), no block (`invalid` if it also changed files) | `test_gate_hook.py::test_a_gate_that_times_out_in_the_hook_does_not_block`, `test_gate_runner.py::test_a_gate_that_changes_files_and_then_times_out_is_invalid` |
+| A gate changes files (invalid) | `gate_error` with `kind: modified`, no block; the next gate starts from the changed files | `test_gate_hook.py::test_a_gate_that_changes_files_does_not_spoil_the_next_gate` |
+| A gate runs out of time | `gate_error` with `kind: timeout`, no block (`kind: modified` if it also changed files) | `test_gate_hook.py::test_a_gate_that_times_out_in_the_hook_does_not_block`, `test_gate_runner.py::test_a_gate_that_changes_files_and_then_times_out_is_invalid` |
+| A gate cannot start, or gives a different result the second time | `gate_error` with `kind: not_started`, or `gate_flaky`; no block | `test_gate_hook.py::test_a_flaky_gate_and_a_gate_that_cannot_start_do_not_block` |
+| A gate's check changed just before it runs (another gate, or its own first run, rewrote it) | Not run; blocks (`gate_changed`) | `test_gate_hook.py::test_a_gate_whose_check_another_gate_rewrote_does_not_run`, `::test_the_second_run_does_not_run_a_check_rewritten_by_the_first` |
+| The tree cannot be fingerprinted midway (a gate left a nested repository) | Not checked, with a notice; a failure confirmed earlier in that Stop is recorded as `gate_failed` with `blocked: false` | `test_gate_hook.py::test_a_failure_confirmed_before_the_tree_became_unreadable_is_recorded` |
+| The state file is not JSON, or not this format | Ends quietly (not checked) | `test_gate_hook.py::test_a_broken_state_file_leaves_the_stop_unchecked` |
+| The trust record or the hook index is a FIFO, too large, or nested too deep | Read as empty: nothing trusted, or no "On record" line | `test_gate_file.py::test_a_trust_record_that_is_a_fifo_reads_as_empty`, `::test_a_trust_record_nested_too_deep_reads_as_empty`, `test_gate_hook.py::test_an_index_that_is_a_fifo_only_drops_the_record_line` |
+| The clock is set back, or a reboot or sleep falls between two Stops | The Stop is checked as usual (never taken for an overlap) | `test_gate_hook.py::test_a_wall_clock_set_back_does_not_skip_the_next_stop`, `::test_a_monotonic_clock_that_started_again_does_not_skip_the_next_stop` |
+| The event log lies in the project and is not ignored | Blocks as usual, keeps no failure state (`state_commit`, `tree`, `ref` null) | `test_gate_hook.py::test_an_event_log_inside_the_project_and_not_ignored_keeps_no_failure_state` |
+| The state cannot be saved after a gate passed or failed | No event is written either (a later Stop would repeat it) | `test_gate_hook.py::test_events_are_written_only_once_the_state_is_saved` |
 
-One conversation's hooks take turns under a lock (`~/.faildex/gate-state/<session>.lock`).
-Claude Code runs matching hooks at once, so a hook registered in both project and local
-settings runs twice per stop: the state file keeps `stop_done`, when a Stop last wrote
-it, and a Stop that began before that time ends without a word.
+One conversation's hooks take turns under a lock (`~/.faildex/gate-state/<session>.lock`,
+waited for at most 5 seconds). Claude Code runs matching hooks at once, so a hook
+registered in both project and local settings runs twice per stop. A Stop saves its
+state, then writes its events, then marks its end in `stop_done` as a pair
+`[monotonic, wall]` of clock readings. A Stop that began before that mark overlapped
+it and ends without a word. The two marks are compared on the monotonic clock, and only
+when their `wall - monotonic` agree within 5 seconds (same boot, no clock change):
+otherwise the Stop runs as usual.
 
 What it writes: one line per event in `~/.faildex/events.jsonl` (`gate_failed`,
 `gate_caught`, `gate_escaped`, `gate_flaky`, `gate_error`, `gate_changed`,
@@ -121,7 +137,9 @@ A gate's input is its trusted definition, the files of the working folder, and a
 environment: every `GIT_*` variable removed, and `LC_ALL=C`, `LANG=C`, `TZ=UTC`,
 `NO_COLOR=1`, `TERM=dumb`, `PYTHONHASHSEED=0`, `FAILDEX_GATE=1`, `FAILDEX_GATE_ID=<id>`.
 Standard input is closed. It runs in its own process group (a job object on Windows):
-whatever it started ends with it, even what outlives the gate itself. No list of changed
+whatever it started ends with it, even what outlives the gate itself. When Windows
+cannot make the job object, faildex falls back to `taskkill /T`, which does not reach a
+process whose parent has already ended. No list of changed
 paths is handed to it, so the hook,
 `faildex gate check`, `faildex gate run` and a rerun of an earlier state judge from the
 same input.
