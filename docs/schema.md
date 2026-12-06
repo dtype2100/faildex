@@ -28,6 +28,10 @@ The single write path is `faildex.schema.ingest(db, records)`.
 
 ## Instructions, gates and reviews (private store only)
 
+These add eight node kinds to the five above, thirteen in all. Neither the committed
+`store/` nor `build-store` holds them; the synthetic scenario that ships with faildex
+has its own store with every one of them (`faildex intent list --scenario`).
+
 `faildex ingest` on your own store also reads the event log that the gate hook and
 `faildex review` write (`~/.faildex/events.jsonl`, or `--events FILE`). It records
 failures only: an instruction gets a node only if a call failed under it, a gate failed
@@ -114,6 +118,11 @@ With the id `claude-code:c0ffee00-0000-4000-8000-000000000001:p1` of a synthetic
 it gives one row: the instruction's time, `in`, its failed `cat` call with
 `noticed: true`, and gate `readme-ko` caught after one failed attempt. `--events`-only
 instructions have no `WORKED_IN`, so `loop` is null there and is shown as `unknown`.
+On the synthetic scenario, `faildex intent show <id> --scenario` (an id from
+`faildex intent list --scenario`) prints the whole chain of its second conversation's
+instruction: the instruction (`in`), a failed `tidepool` call whose notice was delivered,
+the `tests` gate caught on the second run, a person's finding, and the gate `readme-ko`
+adopted from that finding.
 `faildex report --repeats` counts with queries too: a command failure per session, a gate
 failure and a finding per instruction, and a repeat is one seen after the first. A finding
 is first seen on its `first_seen` day, and an adopted gate is told apart by its key, so

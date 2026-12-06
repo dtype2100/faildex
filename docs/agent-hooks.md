@@ -128,6 +128,46 @@ Official protocol references, checked 2026-11-19:
 Cursor Cloud does not load user-home hooks or support `sessionStart`; this setup
 targets local sessions.
 
+## Claude Code's gate hooks: UserPromptSubmit and Stop
+
+Gates (see [gates.md](gates.md)) use two more Claude Code hook events. They are set per
+project, never by `faildex link`, which keeps managing `PostToolUseFailure` only and does
+not touch them. `faildex gate init --hooks local` adds them to the project's
+`.claude/settings.local.json` with this faildex's full path, `--hooks project` to its
+`.claude/settings.json` with `faildex` by name, and `--hooks print` (the default) only
+prints them. Every other entry stays; running it again adds nothing twice, and a settings
+file that is not valid JSON is left as it is, with an error.
+
+```json
+{"hooks": {
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "faildex hook --agent claude", "timeout": 30}]}],
+  "Stop": [{"hooks": [{"type": "command", "command": "faildex hook --agent claude", "timeout": 600}]}]}}
+```
+
+It is the same `faildex hook --agent claude` command; the event name in its input tells
+the three events apart.
+
+- **UserPromptSubmit** (when the person sends an instruction) prints nothing, so nothing
+  enters the conversation. When the project has a gate file and at least one gate is
+  trusted, it records where the instruction started: `HEAD` and a hash of each changed or
+  untracked file, in `~/.faildex/gate-state/<conversation>.json`. It makes no git
+  object. Otherwise it does nothing.
+- **Stop** (when Claude is about to finish) runs the trusted gates whose `when` paths
+  changed since that start, and those that failed earlier in the same instruction. A
+  failure seen again on a second run blocks the finish with
+  `{"decision": "block", "reason": ...}`: the gate, its signature, the end of its output,
+  and an "On record" line when earlier instructions failed the same gate the same way.
+  It blocks at most 3 times per instruction and lets go when nothing changed since the
+  last block (the agent is asking the person), recording the failure as escaped. A gate
+  definition changed during the instruction blocks too, until it is put back or trusted
+  again.
+
+Both hooks always exit 0 and write their events (`~/.faildex/events.jsonl`) only for
+failures and notices; any error of their own ends them quietly, and a Stop never runs
+longer than 540 seconds in all. `FAILDEX_SKIP_GATES=1` in the environment turns both off
+(the notice after a failed command stays). They run alongside other Stop hooks of the
+project; Claude Code runs every hook of an event.
+
 ## Keeping the store current
 
 The store learns from new sessions only when `faildex ingest` runs. Add

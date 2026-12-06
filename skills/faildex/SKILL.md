@@ -33,6 +33,15 @@ after the user picks it: `faildex rules --approve <numbers> --to ~/faildex-rules
 That file is what `faildex link` wires into the agents' instructions, so new
 sessions follow it.
 
+## When a gate stops you as you finish
+
+A Stop hook reply that starts with `[faildex gate` means a check of the project's files
+failed. Read the reason: the gate, its signature, the end of its output, and what earlier
+instructions changed to get past the same failure. Fix the cause in the work, then
+finish again. Do not edit the gate, the files it lists or `faildex-gates.json` to make it
+pass: a changed gate is not trusted and blocks too. If you need the user's answer first,
+ask and stop.
+
 ## When the user's own logs are not indexed yet
 
 `faildex check` then answers from the public demo store. Suggest

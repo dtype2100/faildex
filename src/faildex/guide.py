@@ -1,7 +1,7 @@
 """`faildex help` and the end of `faildex --help`: how to use faildex, in order.
 
 The steps and their commands live here, untranslated; titles and notes come from
-the i18n catalog. README.md and README.ko.md show the same three parts under the
+the i18n catalog. README.md and README.ko.md show the same four parts under the
 same headings, and a test checks that their commands are exactly the commands here.
 """
 
@@ -27,7 +27,8 @@ CLAUDE_HOOK = (
     "]}]}}"
 )
 
-# The three parts, in order: first install (once), day to day (again), the effect.
+# The four parts, in order: first install (once), day to day (again), the effect, and the
+# gates that stop a recorded mistake before Claude Code reports.
 # A part's heading is help.part.<part>; step N's title is help.<part>.N and its
 # "what changes" line help.<part>.N.change. A step with no commands is the Claude Code
 # hook: help.<part>.N.where, then CLAUDE_HOOK.
@@ -49,11 +50,24 @@ PARTS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
         "effect",
         (("faildex eval --store ~/.faildex/store",), ("faildex report --split 2026-11-17",)),
     ),
+    (
+        "gates",
+        (
+            ("faildex gate init",),
+            ("faildex gate check",),
+            ("faildex gate trust",),
+            ("faildex gate init --hooks local",),
+            ("faildex gate run --all",),
+            ("faildex ingest",),
+            ("faildex intent list", "faildex intent show ID"),
+            ("faildex report --repeats", "faildex report --repeats --by-loop"),
+        ),
+    ),
 )
 
 
 def commands(part: str | None = None) -> list[str]:
-    """Every command of one part, or of all three, in order."""
+    """Every command of one part, or of all of them, in order."""
     return [c for name, steps in PARTS if part in (None, name) for cmds in steps for c in cmds]
 
 
@@ -136,7 +150,7 @@ def _step(part: str, number: int, cmds: tuple[str, ...], indent: str) -> list[st
 
 
 def overview(names: list[str], lang: str) -> str:
-    """The three parts, each step with its title, command(s) and what changes."""
+    """The parts, each step with its title, command(s) and what changes."""
     lines = [t("help.title"), ""]
     for part, steps in PARTS:
         lines += [t(f"help.part.{part}"), ""]
