@@ -176,7 +176,10 @@ def run_findings(args: argparse.Namespace) -> int:
     if rows is None:
         return 1
     if args.json:
-        print(json.dumps({"findings": rows}, ensure_ascii=False, indent=2))
+        out: dict = {"findings": rows}
+        if args.scenario:  # what reads only the JSON must still tell it is invented
+            out = {"synthetic_scenario": True, "note": t("scenario.head"), **out}
+        print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
     if args.scenario:
         print(t("scenario.head"))

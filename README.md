@@ -104,7 +104,7 @@ shell file and no PATH setting: it tells you when a folder has to go on your PAT
 faildex demo
 ```
 
-What changes: the first run copies the public store that ships with faildex into your cache folder (`~/.cache/faildex/store-<id>`, about 1 MB; under `$XDG_CACHE_HOME` when it is set), so it is never opened inside the installed package; nothing else is written. It shows rules, the notice after a failed command and the numbers on those public logs.
+What changes: the first run copies the public store that ships with faildex into your cache folder (`~/.cache/faildex/store-<id>`, about 1 MB; under `$XDG_CACHE_HOME` when it is set), so it is never opened inside the installed package, and builds the synthetic scenario's small store next to it (`~/.cache/faildex/scenario-<id>`); nothing else is written. It shows rules, the notice after a failed command and the numbers on those public logs, then a synthetic scenario: invented sessions of a made-up project, with a gate's block, one failed instruction's chain and what came back.
 
 **3. Index your own logs**
 
@@ -218,7 +218,7 @@ What changes: nothing is written. Each gate runs twice: `identical (2 runs)` whe
 ```bash
 faildex gate trust
 ```
-What changes: writes `~/.faildex/gate-trust.json`, outside the repository; changing a gate or its `files` undoes the trust. The terminal check keeps an agent from approving a gate by mistake; it is not a security boundary.
+What changes: writes `~/.faildex/gate-trust.json` and a `gate_trusted` event in `~/.faildex/events.jsonl`, outside the repository; changing a gate or its `files` undoes the trust. The terminal check keeps an agent from approving a gate by mistake; it is not a security boundary.
 
 **4. Turn the gate hooks on for this project**
 ```bash
@@ -236,7 +236,7 @@ What changes: `gate run` runs the gates now and records nothing. At the end of a
 ```bash
 faildex review add --human --previous --finding "The Korean README was not updated"
 ```
-What changes: writes one `review` event with the finding's line to `~/.faildex/events.jsonl`; no finding, nothing written. An agent's review takes `--agent NAME --model M --round N`.
+What changes: writes one `review` event with the finding's line to `~/.faildex/events.jsonl` and, inside a git repository, keeps the working state as a commit under `refs/faildex/findings/`; no finding, nothing written. `--previous` is the instruction before the last one typed in this folder's newest conversation: with only one, use `--current` or `--intent ID`. An agent's review takes `--agent NAME --model M --round N`.
 
 **7. Index the gate events and findings**
 ```bash
@@ -270,7 +270,7 @@ faildex report --repeats --by-loop
 ```
 What changes: nothing is written. Per failure key: the sessions or instructions that had it and how many came after the first, with caught and escaped for gates; `--by-loop` splits them by the way of working.
 
-Limits: gates run in Claude Code only; a gate sees the working folder's files, and what it reads from outside (the network, the clock, installed tools) can make it flaky, which never blocks. Nothing blocks before you trust it, and the way of working is estimated from the log. More in [docs/gates.md](docs/gates.md#limits).
+Limits: gates run in Claude Code only; a gate sees the working folder's files, and what it reads from outside (the network, the clock, installed tools) can make it flaky, which never blocks. Nothing blocks before you trust it, and the way of working is estimated from the log. A failure the agent hides (`cmd; echo $?`) gives no notice and is not recorded, though the gate still judges the finished files; a gate that needs a tool, a service or an ignored file outside the repository can be adopted only with `--no-replay`. More in [docs/gates.md](docs/gates.md#limits).
 
 ### Undo
 
@@ -280,6 +280,7 @@ faildex link --remove
 
 - That command takes out faildex's entries (the import line, the hooks) and faildex's own copies (skills, the Antigravity plugin) only while their bytes are what faildex wrote (a copy you changed stays, listed as `left`; `mcp_config.json` with other servers loses only faildex's entry); settings files (`CLAUDE.md`, `settings.json`, `hooks.json`) and every backup stay, even ones link made, and it lists what is left so you can delete what you do not need. `~/faildex-rules.md` stays.
 - It also takes the faildex hooks `faildex link` wrote out of `PostToolUseFailure` and `PreToolUse` in `~/.claude/settings.json`, keeping every other hook and setting; a `faildex hook` you wrote yourself stays (listed as `not managed`), and so does one in a project's `.claude/settings.json`.
+- The gate hooks stay too: delete the `UserPromptSubmit` and `Stop` entries running `faildex hook --agent claude` from the project's `.claude/settings.local.json` (or `.claude/settings.json`). Gate and review records are in `~/.faildex` (`events.jsonl`, `gate-trust.json`, `gate-state/`); the states kept in a repository are refs, removed in a POSIX shell with `git for-each-ref --format='%(refname)' refs/faildex/ | xargs -n 1 git update-ref -d`.
 - Deleting `~/.faildex` removes your private store and the saved language; commands without `--store` then use the public demo store, unless `FAILDEX_STORE` or `./store` applies.
 
 ### Output language
@@ -412,8 +413,8 @@ faildex demo
 faildex check "git status"
 ```
 
-The first shows rules, a notice after a failure and the numbers, on public logs; the second,
-what is known to go wrong with a command.
+The first shows rules, a notice after a failure and the numbers, on public logs, then a
+synthetic scenario of gates and findings; the second, what is known to go wrong with a command.
 
 CI installs and runs faildex on macOS, Linux and Windows. On Windows, `faildex link`
 copies the rules file into Antigravity's plugin when symlinks are not allowed;
@@ -482,7 +483,8 @@ make install
 `make setup` installs the dependencies and the secret-scan hook, `make demo` runs the same
 demo from the committed store, `make eval` prints the evaluation table alone, `make test`
 runs the 1,300+ tests (about 6 minutes) and `make install` puts this checkout on your PATH
-as `faildex`.
+as `faildex`. This repository's own gates (`faildex-gates.json`) call `python3`: on Windows it must be
+on `PATH`, or `faildex gate check` reports them as not started ([details](docs/gates.md#this-repositorys-gates)).
 
 Rebuild the store from the public datasets (about 120 MB of downloads):
 

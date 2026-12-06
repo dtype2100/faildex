@@ -426,6 +426,8 @@ def test_readme_says_demo_copies_the_public_store_into_the_cache():
         text = (ROOT / name).read_text(encoding="utf-8")
         step = text.split("**2. ", 1)[1].split("**3. ", 1)[0]  # First install, step 2: demo
         assert "faildex demo" in step and words in step, name
+        # Review E-3: it also builds the synthetic scenario's store, and shows it.
+        assert "store-<id>" in step and "scenario-<id>" in step, name
 
 
 @pytest.mark.parametrize(("lang", "words", "stale"), [
@@ -439,6 +441,9 @@ def test_help_step_2_says_demo_copies_the_public_store(capsys, lang, words, stal
     assert main(["--lang", lang, "help"]) == 0
     out = " ".join(capsys.readouterr().out.split())  # the help wraps its lines
     assert words in out and stale not in out
+    step = out.split("2. ", 1)[1].split(" 3. ", 1)[0]
+    assert ("synthetic scenario" if lang == "en" else "합성 시나리오") in step
+    assert "the example at the top" not in out and "맨 위의 예" not in out  # review E-7
 
 
 def test_readme_says_when_the_template_wording_applies_and_how_to_update_old_rules():

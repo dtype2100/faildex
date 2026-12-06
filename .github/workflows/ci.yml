@@ -55,3 +55,4 @@ jobs:
         env:
           FAILDEX_SOURCE: .
       - run: faildex check "git status"
+      - run: faildex intent list --scenario

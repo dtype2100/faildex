@@ -1687,7 +1687,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run_command(args, option)
     except CacheUnwritable as err:
-        # The public demo store could be copied nowhere: one line, not a traceback.
+        # The public demo store, or the scenario's, fits in no cache folder: one line.
         print(t("err.prefix", message=err))
         return 1
 

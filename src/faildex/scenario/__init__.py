@@ -171,7 +171,7 @@ def store() -> Path:
             problems.append(f"{root}: {err.strerror or err}")
     from faildex.i18n import t
 
-    raise CacheUnwritable(t("err.cache_unwritable", problems="; ".join(problems)))
+    raise CacheUnwritable(t("err.scenario_unwritable", problems="; ".join(problems)))
 
 
 def snapshot(db) -> dict:
