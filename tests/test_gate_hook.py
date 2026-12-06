@@ -776,3 +776,68 @@ def test_a_raw_line_beside_the_signature_is_kept_nowhere(tmp_path, monkeypatch, 
 
     for ref in faildex_refs(root):
         assert raw not in git(root, "log", "-1", "--format=%B", ref)
+
+
+# What the hook does when something fails (docs/gates.md, "When something fails") ----------
+
+
+def test_an_invalid_gate_file_at_the_start_leaves_the_instruction_unchecked(
+    tmp_path, monkeypatch, capsys
+):
+    root = readme_repo(tmp_path)
+    (root / gates.GATES_FILE).write_text("{ not json", encoding="utf-8")
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    assert not gatehook.state_path("sess-gate").exists()
+    run.readme("BAD\n")
+    assert run.stop() is None
+    _nothing_kept(root)
+
+
+def test_a_damaged_trust_record_mid_instruction_changes_nothing(session, repo):
+    session.prompt()
+    from faildex import gate as g
+
+    g.trust_path().write_text("{ damaged", encoding="utf-8")
+    session.readme("BAD\n")
+    assert session.stop()["decision"] == "block"
+    assert [e["event"] for e in _hook_events()] == ["gate_failed"]
+
+
+def test_a_conversation_lock_that_stays_held_ends_the_stop_quietly(session, repo):
+    import time
+
+    from faildex.locks import held
+
+    session.prompt()
+    session.readme("BAD\n")
+    path = gatehook.lock_path("sess-gate")
+    with held(path):
+        started = time.monotonic()
+        assert gatehook.stop(payload("Stop", repo), budget=0.3) == ""
+        assert time.monotonic() - started < 2
+    assert _hook_events() == []
+
+
+def test_an_event_log_that_cannot_be_written_still_blocks(repo, monkeypatch, capsys, tmp_path):
+    folder = tmp_path / "a-folder"
+    folder.mkdir()
+    run = Session(repo, monkeypatch, capsys, "--events", str(folder))
+    run.prompt()
+    run.readme("BAD\n")
+    assert run.stop()["decision"] == "block"
+
+
+def test_a_gate_that_times_out_in_the_hook_does_not_block(tmp_path, monkeypatch, capsys):
+    count = tmp_path / "count"
+    root = init_repo(tmp_path / "repo")
+    write_gates(root, [gate_entry("slow", "gates/c.py", timeout=1, args=(str(count), "s"))],
+                {"gates/c.py": COUNTER})
+    commit_all(root)
+    trust_all(root)
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    run.readme("changed\n")
+    assert run.stop() is None
+    (error,) = _hook_events()
+    assert (error["event"], error["kind"]) == ("gate_error", "timeout")
