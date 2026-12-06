@@ -20,6 +20,11 @@ of one conversation can run at once (the hook registered in both project and loc
 settings): the state file keeps `stop_done`, when a Stop last wrote it (a `clock()`
 pair), and a Stop that started before that time overlapped it and ends without a word.
 
+Just before each gate run (the second run of a confirmation too) the gate file is read
+again: the gate runs only when its definition there has the trust hash this Stop chose
+for it. Another gate may have changed it; a person trusting a new definition meanwhile is
+taken up by the next Stop, not this one.
+
 Time: UserPromptSubmit keeps within UPS_BUDGET seconds, Stop within BUDGET; every git
 call, hash, gate run, lock wait and event write gets what is left of it. Worst case for
 Stop: 540 s, then at most gate.CLEANUP_FLOOR (1 s) each to kill and drain a gate that
@@ -562,7 +567,7 @@ def _stop(
                 usable[gate_id] = gate
                 changed.pop(gate_id, None)
             elif gate and gates.trusted_hash(record, state["project"], gate_id) == digest:
-                trusted[gate_id] = digest  # a person trusted the new definition meanwhile
+                trusted[gate_id] = digest  # a person trusted the new definition before this Stop
                 usable[gate_id] = gate
                 changed.pop(gate_id, None)
             elif gate_id not in changed:
@@ -576,21 +581,24 @@ def _stop(
         if gate.matches(paths) or failed.get(gate_id, {}).get("status") in ("pending", "escaped")
     ]
 
-    def still_trusted(gate) -> bool:
-        """Just before a run: whether the gate's check is the one trusted (at the start, or
-        by a person since). Another gate, or the gate's own first run, may have changed it."""
-        now_hash = gates.trust_hash(gate, root, deadline)
-        if now_hash == trusted[gate.id]:
-            return True
-        if gates.trusted_hash(gates.read_trust(trust), state["project"], gate.id) == now_hash:
-            trusted[gate.id] = now_hash
-            return True
-        return False
+    def still_trusted(gate_id: str) -> bool:
+        """Just before a run: whether the gate file, read again now, defines the gate with
+        the trust hash this Stop chose for it. Another gate, or the gate's own first run,
+        may have changed or removed it, or broken the file. A definition a person trusted
+        meanwhile is not taken here: the next Stop takes it."""
+        try:
+            fresh = {gate.id: gate for gate in gates.load(root)}.get(gate_id)
+        except Exception:  # noqa: BLE001 - a definition that cannot be read is a changed one
+            return False
+        if fresh is None:
+            return False
+        origins[gate_id] = fresh.origin  # the block text's trust command follows the file now
+        return gates.trust_hash(fresh, root, deadline) == trusted[gate_id]
 
     for gate in targets:
         try:
             result = gates.confirm(
-                gate, root, before=now, deadline=deadline, ready=lambda g=gate: still_trusted(g)
+                gate, root, before=now, deadline=deadline, ready=lambda g=gate.id: still_trusted(g)
             )
             if result.verdict == "invalid":  # it changed files: the next gate starts from them
                 now = fp.fingerprint(root, deadline)

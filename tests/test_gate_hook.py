@@ -1124,6 +1124,91 @@ def test_events_are_written_only_once_the_state_is_saved(session, repo, monkeypa
 # Review round 3 ------------------------------------------------------------------------------
 
 
+MARKS_THEN_CHECKS = """# gate: leaves a mark outside the project, then checks README.md
+import sys
+from pathlib import Path
+
+Path(MARK).write_text("ran")
+text = Path("README.md").read_text(encoding="utf-8")
+if "BAD" in text:
+    print("error: README.md still says BAD", file=sys.stderr)
+    sys.exit(1)
+"""
+
+EDITS_GATES = """# gate: changes the gate file for gate b ({how})
+import json
+from pathlib import Path
+
+path = Path("faildex-gates.json")
+how = {how!r}
+if how == "broken":
+    path.write_text("{{ not json")
+else:
+    data = json.loads(path.read_text())
+    if how == "removed":
+        data["gates"] = [g for g in data["gates"] if g["id"] != "b-check"]
+    else:
+        for g in data["gates"]:
+            if g["id"] == "b-check":
+                g["run"] = g["run"] + ["--other"]
+    path.write_text(json.dumps(data))
+"""
+
+
+@pytest.mark.parametrize("how", ["run changed", "removed", "broken"])
+def test_a_gate_whose_definition_another_gate_changed_does_not_run(
+    tmp_path, monkeypatch, capsys, how
+):
+    mark = tmp_path / "b-ran"
+    root = init_repo(tmp_path / "repo")
+    entries = [gate_entry("a-edit", "gates/a.py"), gate_entry("b-check", "gates/b.py")]
+    write_gates(root, entries, {
+        "gates/a.py": EDITS_GATES.format(how=how),
+        "gates/b.py": MARKS_THEN_CHECKS.replace("MARK", repr(str(mark))),
+    })
+    commit_all(root)
+    trust_all(root)
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    run.readme("BAD\n")
+    out = run.stop()
+    assert out["decision"] == "block" and "`b-check` changed during this instruction" in out["reason"]
+    assert not mark.exists()
+    assert ("gate_changed", "b-check") in [(e["event"], e["gate"]) for e in _hook_events()]
+
+
+def test_a_definition_trusted_between_the_two_runs_is_not_used_in_that_stop(
+    tmp_path, monkeypatch, capsys
+):
+    root = init_repo(tmp_path / "repo")
+    (root / ".gitignore").write_text(gates.GATES_FILE + "\n", encoding="utf-8")
+    write_gates(root, [gate_entry("readme", "gates/r.py")], {"gates/r.py": README_CHECK})
+    commit_all(root)
+    trust_all(root)
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    run.readme("BAD\n")
+    real = gates.run_once
+    runs = []
+
+    def first_then_retrust(gate, where, **kwargs):
+        runs.append(gate.id)
+        result = real(gate, where, **kwargs)
+        if len(runs) == 1:  # a person changes and trusts the gate between the runs
+            write_gates(root, [gate_entry("readme", "gates/r.py", timeout=59)])
+            trust_all(root)
+        return result
+
+    monkeypatch.setattr(gates, "run_once", first_then_retrust)
+    out = run.stop()
+    assert runs == ["readme"]  # no second run under the new definition
+    assert out["decision"] == "block" and "changed during this instruction" in out["reason"]
+    # the next Stop takes the new definition, trusted in the meantime
+    monkeypatch.setattr(gates, "run_once", real)
+    run.readme("BAD again\n")
+    assert "failed with" in run.stop()["reason"]
+
+
 def test_respond_marks_its_start_as_a_clock_pair(repo, monkeypatch):
     seen = {}
 
