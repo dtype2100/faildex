@@ -8,6 +8,7 @@ questions an agent has in the moment, using the same queries as the hook and
                          how earlier sessions got past it
     evidence(failure)    where a failure was seen: sessions, agents, pointers
     recurring(top)       the failures that span the most sessions
+    intent(id)           the chain of one failed instruction (`faildex intent show`)
 
 The store is opened read-only for each call; the tools never write.
 """
@@ -93,6 +94,22 @@ def recurring(store: Path, top: int = 10, min_sessions: int = 2) -> list[dict]:
         db.close()
 
 
+def intent(store: Path, intent_id: str) -> dict:
+    """The chain `faildex intent show` prints, as JSON: the same query. A finding's text
+    comes from the event log at ~/.faildex/events.jsonl, or is null when it is not there."""
+    from faildex import eventlog, intents
+
+    db = open_store(store)
+    try:
+        found = intents.chain(db, intent_id)
+    finally:
+        db.close()
+    if found is None:
+        return {"intent": intent_id, "found": False}
+    texts = intents.finding_texts(eventlog.default_path())
+    return {"found": True, **intents.as_json(found, texts)}
+
+
 def _answer(ask, *args):
     """The tool's answer; a store that is not there (or will not open) is an error the
     agent reads, with the reason: the framework would show only 'Error executing tool'."""
@@ -128,5 +145,13 @@ def serve(store: Path) -> None:
     @server.tool(name="recurring", description="Failures that span the most sessions.")
     def _recurring(top: Annotated[int, Field(ge=0)] = 10) -> list[dict]:
         return _answer(recurring, store, top)
+
+    @server.tool(
+        name="intent",
+        description="One failed instruction: its failed commands, gate failures, review "
+        "findings and the gates adopted from them. Ids look like claude-code:<conversation>:<prompt>.",
+    )
+    def _intent(id: str) -> dict:
+        return _answer(intent, store, id)
 
     server.run("stdio")

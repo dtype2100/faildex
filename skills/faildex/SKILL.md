@@ -24,7 +24,9 @@ MCP tools whenever they are there: a sandboxed shell may refuse to run `faildex`
 
 Run `faildex rules`. It lists proposals, best first, each with evidence pointers.
 If the MCP server is connected, call `recurring` instead, and `evidence` with a
-failure key for the sessions behind it. Show them to the user. Write a rule only
+failure key for the sessions behind it. For one failed instruction, run
+`faildex intent show <id>` (ids from `faildex intent list`), or call `intent` with the id.
+Show them to the user. Write a rule only
 after the user picks it: `faildex rules --approve <numbers> --to ~/faildex-rules.md`.
 That file is what `faildex link` wires into the agents' instructions, so new
 sessions follow it.

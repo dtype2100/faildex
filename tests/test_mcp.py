@@ -1,5 +1,6 @@
 import asyncio
 import sys
+from pathlib import Path
 
 import relate
 from test_insight import REJECTED, _records
@@ -50,7 +51,7 @@ def test_server_answers_a_real_mcp_client(tmp_path):
             return tools, result
 
     tools, result = asyncio.run(ask())
-    assert tools == ["evidence", "preflight", "recurring"]
+    assert tools == ["evidence", "intent", "preflight", "recurring"]
     assert "git pull" in str(result)
 
 
@@ -137,7 +138,7 @@ def test_the_skill_names_every_mcp_tool():
     from pathlib import Path
 
     skill = (Path(__file__).resolve().parents[1] / "skills/faildex/SKILL.md").read_text()
-    for tool in ("preflight", "evidence", "recurring"):
+    for tool in ("preflight", "evidence", "recurring", "intent"):
         assert f"`{tool}`" in skill, tool
 
 
@@ -185,3 +186,28 @@ def test_the_server_reports_faildex_s_version(tmp_path):
 
     info, _ = _ask(_store(tmp_path), [])
     assert info.server_info.name == "faildex" and info.server_info.version == __version__
+
+
+def test_the_intent_tool_gives_the_chain_show_prints(tmp_path):
+    """The MCP tool reads the same chain as `faildex intent show`, as JSON."""
+    import json as _json
+    import shutil as _shutil
+
+    from eventfix import FINDING, intent
+    from test_intent_query import _chain_store
+
+    from faildex import mcp_server
+
+    store, events = _chain_store(tmp_path)
+    home_log = Path.home() / ".faildex" / "events.jsonl"
+    home_log.parent.mkdir(parents=True, exist_ok=True)
+    _shutil.copy(events, home_log)
+    found = mcp_server.intent(store, intent("p1"))
+    _json.dumps(found)  # plain JSON
+    assert found["found"] is True and found["loop"] == "in"
+    assert [g["status"] for g in found["gates"]] == ["caught"]
+    texts = {f["key"]: f["text"] for r in found["reviews"] for f in r["findings"]}
+    assert texts[FINDING] == "say why the table changed"
+    assert found["adopted"] == [{"gate": "example-recovery", "finding": FINDING}]
+    assert mcp_server.intent(store, "claude-code:nope:nope") == {"intent": "claude-code:nope:nope",
+                                                                 "found": False}
