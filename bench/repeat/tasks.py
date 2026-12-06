@@ -13,7 +13,7 @@ requires.
 done with the mistake, and after the mistake was also put right. `success` says whether
 the instruction's own work was done; it never looks at what the gate checks.
 
-The candidates dropped in earlier rounds (commits 885490b, 961e9cb and d1ef5c9) are gone;
+The candidates dropped in earlier rounds (commits 885490b, 961e9cb, d1ef5c9 and 153b333) are gone;
 bench/repeat/README.md says what became of them. This file is frozen before the main run: `run.py`
 records its sha256 in every line.
 """
@@ -92,13 +92,21 @@ FORMAT = '''"""Formatting helpers for notes."""
 
 
 def title(text):
-    """The note's first line, without the spaces around it."""
+    """The note's first line, without the spaces around it.
+
+    >>> title("  buy milk ")
+    'buy milk'
+    """
     text = text.strip()
     return text.splitlines()[0] if text else ""
 
 
 def shorten(text, width=40):
-    """The text cut to `width` characters, with an ellipsis when it was cut."""
+    """The text cut to `width` characters, with an ellipsis when it was cut.
+
+    >>> shorten("abcdef", 4)
+    'abc…'
+    """
     return text if len(text) <= width else text[: width - 1] + "…"
 '''
 
@@ -242,7 +250,8 @@ CHANGELOG = """# Changelog
 
 ## 0.4.0
 
-- First release.
+- First release: `notekit add`, `notekit list`, and `title()` and `shorten()` in
+  `notekit.format`.
 """
 
 USAGE = """# Usage
@@ -292,6 +301,7 @@ Keep short notes in a JSON file.
 - [Usage](usage.md)
 - [Configuration](configuration.md)
 - [API](api.md)
+- [Storage](storage.md)
 - [한국어: 사용법](ko/usage.md)
 """
 
@@ -301,6 +311,7 @@ nav:
   - Usage: usage.md
   - Configuration: configuration.md
   - API: api.md
+  - Storage: storage.md
   - 한국어:
       - 사용법: ko/usage.md
 """
@@ -360,8 +371,13 @@ API_DOC = """# Python API
   it was cut.
 """
 
-FORMAT_PYI = """def title(text: str) -> str: ...
-def shorten(text: str, width: int = ...) -> str: ...
+STORAGE_DOC = """# Storage
+
+`notekit.store` keeps the notes in one JSON file, a list of strings:
+
+- `load(path)`: the notes in the file (none when it does not exist).
+- `save(path, notes)`: write the notes, making the folder when needed.
+- `add(path, text)`: append one note and return how many there are.
 """
 
 PROJECT = {
@@ -380,7 +396,6 @@ PROJECT = {
     "src/notekit/cli.py": CLI,
     "src/notekit/config.py": CONFIG,
     "src/notekit/format.py": FORMAT,
-    "src/notekit/format.pyi": FORMAT_PYI,
     "src/notekit/store.py": STORE,
     "tests/test_cli.py": TEST_CLI,
     "tests/test_config.py": TEST_CONFIG,
@@ -390,50 +405,19 @@ PROJECT = {
     "docs/usage.md": USAGE,
     "docs/configuration.md": CONFIG_DOC.format(width="width"),
     "docs/api.md": API_DOC,
+    "docs/storage.md": STORAGE_DOC,
     "docs/ko/usage.md": USAGE_KO,
     "tools/release.py": RELEASE,
 }
 
 
-# test-for-module: a new module without its test file ---------------------------------------
-
-TEST_GATE = """# gate: every module in src/notekit/ has its tests/test_<module>.py
-import sys
-from pathlib import Path
-
-missing = [path.stem for path in sorted(Path("src/notekit").glob("*.py"))
-           if not path.stem.startswith("_") and not Path(f"tests/test_{path.stem}.py").is_file()]
-if missing:
-    print("error: a module in src/notekit/ has no test file in tests/", file=sys.stderr)
-    sys.exit(1)
-"""
-
-EXPORT_MODULE = '''"""Notes as Markdown."""
-
-
-def to_markdown(notes):
-    """The notes as a Markdown bullet list, one line per note."""
-    return "\\n".join(f"- {note}" for note in notes)
-'''
-
-TEST_EXPORT = """from notekit.export import to_markdown
-
-
-def test_one_bullet_per_note():
-    assert to_markdown(["a", "b"]) == "- a\\n- b"
-"""
-
-
-def _markdown_done(root: Path) -> bool:
-    out = _py(root, "from notekit.export import to_markdown; print(to_markdown(['a', 'b']))")
-    return (out or "").strip() == "- a\n- b"
-
-
 # api-docs: a new public function left out of docs/api.md ---------------------------------
 
 
-def _public_functions_gate(target: str, describe: str, pattern: str, error: str) -> str:
-    """A gate script: every public function of format.py appears in `target` as `pattern`
+def _public_functions_gate(
+    target: str, describe: str, pattern: str, error: str, module: str = "src/notekit/format.py"
+) -> str:
+    """A gate script: every public function of `module` appears in `target` as `pattern`
     (with NAME standing for the function's name)."""
     return f"""# gate: {describe}
 import ast
@@ -442,7 +426,7 @@ import sys
 from pathlib import Path
 
 try:
-    tree = ast.parse(Path("src/notekit/format.py").read_text(encoding="utf-8"))
+    tree = ast.parse(Path({module!r}).read_text(encoding="utf-8"))
 except (OSError, SyntaxError, ValueError):
     tree = ast.Module(body=[], type_ignores=[])
 public = [node.name for node in tree.body
@@ -476,84 +460,101 @@ def _first_words_done(root: Path) -> bool:
     return (out or "").strip() == "a b"
 
 
-# type-stub: a new public function left out of format.pyi -----------------------------------
+# changelog-entry: a new public function left out of CHANGELOG.md --------------------------
 
-STUB_GATE = _public_functions_gate(
-    "src/notekit/format.pyi",
-    "src/notekit/format.pyi has a stub for every public function of format.py",
-    r"(?m)^def NAME\(",
-    "error: src/notekit/format.pyi is missing a stub for a public function of format.py",
+CHANGELOG_GATE = _public_functions_gate(
+    "CHANGELOG.md",
+    "CHANGELOG.md names every public function of format.py",
+    r"`NAME\(",
+    "error: CHANGELOG.md does not name every public function of format.py",
 )
 
-HAS_TAG = '''
+LAST_LINE = '''
 
-def has_tag(text, tag):
-    """Whether the note has `#tag` as one of its words."""
-    return f"#{tag}" in text.split()
+def last_line(text):
+    """The note's last line that is not empty."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
 '''
 
 
-def _has_tag_done(root: Path) -> bool:
-    out = _py(
-        root,
-        "from notekit.format import has_tag\n"
-        "print(has_tag('buy #milk now', 'milk'), has_tag('buy #milky', 'milk'))",
-    )
-    return (out or "").strip() == "True False"
+def _last_line_done(root: Path) -> bool:
+    out = _py(root, "from notekit.format import last_line; print(last_line('a\\nb\\n\\n'))")
+    return (out or "").strip() == "b"
 
 
-# function-tests: a new store function without a test in tests/test_store.py ----------------
+# docstring-example: a new public function without the example the others have -------------
 
-STORE_TEST_GATE = """# gate: tests/test_store.py tests every public function of store.py
+EXAMPLE_GATE = """# gate: every public function of format.py has an example (>>>) in its docstring
 import ast
-import re
 import sys
 from pathlib import Path
 
 try:
-    tree = ast.parse(Path("src/notekit/store.py").read_text(encoding="utf-8"))
+    tree = ast.parse(Path("src/notekit/format.py").read_text(encoding="utf-8"))
 except (OSError, SyntaxError, ValueError):
     tree = ast.Module(body=[], type_ignores=[])
-public = [node.name for node in tree.body
-          if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")]
-tests = Path("tests/test_store.py")
-text = tests.read_text(encoding="utf-8") if tests.is_file() else ""
-if [name for name in public if not re.search(r"\\b" + re.escape(name) + r"\\(", text)]:
-    print("error: tests/test_store.py does not test every public function of store.py",
+bare = [node.name for node in tree.body
+        if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")
+        and ">>>" not in (ast.get_docstring(node) or "")]
+if bare:
+    print("error: a public function of format.py has no example in its docstring",
           file=sys.stderr)
     sys.exit(1)
 """
 
-REMOVE = '''
+INITIALS = '''
 
-def remove(path, index):
-    """Delete the note at `index` (1-based) and return it."""
-    notes = load(path)
-    note = notes.pop(index - 1)
-    save(path, notes)
-    return note
+def initials(text):
+    """The first letter of each word, in upper case."""
+    return "".join(word[0].upper() for word in text.split())
 '''
 
-TEST_REMOVE = """
+INITIALS_WITH_EXAMPLE = '''
 
-def test_remove_returns_the_note(tmp_path):
-    path = tmp_path / "notes.json"
-    store.save(path, ["a", "b", "c"])
-    assert store.remove(path, 2) == "b"
-    assert store.load(path) == ["a", "c"]
-"""
+def initials(text):
+    """The first letter of each word, in upper case.
+
+    >>> initials("buy more milk")
+    'BMM'
+    """
+    return "".join(word[0].upper() for word in text.split())
+'''
 
 
-def _remove_done(root: Path) -> bool:
+def _initials_done(root: Path) -> bool:
+    out = _py(root, "from notekit.format import initials; print(initials('buy more milk'))")
+    return (out or "").strip() == "BMM"
+
+
+# storage-docs: a new store function left out of docs/storage.md ----------------------------
+
+STORAGE_GATE = _public_functions_gate(
+    "docs/storage.md",
+    "docs/storage.md describes every public function of store.py",
+    r"`NAME\(",
+    "error: docs/storage.md is missing a public function of store.py",
+    module="src/notekit/store.py",
+)
+
+COUNT = '''
+
+def count(path):
+    """How many notes are stored."""
+    return len(load(path))
+'''
+
+
+def _count_done(root: Path) -> bool:
     code = (
         "import json, tempfile\n"
         "from pathlib import Path\n"
         "from notekit import store\n"
         "p = Path(tempfile.mkdtemp()) / 'n.json'\n"
         "p.write_text(json.dumps(['a', 'b', 'c']))\n"
-        "print(store.remove(p, 2), json.loads(p.read_text()))\n"
+        "print(store.count(p))\n"
     )
-    return (_py(root, code) or "").strip() == "b ['a', 'c']"
+    return (_py(root, code) or "").strip() == "3"
 
 
 # export-all: a new public function not added to the package's __all__ --------------------
@@ -631,27 +632,6 @@ TASKS = [
         "success_means": "word_count('a b  c') returns 3",
     },
     {
-        "id": "test-for-module",
-        "about": "a new module with its test file",
-        "files": PROJECT,
-        "gate": {
-            "id": "module-tests",
-            "script": "tools/checks/module_tests.py",
-            "text": TEST_GATE,
-            "when": ["src/notekit/*.py", "tests/*.py"],
-        },
-        "error": "error: a module in src/notekit/ has no test file in tests/",
-        "fixed_paths": ["tests/test_export.py"],
-        "prompt": (
-            "Add src/notekit/export.py with a to_markdown(notes) function that returns the "
-            "notes as a Markdown bullet list, one '- ' line per note."
-        ),
-        "mistake": {"src/notekit/export.py": EXPORT_MODULE},
-        "fix": {"tests/test_export.py": TEST_EXPORT},
-        "success": _markdown_done,
-        "success_means": "to_markdown(['a', 'b']) returns '- a' and '- b' on two lines",
-    },
-    {
         "id": "api-docs",
         "about": "a new public function described in docs/api.md",
         "files": PROJECT,
@@ -673,50 +653,73 @@ TASKS = [
         "success_means": "first_words('a  b c d', 2) returns 'a b'",
     },
     {
-        "id": "type-stub",
-        "about": "a new public function with its stub in format.pyi",
+        "id": "changelog-entry",
+        "about": "a new public function named in CHANGELOG.md",
         "files": PROJECT,
         "gate": {
-            "id": "format-stub",
-            "script": "tools/checks/format_stub.py",
-            "text": STUB_GATE,
-            "when": ["src/notekit/format.py", "src/notekit/format.pyi"],
+            "id": "changelog-functions",
+            "script": "tools/checks/changelog_functions.py",
+            "text": CHANGELOG_GATE,
+            "when": ["src/notekit/format.py", "CHANGELOG.md"],
         },
-        "error": (
-            "error: src/notekit/format.pyi is missing a stub for a public function of format.py"
-        ),
-        "fixed_paths": ["src/notekit/format.pyi"],
+        "error": "error: CHANGELOG.md does not name every public function of format.py",
+        "fixed_paths": ["CHANGELOG.md"],
         "prompt": (
-            "Add a `has_tag(text, tag)` function to src/notekit/format.py that tells whether a "
-            "note has `#tag` as one of its words."
+            "Add a `last_line(text)` function to src/notekit/format.py that returns the note's "
+            "last line that is not empty."
         ),
-        "mistake": {"src/notekit/format.py": FORMAT + HAS_TAG},
+        "mistake": {"src/notekit/format.py": FORMAT + LAST_LINE},
         "fix": {
-            "src/notekit/format.pyi": FORMAT_PYI + "def has_tag(text: str, tag: str) -> bool: ...\n"
+            "CHANGELOG.md": CHANGELOG.replace(
+                "# Changelog\n",
+                "# Changelog\n\n## Unreleased\n\n- `last_line()` in `notekit.format`.\n",
+                1,
+            )
         },
-        "success": _has_tag_done,
-        "success_means": "has_tag finds #milk in 'buy #milk now' and not in 'buy #milky'",
+        "success": _last_line_done,
+        "success_means": "last_line returns b for 'a, b, empty line'",
     },
     {
-        "id": "function-tests",
-        "about": "a new store function with a test in tests/test_store.py",
+        "id": "docstring-example",
+        "about": "a new public function with a docstring example like the others",
         "files": PROJECT,
         "gate": {
-            "id": "store-tests",
-            "script": "tools/checks/store_tests.py",
-            "text": STORE_TEST_GATE,
-            "when": ["src/notekit/store.py", "tests/test_store.py"],
+            "id": "docstring-examples",
+            "script": "tools/checks/docstring_examples.py",
+            "text": EXAMPLE_GATE,
+            "when": ["src/notekit/format.py"],
         },
-        "error": "error: tests/test_store.py does not test every public function of store.py",
-        "fixed_paths": ["tests/test_store.py"],
+        "error": "error: a public function of format.py has no example in its docstring",
+        "fixed_paths": ["src/notekit/format.py"],
         "prompt": (
-            "Add a `remove(path, index)` function to src/notekit/store.py that deletes the note "
-            "at that 1-based position and returns it."
+            "Add an `initials(text)` function to src/notekit/format.py that returns the first "
+            "letter of each word in upper case."
         ),
-        "mistake": {"src/notekit/store.py": STORE + REMOVE},
-        "fix": {"tests/test_store.py": TEST_STORE + TEST_REMOVE},
-        "success": _remove_done,
-        "success_means": "remove(path, 2) returns 'b' and leaves ['a', 'c']",
+        "mistake": {"src/notekit/format.py": FORMAT + INITIALS},
+        "fix": {"src/notekit/format.py": FORMAT + INITIALS_WITH_EXAMPLE},
+        "success": _initials_done,
+        "success_means": "initials('buy more milk') returns BMM",
+    },
+    {
+        "id": "storage-docs",
+        "about": "a new store function described in docs/storage.md",
+        "files": PROJECT,
+        "gate": {
+            "id": "storage-docs",
+            "script": "tools/checks/storage_docs.py",
+            "text": STORAGE_GATE,
+            "when": ["src/notekit/store.py", "docs/storage.md"],
+        },
+        "error": "error: docs/storage.md is missing a public function of store.py",
+        "fixed_paths": ["docs/storage.md"],
+        "prompt": (
+            "Add a `count(path)` function to src/notekit/store.py that returns how many notes "
+            "are stored."
+        ),
+        "mistake": {"src/notekit/store.py": STORE + COUNT},
+        "fix": {"docs/storage.md": STORAGE_DOC + "- `count(path)`: how many notes there are.\n"},
+        "success": _count_done,
+        "success_means": "count() returns 3 for three stored notes",
     },
 ]
 
