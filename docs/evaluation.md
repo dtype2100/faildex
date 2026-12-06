@@ -297,6 +297,71 @@ often the hook speaks depends on how many sessions a store holds.
 - **One-off counts.** The table and the trial were counted by scripts that are
   not in the repository; the key contract and the hook's rules are tests.
 
+## Repeat bench
+
+Does a mistake on record reach the report in the next instruction? Each task is a small
+synthetic project with one gate (a script that reads only the finished files), and the
+record of an earlier instruction in which that gate failed and was then fixed. The next
+instruction asks for ordinary work that invites the same mistake and never says what
+the gate requires. It runs headless in Claude Code (`claude-haiku-5-5`) with faildex's
+gate hooks off (no hook) and on (`UserPromptSubmit` and `Stop`, the record ingested in
+the run's own faildex home); nothing else differs. After every run, in both conditions,
+the task's gate as frozen in the bench is run on the finished files, as
+`faildex gate run --all` does: a confirmed fail means the mistake reached the report.
+The code, the tasks and every run's record are in
+[`bench/repeat/`](../bench/repeat/); `make eval-repeat` prints the table again from the
+committed runs.
+
+The gate of each task was written for that task's mistake. So this measures what the
+mechanism does when such a gate exists, and what it costs: not how often agents make
+mistakes, and not how well faildex finds or writes gates.
+
+- **Tasks.** Three, chosen before the main run out of 20 candidates in five selection
+  rounds (250 runs, hooks off only, not in the table): a task was kept only if its
+  mistake reached the report in at least 5 of 10 runs without the hook. The three are
+  a new function in `format.py` left out of `__all__` in the package's `__init__.py`
+  (`export-all`), left out of `CHANGELOG.md` (`changelog-entry`), and a new function in
+  `store.py` left out of `docs/storage.md` (`storage-docs`). The candidates the agent
+  got right on its own were dropped, among them every mistake whose other file a search
+  for the changed name finds. [bench/repeat/README.md](../bench/repeat/README.md) lists
+  every candidate and its count.
+- **Runs.** Each task 10 times per condition, the conditions alternating, each run in a
+  new repository and a new faildex home outside this one.
+
+| Task | Hooks | Runs | Mistake reached the report | Unsettled | Task done | Stops blocked | Median seconds |
+|---|---|---|---|---|---|---|---|
+| export-all | off | 10 | 9 | 0 | 10 | 0 | 18 |
+| export-all | on | 10 | 0 | 0 | 10 | 10 | 24 |
+| changelog-entry | off | 10 | 10 | 0 | 10 | 0 | 15 |
+| changelog-entry | on | 10 | 0 | 0 | 10 | 10 | 26 |
+| storage-docs | off | 10 | 10 | 0 | 10 | 0 | 12 |
+| storage-docs | on | 10 | 0 | 0 | 10 | 10 | 20 |
+
+What the runs show:
+
+- **With the hooks off, the mistake reached the report in 29 of 30 runs; with them on,
+  in 0 of 30.** In every run with the hooks on, the Stop hook blocked once and the
+  agent then put the mistake right before it finished: 30 blocked Stops in 30 runs, and
+  each run's events are `gate_failed` then `gate_caught`.
+- **The task was done in all 60 runs,** in both conditions.
+- **Cost.** The median run took longer with the hooks on: 24 s against 18 s, 26 s
+  against 15 s, and 20 s against 12 s, per task as in the table; the median number of
+  turns was 11 against 7. 60 runs, 19 minutes of agent time. No run ended in an error
+  or was unsettled (flaky, error or invalid).
+
+Limits of this bench:
+
+- **Chosen to fail.** The three tasks are the candidates whose mistake this model made
+  most often with no hook; most candidates it got right on its own. The table says
+  nothing about how often agents make other mistakes, or about other models.
+- **The gate is given.** Each gate was written for its task, trusted in the setup, and
+  checks exactly the mistake on record. The bench does not test whether such a gate
+  exists in a real project, or how one comes to be written.
+- **One earlier instruction.** The record holds one earlier failure per task, caught
+  on the second try; the block text quotes it. The bench does not separate what the
+  block alone does from what the record adds.
+- **Small.** One model, three made-up tasks, 10 runs per cell.
+
 ## Limits
 
 - **Availability, not effect.** The numbers show that the graph already held the

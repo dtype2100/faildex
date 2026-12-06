@@ -1,4 +1,4 @@
-.PHONY: setup test lint data build-store eval demo site serve install
+.PHONY: setup test lint data build-store eval eval-repeat demo site serve install
 
 setup:
 	uv sync
@@ -21,6 +21,10 @@ build-store:
 
 eval:
 	@uv run faildex eval
+
+# The repeat bench's table, computed again from its committed runs (bench/repeat/).
+eval-repeat:
+	@uv run python bench/repeat/run.py summarize bench/repeat/results/runs.jsonl
 
 demo:
 	@uv run faildex demo
