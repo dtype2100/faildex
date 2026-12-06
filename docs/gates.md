@@ -6,7 +6,58 @@ Code's `Stop` hook just before the agent reports back. When a trusted gate fails
 the same way a second time, the hook sends the agent back to fix it. Only failures leave a
 trace: a passing instruction writes no event, no commit and no ref.
 
-## The gate file
+This page follows one flow: [follow along](#follow-along), then
+[the verdict and its determinism](#the-verdict-and-its-determinism),
+[trust and adoption](#trust-and-adoption), [what the hook does when something
+fails](#when-something-fails), and [the limits](#limits).
+
+## Follow along
+
+The steps below are the fourth part of `faildex help` and of the README, in order; each
+links to the section that says what happens in detail. To see what they lead to before
+you have a record of your own, use the synthetic scenario that ships with faildex:
+invented sessions of a made-up project (`tidepool`), never anyone's real record. Every
+output from it says "synthetic scenario" on its first line.
+
+```bash
+faildex intent list --scenario
+faildex findings --scenario
+faildex report --repeats --scenario
+```
+
+In it, five conversations tell the whole loop. In the first two (worked `in`, a person
+approving each step) a `tidepool` command fails and the notice after it is delivered,
+the `tests` gate fails and is caught on its second run, and a person raises the finding
+"The Korean README was not updated along with the English one" each time. In the third
+(`on`, edits accepted) an agent review raises it again, and the gate `readme-ko` is
+adopted from it (`reproduced`). In the fourth (`on`) that gate fails and is caught; in
+the fifth (`out`, headless) it fails, the agent stops without changing anything, and it
+escapes. `faildex intent show ID --scenario` prints one of them as a chain, and the last
+part of `faildex demo` shows the block text the agent read.
+
+On your own project:
+
+1. `faildex gate init` writes `faildex-gates.json` with a starter gate
+   ([the gate file](#the-gate-file-and-the-hooks)).
+2. Write your gates, then `faildex gate check`: each runs twice and must print
+   `identical (2 runs)` ([the determinism contract](#the-determinism-contract)).
+3. `faildex gate trust`, in a terminal ([trust](#trust)).
+4. `faildex gate init --hooks local` (or `--hooks project` to share them) adds the two
+   hooks ([the hooks](#the-gate-file-and-the-hooks)).
+5. Work as usual. When an instruction ends, the Stop hook runs the trusted gates the
+   changes touch ([what the Stop hook does](#what-the-stop-hook-does));
+   `faildex gate run --all` runs them now and records nothing.
+6. When a person corrects the agent, `faildex review add --human --previous --finding
+   "<one line>"` ([recording reviews](#recording-reviews-and-adopting-a-repeated-finding-as-a-gate)).
+7. `faildex ingest` reads the event log into your store.
+8. `faildex findings` shows each finding, how often it came back, and its gate; one
+   people raised in 2 or more instructions with no gate is a gate candidate.
+9. Write a gate for it with `"origin": "finding"`, then `faildex gate adopt ID` and the
+   approval line it prints ([what `gate adopt` checks](#what-gate-adopt-checks)).
+10. `faildex intent show ID` follows one failed instruction; `faildex intent list` lists them.
+11. `faildex report --repeats` counts what came back, `--by-loop` per way of working.
+
+### The gate file and the hooks
 
 `faildex-gates.json`, at the top of the git working tree:
 
@@ -41,20 +92,12 @@ JSON is left as it is.
   "Stop": [{"hooks": [{"type": "command", "command": "faildex hook --agent claude", "timeout": 600}]}]}}
 ```
 
-## Trust
+`--hooks print` (the default) only prints them. The hooks are the gate's only way in:
+`faildex link` and the notice hooks are separate and not changed by `gate init`.
 
-A gate runs any command, so the hook runs only a definition you trusted. `faildex gate
-trust [ID...]` records, in `~/.faildex/gate-trust.json` (outside the repository), the
-**trust hash** of each project gate: the definition plus the content of every file in
-`files`. Change either and the gate is no longer trusted until you trust it again.
-`faildex gate list` shows which gates are trusted, not trusted, or changed since trusted.
+## The verdict and its determinism
 
-`gate trust` writes only when its standard input is a terminal. That stops an agent from
-approving its own gate by accident; **it is not a security boundary**. Anything that can
-run commands as you can also edit that file. Gates that came from a finding are adopted
-with `faildex gate adopt`, not trusted with `gate trust`.
-
-## What the Stop hook does
+### What the Stop hook does
 
 - **UserPromptSubmit** (prints nothing): when the project has a gate file and trusted
   gates, it keeps the instruction's starting point in `~/.faildex/gate-state/`: the
@@ -84,52 +127,6 @@ with `faildex gate adopt`, not trusted with `gate trust`.
 - `FAILDEX_SKIP_GATES=1` turns the gates off for a session. Inside a gate
   (`FAILDEX_GATE=1`) the hook never runs gates again.
 
-## When something fails
-
-The rule: when what is needed to judge the work is broken, the hook checks nothing and
-says so; when a gate's definition can no longer be read, that is a change of the
-definition and it blocks; when a record (events, the hook index, a notice) is broken,
-the judgment does not change.
-
-| What fails | What the hook does | Test (`tests/`) |
-|---|---|---|
-| The state file cannot be read (missing, damaged, another instruction's) | Ends quietly | `test_gate_hook.py::test_silent_without_a_start_state_or_for_another_prompt` |
-| The state file cannot be written | Ends quietly (no block) | `test_gate_hook.py::test_when_the_state_file_cannot_be_written_nothing_is_blocked` |
-| The gate file is invalid when the instruction starts | Not checked (one line on stderr only: UserPromptSubmit prints nothing) | `test_gate_hook.py::test_an_invalid_gate_file_at_the_start_leaves_the_instruction_unchecked` |
-| The gate file cannot be read, or is broken, during the instruction (not UTF-8, a link loop, a FIFO, deleted, any error) | Blocks (`gate_changed`) | `test_gate_hook.py::test_a_gate_file_turned_to_bytes_mid_instruction_blocks_as_changed`, `::test_any_failure_reading_the_definitions_blocks_as_changed`, `::test_a_gate_changed_during_the_instruction_blocks_then_is_released` |
-| The trust record cannot be read | At the start: nothing is trusted, ends quietly. During the instruction: the hashes kept at the start still hold, the judgment does not change | `test_gate_hook.py::test_a_damaged_trust_record_mid_instruction_changes_nothing` |
-| The hook index is damaged | Blocks as usual, without the "On record" line | `test_gate_hook.py::test_any_index_still_gives_the_block_text` |
-| The conversation's lock is not had in time | Ends quietly | `test_gate_hook.py::test_a_conversation_lock_that_stays_held_ends_the_stop_quietly` |
-| The event log's or the failure refs' lock is not had in time | The event stays in the state's `outbox` and the next hook writes it; the ref is left out; the judgment does not change | `test_gate_hook.py::test_past_the_deadline_nothing_waits_for_a_lock`, `test_failstate.py::test_a_busy_lock_makes_nothing` |
-| The working tree cannot be fingerprinted | Not checked, with a one-line notice | `test_gate_hook.py::test_a_tree_that_cannot_be_fingerprinted_is_skipped_with_a_notice` |
-| An event cannot be written | The judgment does not change; the event stays in the state's `outbox` for the next hook | `test_gate_hook.py::test_an_event_log_that_cannot_be_written_still_blocks`, `test_notice_event.py::test_an_event_log_in_a_link_loop_leaves_the_notice_as_it_is` |
-| The time budget runs out (20 s for UserPromptSubmit, 540 s for Stop) | A gate that does not fit is `gate_error` (`budget`), no block; a fingerprint that does not fit is not checked, with a notice; UserPromptSubmit drops the start | `test_gate_hook.py::test_too_little_budget_is_an_error_and_does_not_block`, `::test_user_prompt_submit_keeps_to_its_budget` |
-| Two Stop hooks of one conversation run at once | The one that began first answers; the other ends quietly | `test_gate_hook.py::test_two_stops_at_once_run_the_gates_once_and_block_once` |
-| A gate changes files (invalid) | `gate_error` with `kind: modified`, no block; the next gate starts from the changed files | `test_gate_hook.py::test_a_gate_that_changes_files_does_not_spoil_the_next_gate` |
-| A gate runs out of time | `gate_error` with `kind: timeout`, no block (`kind: modified` if it also changed files) | `test_gate_hook.py::test_a_gate_that_times_out_in_the_hook_does_not_block`, `test_gate_runner.py::test_a_gate_that_changes_files_and_then_times_out_is_invalid` |
-| A gate cannot start, or gives a different result the second time | `gate_error` with `kind: not_started`, or `gate_flaky`; no block | `test_gate_hook.py::test_a_flaky_gate_and_a_gate_that_cannot_start_do_not_block` |
-| A gate's check or definition changed just before it runs (another gate, or its own first run, rewrote its check, changed or removed its entry, or broke the gate file) | Not run; blocks (`gate_changed`) | `test_gate_hook.py::test_a_gate_whose_check_another_gate_rewrote_does_not_run`, `::test_the_second_run_does_not_run_a_check_rewritten_by_the_first`, `::test_a_gate_whose_definition_another_gate_changed_does_not_run` |
-| You trust a new definition of a gate while a Stop runs it | That Stop does not run it again; blocks (`gate_changed`); the next Stop takes the new definition | `test_gate_hook.py::test_a_definition_trusted_between_the_two_runs_is_not_used_in_that_stop` |
-| The tree cannot be fingerprinted midway (a gate left a nested repository) | Not checked, with a notice; a failure confirmed earlier in that Stop is recorded as `gate_failed` with `blocked: false` | `test_gate_hook.py::test_a_failure_confirmed_before_the_tree_became_unreadable_is_recorded` |
-| The state file is not JSON, or not this format | Ends quietly (not checked) | `test_gate_hook.py::test_a_broken_state_file_leaves_the_stop_unchecked` |
-| The trust record or the hook index is a FIFO, too large, or nested too deep | Read as empty: nothing trusted, or no "On record" line | `test_gate_file.py::test_a_trust_record_that_is_a_fifo_reads_as_empty`, `::test_a_trust_record_nested_too_deep_reads_as_empty`, `test_gate_hook.py::test_an_index_that_is_a_fifo_only_drops_the_record_line` |
-| The clock is set back, or a reboot or sleep falls between two Stops | The Stop is checked as usual (never taken for an overlap) | `test_gate_hook.py::test_a_wall_clock_set_back_does_not_skip_the_next_stop`, `::test_a_monotonic_clock_that_started_again_does_not_skip_the_next_stop` |
-| The event log lies in the project and is not ignored | Blocks as usual, keeps no failure state (`state_commit`, `tree`, `ref` null) | `test_gate_hook.py::test_an_event_log_inside_the_project_and_not_ignored_keeps_no_failure_state` |
-| The state cannot be saved after a gate passed or failed | No event is written either (a later Stop would repeat it) | `test_gate_hook.py::test_events_are_written_only_once_the_state_is_saved` |
-| A Stop ends between its two saves (killed, or the second save fails) | Its events are in the state's `outbox`: the next UserPromptSubmit or Stop writes them first; the event log drops repeated `event_id`s, so none is lost or counted twice; the provisional end mark keeps a Stop that overlapped it from answering | `test_gate_hook.py::test_a_stop_cut_short_loses_no_event_and_counts_none_twice`, `::test_the_next_instruction_writes_what_a_cut_short_stop_left` |
-
-One conversation's hooks take turns under a lock (`~/.faildex/gate-state/<session>.lock`,
-waited for at most 5 seconds). Claude Code runs matching hooks at once, so a hook
-registered in both project and local settings runs twice per stop. A Stop saves its
-state with its events in `outbox` and a provisional end mark, then writes the events to
-the event log, then saves again with the final end mark and no `outbox`. The end mark,
-`stop_done`, is a pair `[monotonic, wall]` of clock readings. A Stop that began before
-that mark overlapped it and ends without a word. Every hook of the conversation, right
-after taking the lock, first writes an `outbox` left by a Stop that ended between its
-two saves. The two marks are compared on the monotonic clock, and only
-when their `wall - monotonic` agree within 5 seconds (same boot, no clock change):
-otherwise the Stop runs as usual.
-
 What it writes: one line per event in `~/.faildex/events.jsonl` (`gate_failed`,
 `gate_caught`, `gate_escaped`, `gate_flaky`, `gate_error`, `gate_changed`,
 `gate_trusted`, `review` from `faildex review add`, and `notice` when a notice after a
@@ -140,7 +137,7 @@ is kept as a commit under `refs/faildex/failures/<session>/<prompt>/<gate>` (mad
 temporary index; your index, HEAD, branches and files are not touched). Only the newest
 200 such refs are kept.
 
-## The determinism contract
+### The determinism contract
 
 A gate's input is its trusted definition, the files of the working folder, and a fixed
 environment: every `GIT_*` variable removed, and `LC_ALL=C`, `LANG=C`, `TZ=UTC`,
@@ -160,7 +157,22 @@ same input.
 - A gate must not change the working folder: the fingerprint after a run must equal the
   one before, or the result is discarded as invalid.
 
-## Recording reviews and adopting a repeated finding as a gate
+## Trust and adoption
+
+### Trust
+
+A gate runs any command, so the hook runs only a definition you trusted. `faildex gate
+trust [ID...]` records, in `~/.faildex/gate-trust.json` (outside the repository), the
+**trust hash** of each project gate: the definition plus the content of every file in
+`files`. Change either and the gate is no longer trusted until you trust it again.
+`faildex gate list` shows which gates are trusted, not trusted, or changed since trusted.
+
+`gate trust` writes only when its standard input is a terminal. That stops an agent from
+approving its own gate by accident; **it is not a security boundary**. Anything that can
+run commands as you can also edit that file. Gates that came from a finding are adopted
+with `faildex gate adopt`, not trusted with `gate trust`.
+
+### Recording reviews and adopting a repeated finding as a gate
 
 A person telling the agent "that is wrong again" is an intent failure that no command
 caught. faildex records it, counts how often it comes back, and turns a repeated one into a
@@ -263,6 +275,52 @@ is no option or variable to turn that off: it stops an agent from adopting its o
 accident, and is not a security boundary. Before approval the Stop hook never runs a finding
 gate. Reviews and findings themselves never block anything.
 
+## When something fails
+
+The rule: when what is needed to judge the work is broken, the hook checks nothing and
+says so; when a gate's definition can no longer be read, that is a change of the
+definition and it blocks; when a record (events, the hook index, a notice) is broken,
+the judgment does not change.
+
+| What fails | What the hook does | Test (`tests/`) |
+|---|---|---|
+| The state file cannot be read (missing, damaged, another instruction's) | Ends quietly | `test_gate_hook.py::test_silent_without_a_start_state_or_for_another_prompt` |
+| The state file cannot be written | Ends quietly (no block) | `test_gate_hook.py::test_when_the_state_file_cannot_be_written_nothing_is_blocked` |
+| The gate file is invalid when the instruction starts | Not checked (one line on stderr only: UserPromptSubmit prints nothing) | `test_gate_hook.py::test_an_invalid_gate_file_at_the_start_leaves_the_instruction_unchecked` |
+| The gate file cannot be read, or is broken, during the instruction (not UTF-8, a link loop, a FIFO, deleted, any error) | Blocks (`gate_changed`) | `test_gate_hook.py::test_a_gate_file_turned_to_bytes_mid_instruction_blocks_as_changed`, `::test_any_failure_reading_the_definitions_blocks_as_changed`, `::test_a_gate_changed_during_the_instruction_blocks_then_is_released` |
+| The trust record cannot be read | At the start: nothing is trusted, ends quietly. During the instruction: the hashes kept at the start still hold, the judgment does not change | `test_gate_hook.py::test_a_damaged_trust_record_mid_instruction_changes_nothing` |
+| The hook index is damaged | Blocks as usual, without the "On record" line | `test_gate_hook.py::test_any_index_still_gives_the_block_text` |
+| The conversation's lock is not had in time | Ends quietly | `test_gate_hook.py::test_a_conversation_lock_that_stays_held_ends_the_stop_quietly` |
+| The event log's or the failure refs' lock is not had in time | The event stays in the state's `outbox` and the next hook writes it; the ref is left out; the judgment does not change | `test_gate_hook.py::test_past_the_deadline_nothing_waits_for_a_lock`, `test_failstate.py::test_a_busy_lock_makes_nothing` |
+| The working tree cannot be fingerprinted | Not checked, with a one-line notice | `test_gate_hook.py::test_a_tree_that_cannot_be_fingerprinted_is_skipped_with_a_notice` |
+| An event cannot be written | The judgment does not change; the event stays in the state's `outbox` for the next hook | `test_gate_hook.py::test_an_event_log_that_cannot_be_written_still_blocks`, `test_notice_event.py::test_an_event_log_in_a_link_loop_leaves_the_notice_as_it_is` |
+| The time budget runs out (20 s for UserPromptSubmit, 540 s for Stop) | A gate that does not fit is `gate_error` (`budget`), no block; a fingerprint that does not fit is not checked, with a notice; UserPromptSubmit drops the start | `test_gate_hook.py::test_too_little_budget_is_an_error_and_does_not_block`, `::test_user_prompt_submit_keeps_to_its_budget` |
+| Two Stop hooks of one conversation run at once | The one that began first answers; the other ends quietly | `test_gate_hook.py::test_two_stops_at_once_run_the_gates_once_and_block_once` |
+| A gate changes files (invalid) | `gate_error` with `kind: modified`, no block; the next gate starts from the changed files | `test_gate_hook.py::test_a_gate_that_changes_files_does_not_spoil_the_next_gate` |
+| A gate runs out of time | `gate_error` with `kind: timeout`, no block (`kind: modified` if it also changed files) | `test_gate_hook.py::test_a_gate_that_times_out_in_the_hook_does_not_block`, `test_gate_runner.py::test_a_gate_that_changes_files_and_then_times_out_is_invalid` |
+| A gate cannot start, or gives a different result the second time | `gate_error` with `kind: not_started`, or `gate_flaky`; no block | `test_gate_hook.py::test_a_flaky_gate_and_a_gate_that_cannot_start_do_not_block` |
+| A gate's check or definition changed just before it runs (another gate, or its own first run, rewrote its check, changed or removed its entry, or broke the gate file) | Not run; blocks (`gate_changed`) | `test_gate_hook.py::test_a_gate_whose_check_another_gate_rewrote_does_not_run`, `::test_the_second_run_does_not_run_a_check_rewritten_by_the_first`, `::test_a_gate_whose_definition_another_gate_changed_does_not_run` |
+| You trust a new definition of a gate while a Stop runs it | That Stop does not run it again; blocks (`gate_changed`); the next Stop takes the new definition | `test_gate_hook.py::test_a_definition_trusted_between_the_two_runs_is_not_used_in_that_stop` |
+| The tree cannot be fingerprinted midway (a gate left a nested repository) | Not checked, with a notice; a failure confirmed earlier in that Stop is recorded as `gate_failed` with `blocked: false` | `test_gate_hook.py::test_a_failure_confirmed_before_the_tree_became_unreadable_is_recorded` |
+| The state file is not JSON, or not this format | Ends quietly (not checked) | `test_gate_hook.py::test_a_broken_state_file_leaves_the_stop_unchecked` |
+| The trust record or the hook index is a FIFO, too large, or nested too deep | Read as empty: nothing trusted, or no "On record" line | `test_gate_file.py::test_a_trust_record_that_is_a_fifo_reads_as_empty`, `::test_a_trust_record_nested_too_deep_reads_as_empty`, `test_gate_hook.py::test_an_index_that_is_a_fifo_only_drops_the_record_line` |
+| The clock is set back, or a reboot or sleep falls between two Stops | The Stop is checked as usual (never taken for an overlap) | `test_gate_hook.py::test_a_wall_clock_set_back_does_not_skip_the_next_stop`, `::test_a_monotonic_clock_that_started_again_does_not_skip_the_next_stop` |
+| The event log lies in the project and is not ignored | Blocks as usual, keeps no failure state (`state_commit`, `tree`, `ref` null) | `test_gate_hook.py::test_an_event_log_inside_the_project_and_not_ignored_keeps_no_failure_state` |
+| The state cannot be saved after a gate passed or failed | No event is written either (a later Stop would repeat it) | `test_gate_hook.py::test_events_are_written_only_once_the_state_is_saved` |
+| A Stop ends between its two saves (killed, or the second save fails) | Its events are in the state's `outbox`: the next UserPromptSubmit or Stop writes them first; the event log drops repeated `event_id`s, so none is lost or counted twice; the provisional end mark keeps a Stop that overlapped it from answering | `test_gate_hook.py::test_a_stop_cut_short_loses_no_event_and_counts_none_twice`, `::test_the_next_instruction_writes_what_a_cut_short_stop_left` |
+
+One conversation's hooks take turns under a lock (`~/.faildex/gate-state/<session>.lock`,
+waited for at most 5 seconds). Claude Code runs matching hooks at once, so a hook
+registered in both project and local settings runs twice per stop. A Stop saves its
+state with its events in `outbox` and a provisional end mark, then writes the events to
+the event log, then saves again with the final end mark and no `outbox`. The end mark,
+`stop_done`, is a pair `[monotonic, wall]` of clock readings. A Stop that began before
+that mark overlapped it and ends without a word. Every hook of the conversation, right
+after taking the lock, first writes an `outbox` left by a Stop that ended between its
+two saves. The two marks are compared on the monotonic clock, and only
+when their `wall - monotonic` agree within 5 seconds (same boot, no clock change):
+otherwise the Stop runs as usual.
+
 ## Limits
 
 - **Tools outside the repository are not captured.** An installed compiler, a network
@@ -277,3 +335,8 @@ gate. Reviews and findings themselves never block anything.
   changed paths, a special file, more than 64 MB to hash, more than 15 seconds, or an
   unfinished merge: the hook checks nothing for that stop and says so in one line.
 - The Stop gate runs in Claude Code only; the CLI commands work anywhere.
+- **The way of working is an estimate.** `in`, `on` and `out` are a classification
+  estimated from the log (entrypoint and permission mode), not something the person
+  declared; counts per way carry their sample size.
+- **The synthetic scenario is invented.** Its numbers describe its five made-up
+  conversations and nothing else.

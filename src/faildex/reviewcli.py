@@ -62,6 +62,7 @@ def add_parsers(add) -> None:
     found.add_argument(
         "--events", type=_path, default=None, metavar="FILE", help=t("opt.findings.events")
     )
+    found.add_argument("--scenario", action="store_true", help=t("opt.scenario"))
     found.set_defaults(run=run_findings)
 
 
@@ -147,7 +148,9 @@ def run_review(args: argparse.Namespace) -> int:
     return 0
 
 
-def _store_rows(store: Path, events: Path) -> list[dict] | None:
+def _store_rows(store: Path, events: Path, here: bool = True) -> list[dict] | None:
+    """The findings rows; `here` checks gates against the project of the current folder
+    (not for the synthetic scenario, whose project is made up)."""
     from faildex import fingerprint as fp
     from faildex.store import open_store
 
@@ -157,21 +160,29 @@ def _store_rows(store: Path, events: Path) -> list[dict] | None:
         print(t("err.prefix", message=err))
         return None
     try:
-        return rv.collect(db, eventlog.read_events(events), fp.toplevel(Path.cwd()))
+        root = fp.toplevel(Path.cwd()) if here else None
+        return rv.collect(db, eventlog.read_events(events), root)
     finally:
         db.close()
 
 
 def run_findings(args: argparse.Namespace) -> int:
     events = args.events or eventlog.default_path()
-    rows = _store_rows(args.store, events)
+    if args.scenario:
+        from faildex import scenario
+
+        events = scenario.events_path()
+    rows = _store_rows(args.store, events, here=not args.scenario)
     if rows is None:
         return 1
     if args.json:
         print(json.dumps({"findings": rows}, ensure_ascii=False, indent=2))
         return 0
+    if args.scenario:
+        print(t("scenario.head"))
     if not rows:
         print(t("findings.none"))
+        print(t("scenario.try_findings"))
         return 0
     for row in rows:
         marks = []

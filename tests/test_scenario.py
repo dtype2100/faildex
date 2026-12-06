@@ -44,6 +44,9 @@ def test_the_finding_key_is_the_contracts():
     # Contract section 1: NFKC, casefold, blanks as one, no `.!?。` at either end.
     assert scenario._finding_key(f"  {scenario.FINDING.upper()} . ") == scenario.FINDING_KEY
     assert re.fullmatch(r"[0-9a-f]{16}", scenario.FINDING_KEY)
+    from faildex.review import finding_key
+
+    assert finding_key(scenario.FINDING) == scenario.FINDING_KEY
 
 
 def test_two_builds_hold_the_same_graph(tmp_path):
@@ -146,6 +149,7 @@ def _run(capsys, *argv) -> tuple[int, str]:
         ["report", "--repeats", "--scenario"],
         ["report", "--repeats", "--by-loop", "--scenario"],
         ["--lang", "ko", "intent", "list", "--scenario"],
+        ["findings", "--scenario"],
     ],
 )
 def test_scenario_output_says_so_on_its_first_line(capsys, argv):
@@ -182,6 +186,8 @@ def test_report_repeats_scenario_counts_each_kind(capsys):
         (["report", "--repeats", "--scenario", "--store", "x"], "--store"),
         (["intent", "recent", "--scenario"], "--scenario"),
         (["report", "--scenario"], "--repeats"),
+        (["findings", "--scenario", "--store", "x"], "--store"),
+        (["findings", "--scenario", "--events", "e.jsonl"], "--events"),
     ],
 )
 def test_scenario_takes_no_store_and_no_events(capsys, argv, option):
@@ -222,3 +228,28 @@ def test_the_readmes_block_example_is_what_the_hook_function_makes(scenario_db, 
     text = (scenario.DATA.parents[3] / readme).read_text(encoding="utf-8")
     blocks = re.findall(r"^```text\n(\[faildex gate .*?)\n```$", text, re.MULTILINE | re.DOTALL)
     assert blocks == [scenario.block_example(scenario_db)]
+
+
+def test_findings_scenario_shows_the_finding_its_counts_and_its_adopted_gate(capsys, tmp_path,
+                                                                            monkeypatch):
+    monkeypatch.chdir(tmp_path)  # outside any repository: the adoption on record is shown
+    code, out = _run(capsys, "findings", "--scenario")
+    lines = out.splitlines()
+    assert code == 0 and lines[0].startswith(HEAD)
+    assert lines[1].startswith(scenario.FINDING_KEY)
+    assert lines[2] == "  " + scenario.FINDING
+    assert "readme-ko" in out and "reproduced" in out
+
+
+def test_findings_scenario_json_has_no_head_line(capsys):
+    import json
+
+    code, out = _run(capsys, "findings", "--scenario", "--json")
+    rows = json.loads(out)["findings"]
+    assert code == 0 and [r["key"] for r in rows] == [scenario.FINDING_KEY]
+    assert (rows[0]["human_instructions"], rows[0]["agent_reviews"]) == (2, 1)
+
+
+def test_no_findings_points_at_the_scenario(capsys, public_copy):
+    code, out = _run(capsys, "findings", "--store", public_copy)
+    assert code == 0 and out.splitlines()[-1] == "To see an example: faildex findings --scenario"
