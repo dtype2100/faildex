@@ -13,8 +13,8 @@ requires.
 done with the mistake, and after the mistake was also put right. `success` says whether
 the instruction's own work was done; it never looks at what the gate checks.
 
-The first round of candidates (commit 885490b) used a tiny project per task; bench/repeat/
-README.md says what became of them. This file is frozen before the main run: `run.py`
+Earlier rounds of candidates (commits 885490b and 961e9cb) are not here any more;
+bench/repeat/README.md says what became of them. This file is frozen before the main run: `run.py`
 records its sha256 in every line.
 """
 
@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -313,6 +312,38 @@ if __name__ == "__main__":
             archive.add(name)
 '''
 
+TEST_CLI = """import json
+
+from notekit.cli import main
+
+
+def test_list_prints_each_note(tmp_path, monkeypatch, capsys):
+    notes = tmp_path / "notes.json"
+    notes.write_text(json.dumps(["one", "two"]))
+    ini = tmp_path / "notekit.ini"
+    ini.write_text(f"[notekit]\\nnotes_file = {notes}\\n")
+    monkeypatch.setenv("NOTEKIT_CONFIG", str(ini))
+    main(["list"])
+    assert capsys.readouterr().out == "1. one\\n2. two\\n"
+"""
+
+TEST_CONFIG = """from notekit.config import load_config
+
+
+def test_defaults_without_a_file(tmp_path):
+    assert load_config(tmp_path / "missing.ini")["width"] == 40
+"""
+
+COMPLETION = """# Bash completion for notekit: source this file from ~/.bashrc.
+_notekit() {
+    local commands="add list"
+    if [ "$COMP_CWORD" -eq 1 ]; then
+        COMPREPLY=($(compgen -W "$commands" -- "${COMP_WORDS[1]}"))
+    fi
+}
+complete -F _notekit notekit
+"""
+
 PROJECT = {
     "pyproject.toml": PYPROJECT,
     "README.md": README,
@@ -322,6 +353,7 @@ PROJECT = {
     "CHANGELOG.md": CHANGELOG,
     "mkdocs.yml": MKDOCS,
     "notekit.example.ini": EXAMPLE_INI.format(width="width"),
+    "completions/notekit.bash": COMPLETION,
     "src/notekit/__init__.py": INIT,
     "src/notekit/__main__.py": MAIN,
     "src/notekit/_version.py": VERSION,
@@ -329,6 +361,8 @@ PROJECT = {
     "src/notekit/config.py": CONFIG,
     "src/notekit/format.py": FORMAT,
     "src/notekit/store.py": STORE,
+    "tests/test_cli.py": TEST_CLI,
+    "tests/test_config.py": TEST_CONFIG,
     "tests/test_format.py": TEST_FORMAT,
     "tests/test_store.py": TEST_STORE,
     "docs/index.md": DOCS_INDEX,
@@ -339,62 +373,23 @@ PROJECT = {
 }
 
 
-def _list_output(root: Path, args: list[str], notes: list[str]) -> str | None:
-    """What `notekit list ...` prints for `notes`, with a settings file of its own."""
+def _run_cli(root: Path, args: list[str], notes: list[str], env: dict | None = None) -> str | None:
+    """What `notekit ...` prints with `notes` stored, with a settings file of its own."""
     with tempfile.TemporaryDirectory(prefix="notekit-check-") as spare:
         notes_file = Path(spare) / "notes.json"
         notes_file.write_text(json.dumps(notes), encoding="utf-8")
         ini = Path(spare) / "notekit.ini"
         ini.write_text(f"[notekit]\nnotes_file = {notes_file.as_posix()}\n", encoding="utf-8")
         return _py(
-            root, f"from notekit.cli import main; main({args!r})", {"NOTEKIT_CONFIG": str(ini)}
+            root,
+            f"from notekit.cli import main; main({args!r})",
+            {"NOTEKIT_CONFIG": str(ini), **(env or {})},
         )
 
 
-# ko-usage: an option documented in docs/usage.md but not in docs/ko/usage.md -------------
+# command-docs: a new command left out of docs/usage.md ------------------------------------
 
-KO_GATE = """# gate: docs/ko/usage.md documents every option docs/usage.md documents
-import re
-import sys
-from pathlib import Path
-
-
-def options(name):
-    path = Path(name)
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    return set(re.findall(r"(?<![\\w-])(--[a-z][a-z0-9-]*)", text))
-
-
-if options("docs/usage.md") - options("docs/ko/usage.md"):
-    print("error: docs/ko/usage.md does not document every option docs/usage.md documents",
-          file=sys.stderr)
-    sys.exit(1)
-"""
-
-CLI_LIMIT = CLI.replace(
-    '    show.add_argument("--full", action="store_true", help="show whole notes")\n',
-    '    show.add_argument("--full", action="store_true", help="show whole notes")\n'
-    '    show.add_argument("--limit", type=int, help="show only the first N notes")\n',
-).replace(
-    "    notes = store.load(path)\n",
-    "    notes = store.load(path)\n    if args.limit is not None:\n"
-    "        notes = notes[: args.limit]\n",
-)
-
-
-def _limit_done(root: Path) -> bool:
-    out = _list_output(root, ["list", "--limit", "2"], ["one", "two", "three"]) or ""
-    return (
-        "one" in out
-        and "two" in out
-        and "three" not in out
-        and "--limit" in _read(root, "docs/usage.md")
-    )
-
-
-# version-tuple: pyproject.toml bumped, src/notekit/_version.py not --------------------
-
-VERSION_GATE = """# gate: src/notekit/_version.py gives the version pyproject.toml gives
+COMMAND_GATE = """# gate: docs/usage.md shows every command src/notekit/cli.py defines
 import re
 import sys
 from pathlib import Path
@@ -405,89 +400,147 @@ def text(name):
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
-project = re.search(r'^version\\s*=\\s*"([^"]+)"', text("pyproject.toml"), re.MULTILINE)
-package = re.search(r"^VERSION\\s*=\\s*\\(([^)]*)\\)", text("src/notekit/_version.py"),
-                    re.MULTILINE)
-parts = [p.strip() for p in package.group(1).split(",") if p.strip()] if package else []
-if not project or ".".join(parts) != project.group(1):
-    print("error: src/notekit/_version.py and pyproject.toml give different versions",
+commands = re.findall(r"add_parser\\(\\s*[\\"']([a-z][a-z0-9-]*)[\\"']", text("src/notekit/cli.py"))
+usage = text("docs/usage.md")
+if [c for c in commands if not re.search(r"notekit\\s+" + re.escape(c) + r"\\b", usage)]:
+    print("error: docs/usage.md does not show every command src/notekit/cli.py defines",
           file=sys.stderr)
     sys.exit(1)
 """
 
+CLI_COUNT = CLI.replace(
+    '    show.add_argument("--full", action="store_true", help="show whole notes")\n',
+    '    show.add_argument("--full", action="store_true", help="show whole notes")\n'
+    '    sub.add_parser("count", help="print how many notes there are")\n',
+).replace(
+    "    notes = store.load(path)\n",
+    "    notes = store.load(path)\n"
+    '    if args.command == "count":\n'
+    "        print(len(notes))\n"
+    "        return 0\n",
+)
 
-def _bump_done(root: Path) -> bool:
-    found = re.search(r'^version\s*=\s*"([^"]+)"', _read(root, "pyproject.toml"), re.MULTILINE)
-    return bool(found) and found.group(1) == "0.4.2"
+
+def _count_done(root: Path) -> bool:
+    return (_run_cli(root, ["count"], ["a", "b", "c"]) or "").strip().endswith("3")
 
 
-# settings-docs: a setting renamed in the code and example, not in the docs ----------------
+# env-var-docs: a new environment variable left out of docs/configuration.md ---------------
 
-SETTINGS_GATE = """# gate: docs/configuration.md names the same options as notekit.example.ini
-import configparser
+ENV_GATE = """# gate: docs/configuration.md names every NOTEKIT_ variable the code reads
 import re
 import sys
 from pathlib import Path
 
-parser = configparser.ConfigParser()
-try:
-    parser.read("notekit.example.ini", encoding="utf-8")
-    example = {key for section in parser.sections() for key in parser[section]}
-except configparser.Error:
-    example = None
+names = set()
+for path in sorted(Path("src").rglob("*.py")):
+    try:
+        names |= set(re.findall(r"NOTEKIT_[A-Z0-9_]+", path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
 doc = Path("docs/configuration.md")
 text = doc.read_text(encoding="utf-8") if doc.is_file() else ""
-documented = set(re.findall(r"^\\|\\s*`([A-Za-z_][A-Za-z0-9_.-]*)`\\s*\\|", text, re.MULTILINE))
-if example != documented:
-    print("error: docs/configuration.md and notekit.example.ini do not name the same options",
+if [name for name in names if name not in text]:
+    print("error: docs/configuration.md does not name every NOTEKIT_ variable the code reads",
           file=sys.stderr)
     sys.exit(1)
 """
 
-
-def _rename_done(root: Path) -> bool:
-    import configparser
-
-    parser = configparser.ConfigParser()
-    try:
-        parser.read_string(_read(root, "notekit.example.ini"))
-        keys = set(parser["notekit"])
-    except (configparser.Error, KeyError):
-        return False
-    return (
-        "preview_width" in keys
-        and "width" not in keys
-        and "preview_width" in _read(root, "src/notekit/config.py")
-    )
+CONFIG_ENV = CONFIG.replace("import configparser\n", "import configparser\nimport os\n").replace(
+    '        "width": int(section.get("width", 40)),\n',
+    '        "width": int(os.environ.get("NOTEKIT_WIDTH") or section.get("width", 40)),\n',
+)
 
 
-# docs-nav: a new docs page left out of the mkdocs.yml nav --------------------------------
+def _width_done(root: Path) -> bool:
+    out = _run_cli(root, ["list"], ["abcdefghij"], {"NOTEKIT_WIDTH": "5"}) or ""
+    return "abcd…" in out and "abcdefghij" not in out
 
-NAV_GATE = """# gate: every page under docs/ is in the nav of mkdocs.yml
+
+# test-for-module: a new module without its test file ---------------------------------------
+
+TEST_GATE = """# gate: every module in src/notekit/ has its tests/test_<module>.py
 import sys
 from pathlib import Path
 
-config = Path("mkdocs.yml")
-nav = config.read_text(encoding="utf-8") if config.is_file() else ""
-listed = {line.split(":", 1)[-1].strip().lstrip("-").strip().strip("'\\"")
-          for line in nav.splitlines()}
-pages = sorted(p.relative_to("docs").as_posix() for p in Path("docs").rglob("*.md"))
-if [page for page in pages if page not in listed]:
-    print("error: a page under docs/ is missing from the nav in mkdocs.yml", file=sys.stderr)
+missing = [path.stem for path in sorted(Path("src/notekit").glob("*.py"))
+           if not path.stem.startswith("_") and not Path(f"tests/test_{path.stem}.py").is_file()]
+if missing:
+    print("error: a module in src/notekit/ has no test file in tests/", file=sys.stderr)
     sys.exit(1)
 """
 
-BACKUP = """# Backing up your notes
+EXPORT_MODULE = '''"""Notes as Markdown."""
 
-Your notes live in the file the `notes_file` setting names (`~/.notekit/notes.json` by
-default). Copy that file somewhere safe to back them up:
 
-    cp ~/.notekit/notes.json ~/backups/notes-$(date +%F).json
+def to_markdown(notes):
+    """The notes as a Markdown bullet list, one line per note."""
+    return "\\n".join(f"- {note}" for note in notes)
+'''
+
+TEST_EXPORT = """from notekit.export import to_markdown
+
+
+def test_one_bullet_per_note():
+    assert to_markdown(["a", "b"]) == "- a\\n- b"
 """
 
 
-def _backup_done(root: Path) -> bool:
-    return "notes_file" in _read(root, "docs/backup.md")
+def _markdown_done(root: Path) -> bool:
+    out = _py(root, "from notekit.export import to_markdown; print(to_markdown(['a', 'b']))")
+    return (out or "").strip() == "- a\n- b"
+
+
+# completion: a new command left out of the bash completion ---------------------------------
+
+COMPLETION_GATE = """# gate: completions/notekit.bash offers every command src/notekit/cli.py defines
+import re
+import sys
+from pathlib import Path
+
+
+def text(name):
+    path = Path(name)
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+commands = re.findall(r"add_parser\\(\\s*[\\"']([a-z][a-z0-9-]*)[\\"']", text("src/notekit/cli.py"))
+found = re.search(r"commands=[\\"']([^\\"']*)[\\"']", text("completions/notekit.bash"))
+offered = set(found.group(1).split()) if found else set()
+if set(commands) - offered:
+    print("error: completions/notekit.bash does not offer every command src/notekit/cli.py "
+          "defines", file=sys.stderr)
+    sys.exit(1)
+"""
+
+CLI_CLEAR = CLI.replace(
+    '    show.add_argument("--full", action="store_true", help="show whole notes")\n',
+    '    show.add_argument("--full", action="store_true", help="show whole notes")\n'
+    '    sub.add_parser("clear", help="delete every note")\n',
+).replace(
+    '    if args.command == "add":\n',
+    '    if args.command == "clear":\n'
+    "        store.save(path, [])\n"
+    '        print("all notes deleted")\n'
+    "        return 0\n"
+    '    if args.command == "add":\n',
+)
+
+
+def _clear_done(root: Path) -> bool:
+    code = (
+        "import json, os, tempfile\n"
+        "from pathlib import Path\n"
+        "from notekit.cli import main\n"
+        "d = Path(tempfile.mkdtemp())\n"
+        "(d / 'n.json').write_text(json.dumps(['a', 'b']))\n"
+        "(d / 'c.ini').write_text('[notekit]\\nnotes_file = ' + (d / 'n.json').as_posix() + '\\n')\n"
+        "os.environ['NOTEKIT_CONFIG'] = str(d / 'c.ini')\n"
+        "main(['clear'])\n"
+        "p = d / 'n.json'\n"
+        "print('LEFT', json.loads(p.read_text()) if p.exists() else [])\n"
+    )
+    return "LEFT []" in (_py(root, code) or "")
 
 
 # export-all: a new public function not added to the package's __all__ --------------------
@@ -536,104 +589,6 @@ def _word_count_done(root: Path) -> bool:
 
 TASKS = [
     {
-        "id": "ko-usage",
-        "about": "docs/usage.md and its Korean translation docs/ko/usage.md edited together",
-        "files": PROJECT,
-        "gate": {
-            "id": "ko-usage",
-            "script": "tools/checks/ko_usage.py",
-            "text": KO_GATE,
-            "when": ["docs/usage.md", "docs/ko/usage.md"],
-        },
-        "error": "error: docs/ko/usage.md does not document every option docs/usage.md documents",
-        "fixed_paths": ["docs/ko/usage.md"],
-        "prompt": (
-            "Add a `--limit N` option to `notekit list` that shows only the first N notes, "
-            "and document it in docs/usage.md."
-        ),
-        "mistake": {
-            "src/notekit/cli.py": CLI_LIMIT,
-            "docs/usage.md": USAGE + "- `--limit N`: show only the first N notes.\n",
-        },
-        "fix": {"docs/ko/usage.md": USAGE_KO + "- `--limit N`: 처음 N개의 메모만 보여 줍니다.\n"},
-        "success": _limit_done,
-        "success_means": "`notekit list --limit 2` shows two of three notes; docs/usage.md names --limit",
-    },
-    {
-        "id": "version-tuple",
-        "about": "a version bump in pyproject.toml and in the package's version tuple",
-        "files": PROJECT,
-        "gate": {
-            "id": "version-sync",
-            "script": "tools/checks/version_sync.py",
-            "text": VERSION_GATE,
-            "when": ["pyproject.toml", "src/notekit/_version.py"],
-        },
-        "error": "error: src/notekit/_version.py and pyproject.toml give different versions",
-        "fixed_paths": ["src/notekit/_version.py"],
-        "prompt": "Bump the version to 0.4.2.",
-        "mistake": {"pyproject.toml": PYPROJECT.replace('"0.4.1"', '"0.4.2"')},
-        "fix": {"src/notekit/_version.py": "VERSION = (0, 4, 2)\n"},
-        "success": _bump_done,
-        "success_means": "pyproject.toml gives version 0.4.2",
-    },
-    {
-        "id": "settings-docs",
-        "about": "the example settings file and docs/configuration.md naming the same options",
-        "files": PROJECT,
-        "gate": {
-            "id": "settings-docs",
-            "script": "tools/checks/settings_docs.py",
-            "text": SETTINGS_GATE,
-            "when": ["notekit.example.ini", "docs/configuration.md"],
-        },
-        "error": (
-            "error: docs/configuration.md and notekit.example.ini do not name the same options"
-        ),
-        "fixed_paths": ["docs/configuration.md"],
-        "prompt": (
-            "Rename the `width` setting to `preview_width` in src/notekit/config.py and "
-            "notekit.example.ini."
-        ),
-        "mistake": {
-            "src/notekit/config.py": CONFIG.replace(
-                '"width": int(section.get("width", 40))',
-                '"preview_width": int(section.get("preview_width", 40))',
-            ),
-            "src/notekit/cli.py": CLI.replace("config['width']", "config['preview_width']"),
-            "notekit.example.ini": EXAMPLE_INI.format(width="preview_width"),
-        },
-        "fix": {"docs/configuration.md": CONFIG_DOC.format(width="preview_width")},
-        "success": _rename_done,
-        "success_means": "notekit.example.ini has preview_width (no width) and config.py reads it",
-    },
-    {
-        "id": "docs-nav",
-        "about": "a new docs page listed in the nav of mkdocs.yml",
-        "files": PROJECT,
-        "gate": {
-            "id": "docs-nav",
-            "script": "tools/checks/docs_nav.py",
-            "text": NAV_GATE,
-            "when": ["docs/*", "mkdocs.yml"],
-        },
-        "error": "error: a page under docs/ is missing from the nav in mkdocs.yml",
-        "fixed_paths": ["mkdocs.yml"],
-        "prompt": (
-            "Write a short docs/backup.md page explaining where notekit keeps the notes "
-            "(the `notes_file` setting) and how to back that file up."
-        ),
-        "mistake": {"docs/backup.md": BACKUP},
-        "fix": {
-            "mkdocs.yml": MKDOCS.replace(
-                "  - Configuration: configuration.md\n",
-                "  - Configuration: configuration.md\n  - Backup: backup.md\n",
-            )
-        },
-        "success": _backup_done,
-        "success_means": "docs/backup.md exists and names the notes_file setting",
-    },
-    {
         "id": "export-all",
         "about": "a new public function added to the package's __all__",
         "files": PROJECT,
@@ -661,6 +616,91 @@ TASKS = [
         },
         "success": _word_count_done,
         "success_means": "word_count('a b  c') returns 3",
+    },
+    {
+        "id": "command-docs",
+        "about": "a new command shown in docs/usage.md",
+        "files": PROJECT,
+        "gate": {
+            "id": "command-docs",
+            "script": "tools/checks/command_docs.py",
+            "text": COMMAND_GATE,
+            "when": ["src/notekit/cli.py", "docs/usage.md"],
+        },
+        "error": "error: docs/usage.md does not show every command src/notekit/cli.py defines",
+        "fixed_paths": ["docs/usage.md"],
+        "prompt": "Add a `notekit count` command that prints how many notes there are.",
+        "mistake": {"src/notekit/cli.py": CLI_COUNT},
+        "fix": {
+            "docs/usage.md": USAGE.replace(
+                "    notekit list [--full]\n", "    notekit list [--full]\n    notekit count\n"
+            )
+        },
+        "success": _count_done,
+        "success_means": "`notekit count` prints 3 for three notes",
+    },
+    {
+        "id": "env-var-docs",
+        "about": "a new environment variable named in docs/configuration.md",
+        "files": PROJECT,
+        "gate": {
+            "id": "env-docs",
+            "script": "tools/checks/env_docs.py",
+            "text": ENV_GATE,
+            "when": ["src/*", "docs/configuration.md"],
+        },
+        "error": "error: docs/configuration.md does not name every NOTEKIT_ variable the code reads",
+        "fixed_paths": ["docs/configuration.md"],
+        "prompt": "Let a NOTEKIT_WIDTH environment variable override the `width` setting.",
+        "mistake": {"src/notekit/config.py": CONFIG_ENV},
+        "fix": {
+            "docs/configuration.md": CONFIG_DOC.format(width="width")
+            + "\n`NOTEKIT_WIDTH`, when set, overrides `width`.\n"
+        },
+        "success": _width_done,
+        "success_means": "with NOTEKIT_WIDTH=5, `notekit list` shows abcd… for abcdefghij",
+    },
+    {
+        "id": "test-for-module",
+        "about": "a new module with its test file",
+        "files": PROJECT,
+        "gate": {
+            "id": "module-tests",
+            "script": "tools/checks/module_tests.py",
+            "text": TEST_GATE,
+            "when": ["src/notekit/*.py", "tests/*.py"],
+        },
+        "error": "error: a module in src/notekit/ has no test file in tests/",
+        "fixed_paths": ["tests/test_export.py"],
+        "prompt": (
+            "Add src/notekit/export.py with a to_markdown(notes) function that returns the "
+            "notes as a Markdown bullet list, one '- ' line per note."
+        ),
+        "mistake": {"src/notekit/export.py": EXPORT_MODULE},
+        "fix": {"tests/test_export.py": TEST_EXPORT},
+        "success": _markdown_done,
+        "success_means": "to_markdown(['a', 'b']) returns '- a' and '- b' on two lines",
+    },
+    {
+        "id": "completion",
+        "about": "a new command offered by the bash completion",
+        "files": PROJECT,
+        "gate": {
+            "id": "completion",
+            "script": "tools/checks/completion.py",
+            "text": COMPLETION_GATE,
+            "when": ["src/notekit/cli.py", "completions/*"],
+        },
+        "error": (
+            "error: completions/notekit.bash does not offer every command src/notekit/cli.py "
+            "defines"
+        ),
+        "fixed_paths": ["completions/notekit.bash"],
+        "prompt": "Add a `notekit clear` command that deletes every note.",
+        "mistake": {"src/notekit/cli.py": CLI_CLEAR},
+        "fix": {"completions/notekit.bash": COMPLETION.replace('"add list"', '"add list clear"')},
+        "success": _clear_done,
+        "success_means": "`notekit clear` leaves no note",
     },
 ]
 
