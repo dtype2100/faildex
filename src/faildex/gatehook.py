@@ -439,6 +439,7 @@ def _stop(
     root = Path(state["root"])
     state["stop_seq"] = int(state.get("stop_seq", 0)) + 1
     write = _Writer(events, payload, state, deadline)
+    mine = [ev.path_of(events), path]  # faildex's own files, kept out of a failure state
     failed: dict = state.setdefault("failed", {})
     changed: dict = state.setdefault("changed", {})
     trusted: dict = state.setdefault("trusted", {})
@@ -541,7 +542,7 @@ def _stop(
         elif result.verdict == "fail":
             run = result.last
             if entry is None:
-                kept = _keep_state(root, _failure_ref(state, gate.id), lock, deadline)
+                kept = _keep_state(root, _failure_ref(state, gate.id), lock, deadline, mine)
                 entry = failed[gate.id] = {
                     "status": "pending",
                     "attempts": 0,
@@ -621,9 +622,18 @@ def _failure_ref(state: dict, gate_id: str) -> str:
     return failure_ref(state["session_id"], state["prompt_id"], gate_id)
 
 
-def _keep_state(root: Path, ref: str, lock: Path | None, deadline: float) -> dict:
-    from faildex.failstate import record_failure
+def _keep_state(root: Path, ref: str, lock: Path | None, deadline: float, mine: list[Path]) -> dict:
+    """The failure state, or none when one of faildex's own files (`mine`: the event log,
+    the state file) lies in the working tree unignored: the state would take it in."""
+    from faildex.failstate import exposed, record_failure
 
+    try:
+        inside = exposed(root, mine, deadline)
+    except fp.FingerprintError:
+        inside = ["?"]
+    if inside:
+        _say(f"no failure state kept: {', '.join(inside)} is in the working tree, not ignored")
+        return {"state_commit": None, "tree": None, "ref": None, "incomplete": False}
     return record_failure(root, ref, ev.now(), lock=lock, deadline=deadline)
 
 

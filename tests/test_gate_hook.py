@@ -853,3 +853,39 @@ def test_a_stop_starting_in_the_same_clock_tick_as_the_last_one_ended_still_runs
     session.readme("BAD again\n")
     out = gatehook.stop(payload("Stop", repo), started=state["stop_done"])
     assert json.loads(out)["decision"] == "block"
+
+
+# Review round 2 ------------------------------------------------------------------------------
+
+
+def test_an_event_log_inside_the_project_and_not_ignored_keeps_no_failure_state(
+    repo, monkeypatch, capsys
+):
+    log = repo / "notes" / "events.jsonl"
+    log.parent.mkdir()
+    log.write_text('{"v": 1, "event": "finding", "text": "a reviewer said so"}\n', encoding="utf-8")
+    run = Session(repo, monkeypatch, capsys, "--events", str(log))
+    run.prompt()
+    run.readme("BAD\n")
+    assert run.stop()["decision"] == "block"  # the block stands
+    (failed,) = [e for e in events(log) if e["event"] == "gate_failed"]
+    assert (failed["state_commit"], failed["tree"], failed["ref"]) == (None, None, None)
+    assert faildex_refs(repo) == []
+
+
+def test_an_ignored_event_log_inside_the_project_stays_out_of_the_failure_state(
+    repo, monkeypatch, capsys
+):
+    from gatekit import git
+
+    (repo / ".gitignore").write_text("notes/\n", encoding="utf-8")
+    log = repo / "notes" / "events.jsonl"
+    log.parent.mkdir()
+    run = Session(repo, monkeypatch, capsys, "--events", str(log))
+    run.prompt()
+    run.readme("BAD\n")
+    assert run.stop()["decision"] == "block"
+    (failed,) = [e for e in events(log) if e["event"] == "gate_failed"]
+    assert failed["state_commit"]
+    files = git(repo, "ls-tree", "-r", "--name-only", failed["state_commit"]).splitlines()
+    assert "README.md" in files and not any(f.startswith("notes/") for f in files)
