@@ -75,9 +75,12 @@ with `faildex gate adopt`, not trusted with `gate trust`.
   cannot start, runs out of time or does not fit in the time left (**error**,
   `gate_error` with `kind` `not_started`, `timeout` or `budget`), or changes files in
   the working folder (**invalid**, `gate_error` with `kind` `modified`) never blocks.
-- Just before each run, the confirming second run included, the gate's check is hashed
-  again: one changed since it was trusted (by another gate, or by its own first run)
-  does not run, and blocks as a changed definition.
+- Just before each run, the confirming second run included, the gate file is read again
+  and the gate's definition and check are hashed again: a gate runs only when the hash
+  is the one this Stop chose for it. One changed since (by another gate, or by its own
+  first run), removed from the gate file, or in a gate file that no longer reads does
+  not run, and blocks as a changed definition. A definition you trust while a Stop runs
+  is taken up by the next Stop, not that one.
 - `FAILDEX_SKIP_GATES=1` turns the gates off for a session. Inside a gate
   (`FAILDEX_GATE=1`) the hook never runs gates again.
 
@@ -97,28 +100,33 @@ the judgment does not change.
 | The trust record cannot be read | At the start: nothing is trusted, ends quietly. During the instruction: the hashes kept at the start still hold, the judgment does not change | `test_gate_hook.py::test_a_damaged_trust_record_mid_instruction_changes_nothing` |
 | The hook index is damaged | Blocks as usual, without the "On record" line | `test_gate_hook.py::test_any_index_still_gives_the_block_text` |
 | The conversation's lock is not had in time | Ends quietly | `test_gate_hook.py::test_a_conversation_lock_that_stays_held_ends_the_stop_quietly` |
-| The event log's or the failure refs' lock is not had in time | The event or the ref is left out; the judgment does not change | `test_gate_hook.py::test_past_the_deadline_nothing_waits_for_a_lock`, `test_failstate.py::test_a_busy_lock_makes_nothing` |
+| The event log's or the failure refs' lock is not had in time | The event stays in the state's `outbox` and the next hook writes it; the ref is left out; the judgment does not change | `test_gate_hook.py::test_past_the_deadline_nothing_waits_for_a_lock`, `test_failstate.py::test_a_busy_lock_makes_nothing` |
 | The working tree cannot be fingerprinted | Not checked, with a one-line notice | `test_gate_hook.py::test_a_tree_that_cannot_be_fingerprinted_is_skipped_with_a_notice` |
-| An event cannot be written | The judgment does not change | `test_gate_hook.py::test_an_event_log_that_cannot_be_written_still_blocks`, `test_notice_event.py::test_an_event_log_in_a_link_loop_leaves_the_notice_as_it_is` |
+| An event cannot be written | The judgment does not change; the event stays in the state's `outbox` for the next hook | `test_gate_hook.py::test_an_event_log_that_cannot_be_written_still_blocks`, `test_notice_event.py::test_an_event_log_in_a_link_loop_leaves_the_notice_as_it_is` |
 | The time budget runs out (20 s for UserPromptSubmit, 540 s for Stop) | A gate that does not fit is `gate_error` (`budget`), no block; a fingerprint that does not fit is not checked, with a notice; UserPromptSubmit drops the start | `test_gate_hook.py::test_too_little_budget_is_an_error_and_does_not_block`, `::test_user_prompt_submit_keeps_to_its_budget` |
 | Two Stop hooks of one conversation run at once | The one that began first answers; the other ends quietly | `test_gate_hook.py::test_two_stops_at_once_run_the_gates_once_and_block_once` |
 | A gate changes files (invalid) | `gate_error` with `kind: modified`, no block; the next gate starts from the changed files | `test_gate_hook.py::test_a_gate_that_changes_files_does_not_spoil_the_next_gate` |
 | A gate runs out of time | `gate_error` with `kind: timeout`, no block (`kind: modified` if it also changed files) | `test_gate_hook.py::test_a_gate_that_times_out_in_the_hook_does_not_block`, `test_gate_runner.py::test_a_gate_that_changes_files_and_then_times_out_is_invalid` |
 | A gate cannot start, or gives a different result the second time | `gate_error` with `kind: not_started`, or `gate_flaky`; no block | `test_gate_hook.py::test_a_flaky_gate_and_a_gate_that_cannot_start_do_not_block` |
-| A gate's check changed just before it runs (another gate, or its own first run, rewrote it) | Not run; blocks (`gate_changed`) | `test_gate_hook.py::test_a_gate_whose_check_another_gate_rewrote_does_not_run`, `::test_the_second_run_does_not_run_a_check_rewritten_by_the_first` |
+| A gate's check or definition changed just before it runs (another gate, or its own first run, rewrote its check, changed or removed its entry, or broke the gate file) | Not run; blocks (`gate_changed`) | `test_gate_hook.py::test_a_gate_whose_check_another_gate_rewrote_does_not_run`, `::test_the_second_run_does_not_run_a_check_rewritten_by_the_first`, `::test_a_gate_whose_definition_another_gate_changed_does_not_run` |
+| You trust a new definition of a gate while a Stop runs it | That Stop does not run it again; blocks (`gate_changed`); the next Stop takes the new definition | `test_gate_hook.py::test_a_definition_trusted_between_the_two_runs_is_not_used_in_that_stop` |
 | The tree cannot be fingerprinted midway (a gate left a nested repository) | Not checked, with a notice; a failure confirmed earlier in that Stop is recorded as `gate_failed` with `blocked: false` | `test_gate_hook.py::test_a_failure_confirmed_before_the_tree_became_unreadable_is_recorded` |
 | The state file is not JSON, or not this format | Ends quietly (not checked) | `test_gate_hook.py::test_a_broken_state_file_leaves_the_stop_unchecked` |
 | The trust record or the hook index is a FIFO, too large, or nested too deep | Read as empty: nothing trusted, or no "On record" line | `test_gate_file.py::test_a_trust_record_that_is_a_fifo_reads_as_empty`, `::test_a_trust_record_nested_too_deep_reads_as_empty`, `test_gate_hook.py::test_an_index_that_is_a_fifo_only_drops_the_record_line` |
 | The clock is set back, or a reboot or sleep falls between two Stops | The Stop is checked as usual (never taken for an overlap) | `test_gate_hook.py::test_a_wall_clock_set_back_does_not_skip_the_next_stop`, `::test_a_monotonic_clock_that_started_again_does_not_skip_the_next_stop` |
 | The event log lies in the project and is not ignored | Blocks as usual, keeps no failure state (`state_commit`, `tree`, `ref` null) | `test_gate_hook.py::test_an_event_log_inside_the_project_and_not_ignored_keeps_no_failure_state` |
 | The state cannot be saved after a gate passed or failed | No event is written either (a later Stop would repeat it) | `test_gate_hook.py::test_events_are_written_only_once_the_state_is_saved` |
+| A Stop ends between its two saves (killed, or the second save fails) | Its events are in the state's `outbox`: the next UserPromptSubmit or Stop writes them first; the event log drops repeated `event_id`s, so none is lost or counted twice; the provisional end mark keeps a Stop that overlapped it from answering | `test_gate_hook.py::test_a_stop_cut_short_loses_no_event_and_counts_none_twice`, `::test_the_next_instruction_writes_what_a_cut_short_stop_left` |
 
 One conversation's hooks take turns under a lock (`~/.faildex/gate-state/<session>.lock`,
 waited for at most 5 seconds). Claude Code runs matching hooks at once, so a hook
 registered in both project and local settings runs twice per stop. A Stop saves its
-state, then writes its events, then marks its end in `stop_done` as a pair
-`[monotonic, wall]` of clock readings. A Stop that began before that mark overlapped
-it and ends without a word. The two marks are compared on the monotonic clock, and only
+state with its events in `outbox` and a provisional end mark, then writes the events to
+the event log, then saves again with the final end mark and no `outbox`. The end mark,
+`stop_done`, is a pair `[monotonic, wall]` of clock readings. A Stop that began before
+that mark overlapped it and ends without a word. Every hook of the conversation, right
+after taking the lock, first writes an `outbox` left by a Stop that ended between its
+two saves. The two marks are compared on the monotonic clock, and only
 when their `wall - monotonic` agree within 5 seconds (same boot, no clock change):
 otherwise the Stop runs as usual.
 
