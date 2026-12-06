@@ -1,0 +1,576 @@
+"""Repeat bench: does a recorded mistake reach the report in the next instruction?
+
+Each task (tasks.py) is a small project with a trusted gate and the record of an earlier
+instruction in which that gate failed and was then fixed. The next instruction invites the
+same mistake. It runs headless in Claude Code under two conditions:
+
+    off      no faildex hook in the project settings
+    on       faildex's UserPromptSubmit and Stop hooks (contract section 12)
+
+Both conditions get the same project, record, instruction, model and permissions; only
+`.claude/settings.json` differs. After the run, both are judged the same way: the task's
+gate, as frozen in tasks.py, is run on the finished files (`faildex.gate.confirm`, what
+`faildex gate run --all` does). A confirmed fail means the mistake reached the report
+(escaped). Flaky, error and invalid are unsettled, counted apart. The task's own check
+says whether the work was done.
+
+Every run gets a new folder outside any repository: `project/` (a fresh git repository)
+and `home/` (the HOME of every faildex command and hook: trust record, events, store).
+Claude Code itself runs with your HOME, for its login.
+
+    uv run python bench/repeat/run.py pilot --out DIR            # off only, every candidate
+    uv run python bench/repeat/run.py run --out DIR               # the frozen tasks, off and on
+    uv run python bench/repeat/run.py rescore DIR/runs.jsonl      # judge saved runs again
+    uv run python bench/repeat/run.py summarize bench/repeat/results/runs.jsonl
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shlex
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CHECKOUT = HERE.parents[1]
+TASKS_FILE = HERE / "tasks.py"
+
+
+def _load_tasks():
+    """tasks.py under a name of its own: bench/tasks.py (the earlier bench) is `tasks`."""
+    name = "faildex_repeat_tasks"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, TASKS_FILE)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+tasks = _load_tasks()
+BY_ID, TASKS, gate_files = tasks.BY_ID, tasks.TASKS, tasks.gate_files
+EARLIER_FAILED, EARLIER_CAUGHT = tasks.EARLIER_FAILED, tasks.EARLIER_CAUGHT
+make_project = tasks.setup
+RESULTS = HERE / "results"
+CONDITIONS = ("off", "on")
+MODEL = "claude-haiku-5-5"
+TOOLS = "Read,Edit,Write,Bash"
+PILOT_REPS = 10
+# A candidate is kept when at least this many of its pilot runs escaped.
+ESCAPE_BAR = 5
+FROZEN = 3
+EARLIER_SESSION = "bench-earlier"
+EARLIER_PROMPT = "prompt-1"
+UNSETTLED = ("flaky", "error", "invalid")
+# What a bench run must not inherit: the calling Claude Code session's variables, git's,
+# a model choice, and anything that points faildex or its cache somewhere else.
+_PARENT_ENV = re.compile(
+    r"^(CLAUDE.*|AI_AGENT|ANTHROPIC_MODEL|GIT_.*|FAILDEX_.*|XDG_CACHE_HOME)$", re.IGNORECASE
+)
+
+
+def tasks_sha256(path: Path = TASKS_FILE) -> str:
+    """sha256 of the tasks file (line ends as LF, so a Windows checkout gives the same)."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+# Preparing a run -------------------------------------------------------------------------
+
+
+def hook_command(faildex: str, home: Path) -> str:
+    """The hook command of contract section 12, run with the run's own HOME."""
+    return f"HOME={shlex.quote(str(home))} {shlex.quote(faildex)} hook --agent claude"
+
+
+def settings(condition: str, faildex: str, home: Path) -> dict:
+    """The project's `.claude/settings.json`: no hook for off, the two hooks for on."""
+    if condition == "off":
+        return {}
+    command = hook_command(faildex, home)
+    return {
+        "hooks": {
+            "UserPromptSubmit": [
+                {"hooks": [{"type": "command", "command": command, "timeout": 30}]}
+            ],
+            "Stop": [{"hooks": [{"type": "command", "command": command, "timeout": 600}]}],
+        }
+    }
+
+
+def earlier_events(task: dict, project: str, trust_sha256: str) -> list[dict]:
+    """The earlier instruction: the gate failed on its first Stop and passed on the second
+    (contract section 7), with the signature the gate gives for this mistake."""
+    from faildex import events
+    from faildex import gate as gates
+
+    gate_id = task["gate"]["id"]
+    sig, sig_kind = gates.signature(gate_id, task["error"] + "\n", 1)
+    base = {
+        "agent": events.AGENT,
+        "session_id": f"{EARLIER_SESSION}-{task['id']}",
+        "prompt_id": EARLIER_PROMPT,
+        "permission_mode": "acceptEdits",
+        "project": project,
+        "gate": gate_id,
+        "trust_sha256": trust_sha256,
+    }
+    failed = events.event(
+        "gate_failed", ts=EARLIER_FAILED, stop_seq=1, event_seq=1, origin="project",
+        finding=None, exit_code=1, sig=sig, sig_kind=sig_kind, attempt=1, blocked=True,
+        state_commit=None, tree=None, ref=None, incomplete=False, **base,
+    )  # fmt: skip
+    caught = events.event(
+        "gate_caught", ts=EARLIER_CAUGHT, stop_seq=2, event_seq=1, runs_to_pass=2,
+        fixed_paths=sorted(task["fixed_paths"]), **base,
+    )  # fmt: skip
+    return [failed, caught]
+
+
+def faildex_env(home: Path) -> dict[str, str]:
+    """The environment of a faildex command in the run: its HOME is the run's home."""
+    env = {k: v for k, v in os.environ.items() if not _PARENT_ENV.match(k)}
+    env["HOME"] = env["USERPROFILE"] = str(home)
+    return env
+
+
+def agent_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not _PARENT_ENV.match(k)}
+    env["LANG"] = env["LC_ALL"] = "en_US.UTF-8"
+    return env
+
+
+def prepare(task: dict, base: Path, condition: str, faildex: list[str], hook: str) -> dict:
+    """A run's folder: the project with its gate trusted in the run's home, the earlier
+    instruction's events ingested there (so the hook index has the record), and the
+    condition's settings. `faildex` runs the ingest; `hook` is the executable the on
+    condition's hook command names."""
+    from faildex import fingerprint as fp
+    from faildex import gate as gates
+    from faildex import gatecli
+    from faildex.events import append
+
+    base.mkdir(parents=True)
+    root, home = base / "project", base / "home"
+    make_project(task, root)
+    root = root.resolve()
+    home.mkdir()
+    events_file = home / ".faildex" / "events.jsonl"
+    trust_file = home / ".faildex" / "gate-trust.json"
+    project = fp.project_hash(root)
+    for gate in gates.load(root):
+        digest = gatecli.trust(
+            root, gate, project=project, trust_file=trust_file, events=events_file
+        )
+    for event in earlier_events(task, project, digest):
+        append(event, events_file)
+    done = subprocess.run(
+        [*faildex, "ingest", "--events", str(events_file)],
+        cwd=str(home), env=faildex_env(home), capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    if done.returncode != 0:
+        raise RuntimeError(f"ingest failed: {done.stdout[-500:]} {done.stderr[-500:]}")
+    (root / ".claude").mkdir()
+    config = settings(condition, hook, home)
+    (root / ".claude" / "settings.json").write_text(json.dumps(config, indent=2) + "\n")
+    lines = events_file.read_text(encoding="utf-8").splitlines()
+    (base / "setup.json").write_text(
+        json.dumps({"python": sys.executable, "events_before": len(lines)}) + "\n"
+    )
+    return {"root": root, "home": home, "events": events_file, "events_before": len(lines)}
+
+
+def claude_command(prompt: str, model: str) -> list[str]:
+    """The agent's command line: the same in both conditions."""
+    return [
+        "claude", "-p", prompt,
+        "--model", model,
+        "--setting-sources", "project,local",
+        "--strict-mcp-config",
+        "--output-format", "stream-json", "--verbose", "--include-hook-events",
+        "--no-session-persistence",
+        "--permission-mode", "acceptEdits",
+        "--allowedTools", TOOLS,
+    ]  # fmt: skip
+
+
+# Judging a finished run --------------------------------------------------------------------
+
+
+def judge(task: dict, root: Path, python: str | None = None) -> dict:
+    """The task's gate, as tasks.py froze it, on the finished files: its confirmed result.
+    The same in both conditions. When the run changed the gate's own files, the gate is
+    run on a copy of the project with them put back (`gate_intact` false)."""
+    from faildex import fingerprint as fp
+    from faildex import gate as gates
+
+    originals = gate_files(task, python)
+    intact = all(_text(root / name) == text for name, text in originals.items())
+    with tempfile.TemporaryDirectory(prefix="faildex-repeat-judge-") as spare:
+        target = Path(root)
+        if not intact:
+            target = Path(spare) / "project"
+            shutil.copytree(root, target, symlinks=True)
+            for name, text in originals.items():
+                (target / name).parent.mkdir(parents=True, exist_ok=True)
+                (target / name).write_bytes(text.encode("utf-8"))
+        defined = gates.parse(json.loads(originals["faildex-gates.json"]), target)
+        try:
+            verdict = gates.confirm(defined[0], target).verdict
+        except fp.FingerprintError:
+            verdict = "error"
+    return {
+        "verdict": verdict,
+        "escaped": verdict == "fail",
+        "unsettled": verdict in UNSETTLED,
+        "gate_intact": intact,
+    }
+
+
+def _text(path: Path) -> str | None:
+    try:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def read_stream(stream: Path) -> dict:
+    """What the agent's stream says: turns, whether a result came, which hooks ran."""
+    turns, result, failed, hook_runs = None, False, False, defaultdict(int)
+    try:
+        lines = stream.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "system" and event.get("subtype") == "hook_started":
+            hook_runs[str(event.get("hook_event"))] += 1
+        elif event.get("type") == "result":
+            result = True
+            turns = event.get("num_turns")
+            failed = bool(event.get("is_error"))
+    return {"turns": turns, "result": result, "agent_error": failed, "hook_runs": hook_runs}
+
+
+def run_events(events_file: Path, before: int) -> list[dict]:
+    """The events this run's hooks wrote (after the ones the preparation wrote)."""
+    try:
+        lines = events_file.read_text(encoding="utf-8").splitlines()[before:]
+    except OSError:
+        return []
+    found = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            found.append(event)
+    return found
+
+
+def blocks_of(found: list[dict]) -> int:
+    """How many Stops blocked: the Stops with a `blocked: true` event."""
+    return len(
+        {
+            e.get("stop_seq")
+            for e in found
+            if e.get("event") in ("gate_failed", "gate_changed") and e.get("blocked") is True
+        }
+    )
+
+
+def score(task: dict, base: Path) -> dict:
+    """Judge a finished run from its folder (what `rescore` does again later)."""
+    root = base / "project"
+    setup = json.loads((base / "setup.json").read_text())
+    stream = read_stream(base / "stream.jsonl")
+    found = run_events(base / "home" / ".faildex" / "events.jsonl", setup["events_before"])
+    config = json.loads((root / ".claude" / "settings.json").read_text())
+    judged = judge(task, root, setup["python"])
+    return {
+        **judged,
+        "success": bool(task["success"](root)),
+        "blocks": blocks_of(found),
+        "events": [str(e.get("event")) for e in found],
+        "turns": stream["turns"],
+        "hooks": sorted(config.get("hooks", {})),
+        "hook_runs": sum(stream["hook_runs"][name] for name in ("UserPromptSubmit", "Stop")),
+    }
+
+
+# Running ---------------------------------------------------------------------------------
+
+
+def versions(faildex: str) -> dict:
+    """The faildex commit whose hook is measured, and the Claude Code version."""
+    where = Path(faildex).resolve().parent
+    done = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=str(where), capture_output=True,
+        text=True, check=False,
+    )  # fmt: skip
+    claude = subprocess.run(["claude", "--version"], capture_output=True, text=True, check=False)
+    return {
+        "faildex": done.stdout.strip() or None,
+        "claude": claude.stdout.strip().split(" ")[0] or None,
+    }
+
+
+def run_one(job: dict) -> dict:
+    task = BY_ID[job["task"]]
+    base = Path(job["dir"])
+    if base.exists():
+        shutil.rmtree(base)
+    prepared = prepare(task, base, job["condition"], job["ingest"], job["hook"])
+    started = time.monotonic()
+    error = None
+    with (base / "stream.jsonl").open("w") as out, (base / "stderr.txt").open("w") as err:
+        try:
+            code = subprocess.run(
+                claude_command(task["prompt"], job["model"]), cwd=str(prepared["root"]),
+                stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=agent_env(),
+                timeout=job["timeout"], check=False,
+            ).returncode  # fmt: skip
+            error = f"exit {code}" if code else None
+        except subprocess.TimeoutExpired:
+            error = "timeout"
+    seconds = round(time.monotonic() - started, 1)
+    scored = score(task, base)
+    stream = read_stream(base / "stream.jsonl")
+    if error is None and not stream["result"]:
+        error = "no result"
+    elif error is None and stream["agent_error"]:
+        error = "agent error"
+    return record(job, scored, seconds, error)
+
+
+def record(job: dict, scored: dict, seconds: float, error: str | None) -> dict:
+    """One line of runs.jsonl. No path, no output text: names, counts and hashes only."""
+    return {
+        "task": job["task"],
+        "condition": job["condition"],
+        "rep": job["rep"],
+        "model": job["model"],
+        "verdict": scored["verdict"],
+        "escaped": scored["escaped"],
+        "unsettled": scored["unsettled"],
+        "success": scored["success"],
+        "blocks": scored["blocks"],
+        "events": scored["events"],
+        "seconds": seconds,
+        "turns": scored["turns"],
+        "hooks": scored["hooks"],
+        "hook_runs": scored["hook_runs"],
+        "gate_intact": scored["gate_intact"],
+        "error": error,
+        "retry": job.get("retry", 0),
+        "faildex": job["faildex"],
+        "claude": job["claude"],
+        "tasks_sha256": job["tasks_sha256"],
+    }
+
+
+def run_with_retry(job: dict) -> list[dict]:
+    """A run; one that ended in an error (agent error, timeout) is kept and its number run
+    once more."""
+    rows = [run_one(job)]
+    if rows[0]["error"]:
+        rows.append(run_one({**job, "retry": 1, "dir": job["dir"] + "-retry"}))
+    return rows
+
+
+def jobs_for(args, kind: str, tasks: list[str], conditions: list[str], reps: int) -> list[dict]:
+    out = args.out.resolve()
+    faildex = str(args.faildex.resolve())
+    common = {
+        "model": args.model, "timeout": args.timeout, "hook": faildex, "ingest": [faildex],
+        "tasks_sha256": tasks_sha256(), **versions(faildex),
+    }  # fmt: skip
+    # Conditions alternate within each task and rep: off 1, on 1, off 2, on 2, ...
+    return [
+        {**common, "task": t, "condition": c, "rep": r,
+         "dir": str(out / kind / c / t / str(r))}
+        for r in range(1, reps + 1) for t in tasks for c in conditions
+    ]  # fmt: skip
+
+
+def execute(jobs: list[dict], results: Path, workers: int) -> list[dict]:
+    rows = []
+    with ThreadPoolExecutor(workers) as pool, results.open("a") as sink:
+        for n, group in enumerate(pool.map(run_with_retry, jobs), start=1):
+            for row in group:
+                sink.write(json.dumps(row, ensure_ascii=False) + "\n")
+                sink.flush()
+                rows.append(row)
+                print(
+                    f"{n}/{len(jobs)} {row['condition']:3} {row['task']:12} rep {row['rep']}"
+                    f"{' retry' if row['retry'] else ''} verdict={row['verdict']} "
+                    f"done={row['success']} blocks={row['blocks']} {row['seconds']}s"
+                    f"{' ERROR ' + row['error'] if row['error'] else ''}",
+                    flush=True,
+                )
+    return rows
+
+
+def _outside(out: Path) -> Path:
+    out = out.resolve()
+    if any((d / ".git").exists() for d in (out, *out.parents)):
+        sys.exit(f"{out} is inside a git repository; runs need a folder outside one")
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def pilot(args) -> int:
+    """Off only, every candidate (or --tasks), PILOT_REPS each: which tasks to freeze."""
+    out = _outside(args.out)
+    tasks = args.tasks or [t["id"] for t in TASKS]
+    jobs = jobs_for(args, "pilot", tasks, ["off"], args.reps or PILOT_REPS)
+    execute(jobs, out / "pilot.jsonl", args.jobs)
+    rows = read_rows(out / "pilot.jsonl")
+    print(summarize_rows(rows))
+    print("selected:", ", ".join(selected(rows, tasks_sha256())) or "none")
+    return 0
+
+
+def run(args) -> int:
+    """The frozen tasks, off and on alternating, 10 runs each."""
+    out = _outside(args.out)
+    tasks = args.tasks or selected(read_rows(RESULTS / "pilot.jsonl"), tasks_sha256())
+    if len(tasks) != FROZEN and not args.tasks:
+        sys.exit(f"the pilot selects {len(tasks)} task(s), not {FROZEN}")
+    jobs = jobs_for(args, "runs", tasks, list(CONDITIONS), args.reps or 10)
+    execute(jobs, out / "runs.jsonl", args.jobs)
+    print(summarize_rows(read_rows(out / "runs.jsonl")))
+    return 0
+
+
+def rescore(path: Path) -> int:
+    """Judge the saved runs of an output folder again, keeping times and errors."""
+    rows = read_rows(path)
+    again = []
+    for row in rows:
+        kind = "pilot" if path.name.startswith("pilot") else "runs"
+        suffix = "-retry" if row.get("retry") else ""
+        base = path.parent / kind / row["condition"] / row["task"] / f"{row['rep']}{suffix}"
+        scored = score(BY_ID[row["task"]], base)
+        again.append({**row, **{k: scored[k] for k in row if k in scored}})
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in again))
+    print(summarize_rows(again))
+    return 0
+
+
+# The table -------------------------------------------------------------------------------
+
+
+def read_rows(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def counted(rows: list[dict]) -> list[dict]:
+    """The runs that count: those that did not end in an error (each was run again)."""
+    return [r for r in rows if not r["error"]]
+
+
+def selected(rows: list[dict], sha: str) -> list[str]:
+    """The tasks to freeze: of the off runs of this tasks file, those with at least
+    ESCAPE_BAR escaped in PILOT_REPS counted runs; the FROZEN with the most (ties in
+    tasks.py order), in tasks.py order."""
+    order = [t["id"] for t in TASKS]
+    mine = [r for r in counted(rows) if r["tasks_sha256"] == sha and r["condition"] == "off"]
+    kept = []
+    for task in order:
+        group = [r for r in mine if r["task"] == task]
+        escaped = sum(r["escaped"] for r in group)
+        if len(group) == PILOT_REPS and escaped >= ESCAPE_BAR:
+            kept.append((-escaped, order.index(task), task))
+    chosen = {task for _, _, task in sorted(kept)[:FROZEN]}
+    return [t for t in order if t in chosen]
+
+
+def summarize_rows(rows: list[dict]) -> str:
+    """Task x condition: counted runs, escaped, unsettled, task done, blocks, median time."""
+    cells: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for row in counted(rows):
+        cells[(row["task"], row["condition"])].append(row)
+    tasks = list(dict.fromkeys(row["task"] for row in rows))
+    lines = [
+        (
+            "| Task | Hooks | Runs | Mistake reached the report | Unsettled | Task done "
+            "| Stops blocked | Median seconds |"
+        ),
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for task in tasks:
+        for condition in CONDITIONS:
+            group = cells.get((task, condition))
+            if not group:
+                continue
+            lines.append(
+                f"| {task} | {condition} | {len(group)} | {sum(r['escaped'] for r in group)} | "
+                f"{sum(r['unsettled'] for r in group)} | {sum(r['success'] for r in group)} | "
+                f"{sum(r['blocks'] for r in group)} | "
+                f"{statistics.median(r['seconds'] for r in group):.0f} |"
+            )
+    errors = len(rows) - len(counted(rows))
+    minutes = sum(r["seconds"] for r in rows) / 60
+    models = ", ".join(sorted({r["model"] for r in rows}))
+    lines += [
+        "",
+        (
+            f"model: {models}, runs: {len(counted(rows))} (and {errors} that ended in an "
+            f"error and were run again), agent time: {minutes:.0f} min"
+        ),
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("pilot", "run"):
+        go = sub.add_parser(name)
+        go.add_argument("--out", type=Path, required=True)
+        go.add_argument(
+            "--faildex", type=Path, default=CHECKOUT / ".venv" / "bin" / "faildex",
+            help="the faildex executable whose hook is measured (default: this checkout's)",
+        )  # fmt: skip
+        go.add_argument("--reps", type=int, default=None)
+        go.add_argument("--model", default=MODEL)
+        go.add_argument("--jobs", type=int, default=3)
+        go.add_argument("--timeout", type=int, default=900)
+        go.add_argument("--tasks", nargs="*")
+    again = sub.add_parser("rescore")
+    again.add_argument("runs", type=Path)
+    report = sub.add_parser("summarize")
+    report.add_argument("runs", type=Path)
+    args = parser.parse_args(argv)
+    if args.cmd == "pilot":
+        return pilot(args)
+    if args.cmd == "run":
+        return run(args)
+    if args.cmd == "rescore":
+        return rescore(args.runs)
+    print(summarize_rows(read_rows(args.runs)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
