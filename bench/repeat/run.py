@@ -27,6 +27,7 @@ Claude Code itself runs with your HOME, for its login.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -65,30 +66,75 @@ EARLIER_FAILED, EARLIER_CAUGHT = tasks.EARLIER_FAILED, tasks.EARLIER_CAUGHT
 make_project = tasks.setup
 
 
-def isolated_git(root: Path, *args: str) -> str:
-    """`tasks.git` without the caller's git settings: no global or system config (so no
-    `core.hooksPath`, `init.templateDir` or filter of theirs), an empty template and an
-    empty hooks folder. Every git call of the preparation (`tasks.setup`) goes through
-    this, so the caller's own git hooks never run on a bench repository. tasks.py is
-    frozen, so it is put in place here rather than changed there."""
+@contextlib.contextmanager
+def controlled_git():
+    """The environment of every git command the bench itself runs (preparing, the project
+    key, the judge's fingerprints): none of the caller's git settings (an empty HOME and
+    XDG_CONFIG_HOME, empty global and system config), an empty template, and on top
+    `core.hooksPath` an empty folder, `core.fsmonitor` false and `core.excludesFile` an
+    empty file. `os.environ` is not changed; each call gets its own copy."""
     with tempfile.TemporaryDirectory(prefix="faildex-repeat-git-") as empty:
-        config = Path(empty) / "gitconfig"
-        config.write_bytes(b"")
-        (Path(empty) / "hooks").mkdir()
-        (Path(empty) / "template").mkdir()
+        place = Path(empty)
+        nothing = place / "nothing"
+        nothing.write_bytes(b"")
+        (place / "hooks").mkdir()
+        (place / "template").mkdir()
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
         env.update(
             HOME=empty, USERPROFILE=empty, XDG_CONFIG_HOME=empty,
-            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(config),
-            GIT_TEMPLATE_DIR=str(Path(empty) / "template"),
+            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_SYSTEM=str(nothing),
+            GIT_CONFIG_GLOBAL=str(nothing), GIT_TEMPLATE_DIR=str(place / "template"),
+            GIT_CONFIG_COUNT="3",
+            GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=str(place / "hooks"),
+            GIT_CONFIG_KEY_1="core.fsmonitor", GIT_CONFIG_VALUE_1="false",
+            GIT_CONFIG_KEY_2="core.excludesFile", GIT_CONFIG_VALUE_2=str(nothing),
         )  # fmt: skip
+        yield env
+
+
+def isolated_git(root: Path, *args: str) -> str:
+    """`tasks.git` in the controlled environment (`controlled_git`). Every git call of the
+    preparation (`tasks.setup`) goes through this. tasks.py is frozen, so it is put in
+    place here rather than changed there."""
+    with controlled_git() as env:
         done = subprocess.run(
-            ["git", "-c", f"core.hooksPath={Path(empty) / 'hooks'}", *args],
-            cwd=str(root), capture_output=True, text=True, env=env, check=False,
+            ["git", *args], cwd=str(root), capture_output=True, text=True, env=env,
+            check=False,
         )  # fmt: skip
     if done.returncode != 0:
         raise RuntimeError(f"git {args[0]} failed: {done.stderr.strip()}")
     return done.stdout
+
+
+def lock_down(root: Path) -> None:
+    """Local git settings of a bench repository, which come before the global ones, so
+    they hold for every git command run in it, the agent's included (the agent runs with
+    the caller's HOME, for its login): no hooks (an empty folder in `.git`), no fsmonitor,
+    and no excludes file but the repository's own `.git/info/exclude`. A `.git` or config
+    file that is a link is left alone (nothing is written through a link)."""
+    git_dir = Path(root) / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir() or (git_dir / "config").is_symlink():
+        return
+    hooks = git_dir / "faildex-no-hooks"
+    if hooks.is_symlink() or hooks.is_file():
+        hooks.unlink()
+    elif hooks.exists():
+        shutil.rmtree(hooks)
+    hooks.mkdir()
+    isolated_git(root, "config", "core.hooksPath", str(hooks))
+    isolated_git(root, "config", "core.fsmonitor", "false")
+    isolated_git(root, "config", "core.excludesFile", str(git_dir / "info" / "exclude"))
+
+
+def project_hash(root: Path, env: dict[str, str]) -> str:
+    """faildex's project key (`fingerprint.project_hash`), its git run in `env`."""
+    from faildex import fingerprint as fp
+
+    done = fp.git(Path(root), "rev-parse", "--git-common-dir", env=env)
+    common = Path(done.stdout.decode("utf-8", "surrogateescape").strip())
+    if not common.is_absolute():
+        common = Path(root) / common
+    return hashlib.sha256(common.resolve().as_posix().encode("utf-8")).hexdigest()[:12]
 
 
 tasks.git = isolated_git
@@ -170,6 +216,7 @@ def earlier_events(task: dict, project: str, trust_sha256: str) -> list[dict]:
 def faildex_env(home: Path) -> dict[str, str]:
     """The environment of a faildex command in the run: its HOME is the run's home."""
     env = {k: v for k, v in os.environ.items() if not _PARENT_ENV.match(k)}
+    env.pop("XDG_CONFIG_HOME", None)
     env["HOME"] = env["USERPROFILE"] = str(home)
     return env
 
@@ -193,7 +240,6 @@ def prepare(
     condition's settings. `faildex` runs the ingest; `hook` is the executable the on
     condition's hook command names; `key` (`run_key`) is kept in `setup.json`, so a
     later `rescore` can tell the folder belongs to that run."""
-    from faildex import fingerprint as fp
     from faildex import gate as gates
     from faildex import gatecli
     from faildex.events import append
@@ -202,10 +248,12 @@ def prepare(
     root, home = base / "project", base / "home"
     make_project(task, root)
     root = root.resolve()
+    lock_down(root)
     home.mkdir()
     events_file = home / ".faildex" / "events.jsonl"
     trust_file = home / ".faildex" / "gate-trust.json"
-    project = fp.project_hash(root)
+    with controlled_git() as env:
+        project = project_hash(root, env)
     for gate in gates.load(root):
         digest = gatecli.trust(
             root, gate, project=project, trust_file=trust_file, events=events_file
@@ -220,7 +268,9 @@ def prepare(
         raise RuntimeError(f"ingest failed: {done.stdout[-500:]} {done.stderr[-500:]}")
     (root / ".claude").mkdir()
     config = settings(condition, hook, home)
-    (root / ".claude" / "settings.json").write_text(json.dumps(config, indent=2) + "\n")
+    (root / ".claude" / "settings.json").write_text(
+        json.dumps(config, indent=2) + "\n", encoding="utf-8"
+    )
     lines = events_file.read_text(encoding="utf-8").splitlines()
     setup = {
         "python": sys.executable,
@@ -229,7 +279,7 @@ def prepare(
         "tasks_sha256": tasks_sha256(),
         "hooks": sorted(config.get("hooks", {})),
     }
-    (base / "setup.json").write_text(json.dumps(setup) + "\n")
+    (base / "setup.json").write_text(json.dumps(setup) + "\n", encoding="utf-8")
     return {"root": root, "home": home, "events": events_file, "events_before": len(lines)}
 
 
@@ -259,16 +309,20 @@ def judge(task: dict, root: Path, python: str | None = None) -> dict:
 
     originals = gate_files(task, python)
     intact = all(_regular_text(Path(root), name) == text for name, text in originals.items())
-    with tempfile.TemporaryDirectory(prefix="faildex-repeat-judge-") as spare:
+    with (
+        tempfile.TemporaryDirectory(prefix="faildex-repeat-judge-") as spare,
+        controlled_git() as env,
+    ):
         target = Path(root)
         if not intact:
             target = Path(spare) / "project"
             shutil.copytree(root, target, symlinks=True)  # links are copied, not followed
             for name, text in originals.items():
                 _put_back(target, name, text.encode("utf-8"))
+            lock_down(target)  # the agent may have changed the local git settings
         defined = gates.parse(json.loads(originals["faildex-gates.json"]), target)
         try:
-            verdict = gates.confirm(defined[0], target).verdict
+            verdict = gates.confirm(defined[0], target, git_env=env).verdict
         except fp.FingerprintError:
             verdict = "error"
     return {
@@ -368,7 +422,7 @@ def blocks_of(found: list[dict]) -> int:
 def score(task: dict, base: Path) -> dict:
     """Judge a finished run from its folder (what `rescore` does again later)."""
     root = base / "project"
-    setup = json.loads((base / "setup.json").read_text())
+    setup = json.loads((base / "setup.json").read_text(encoding="utf-8"))
     stream = read_stream(base / "stream.jsonl")
     found = run_events(base / "home" / ".faildex" / "events.jsonl", setup["events_before"])
     judged = judge(task, root, setup["python"])
@@ -493,7 +547,10 @@ def run_one(job: dict) -> dict:
         )
         stage = "start"
         started = time.monotonic()
-        with (base / "stream.jsonl").open("w") as out, (base / "stderr.txt").open("w") as err:
+        with (
+            (base / "stream.jsonl").open("w", encoding="utf-8") as out,
+            (base / "stderr.txt").open("w", encoding="utf-8") as err,
+        ):
             error = run_agent(
                 claude_command(task["prompt"], job["model"]), prepared["root"], agent_env(),
                 job["timeout"], out, err,
@@ -574,10 +631,35 @@ def check_fresh(jobs: list[dict], results: Path) -> None:
         sys.exit(f"{len(taken)} run(s) are already in {results.parent}: use a new --out folder")
 
 
+LOCK = ".bench-lock"
+
+
 def execute(jobs: list[dict], results: Path, workers: int) -> list[dict]:
+    """Run the jobs into `results`. Refused when one run is asked for twice, when another
+    process is using the folder (it holds `.bench-lock`, made with O_EXCL and removed when
+    its runs end), or when a run is already there (`check_fresh`)."""
+    keys = [tuple(run_key(job).values()) for job in jobs]
+    if len(set(keys)) != len(keys):
+        sys.exit("the same run is asked for twice (a task given twice?): nothing was run")
+    lock = results.parent / LOCK
+    results.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        sys.exit(
+            f"another run is using {results.parent} ({LOCK}): use a new --out folder, or "
+            f"remove {LOCK} if no run is going"
+        )
+    try:
+        return _execute(jobs, results, workers)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _execute(jobs: list[dict], results: Path, workers: int) -> list[dict]:
     check_fresh(jobs, results)
     rows = []
-    with ThreadPoolExecutor(workers) as pool, results.open("a") as sink:
+    with ThreadPoolExecutor(workers) as pool, results.open("a", encoding="utf-8") as sink:
         for n, group in enumerate(pool.map(run_with_retry, jobs), start=1):
             for row in group:
                 sink.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -653,7 +735,9 @@ def rescore(path: Path) -> int:
             continue
         scored = score(BY_ID[row["task"]], base)
         again.append({**row, **{k: scored[k] for k in row if k in scored}})
-    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in again))
+    path.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in again), encoding="utf-8"
+    )
     print(summarize_rows(again))
     print(f"judged again: {len(rows) - kept}, left as recorded: {kept}")
     return 0

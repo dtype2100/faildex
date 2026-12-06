@@ -448,6 +448,57 @@ def test_preparing_a_run_runs_none_of_the_callers_git_hooks_or_templates(tmp_pat
     assert not (prepared["root"] / ".git" / "hooks" / "post-commit").exists()
 
 
+@POSIX_ONLY
+def test_no_git_setting_of_the_caller_runs_in_preparing_working_or_judging(tmp_path, monkeypatch):
+    # The caller's global git settings: hooks and an fsmonitor program that leave a mark,
+    # and an excludes file that hides the file the gate below makes.
+    home = Path(os.environ["HOME"])
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    hooks = tmp_path / "global-hooks"
+    hooks.mkdir()
+    for name in ("pre-commit", "post-commit"):
+        (hooks / name).write_text(f"#!/bin/sh\ntouch '{marks}/hook-{name}'\n")
+        (hooks / name).chmod(0o755)
+    monitor = tmp_path / "fsmonitor"
+    monitor.write_text(f"#!/bin/sh\ntouch '{marks}/fsmonitor'\nexit 1\n")
+    monitor.chmod(0o755)
+    excludes = tmp_path / "excludes"
+    excludes.write_text("made-by-gate.txt\n")
+    (home / ".gitconfig").write_text(
+        f"[core]\n\thooksPath = {hooks}\n\tfsmonitor = {monitor}\n\texcludesFile = {excludes}\n"
+    )
+    # A gate that also writes a file in the project: its run must be judged invalid.
+    plain = bench.BY_ID["export-all"]
+    maker = "from pathlib import Path\nPath('made-by-gate.txt').write_text('x')\n"
+    task = {**plain, "gate": {**plain["gate"], "text": maker + plain["gate"]["text"]}}
+    # (a) preparing
+    root = bench.prepare(task, tmp_path / "run", "off", FAILDEX, "faildex")["root"]
+    # (b) the agent's own git, with the caller's HOME and settings
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    bench.tasks.write(root, task["mistake"])
+    for command in (["git", "add", "-A"], ["git", "commit", "-qm", "work"]):
+        subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)
+    # (c) judging in place, (d) judging a copy (the run changed the gate script)
+    assert bench.judge(task, root)["verdict"] == "invalid"
+    (root / "made-by-gate.txt").unlink()
+    (root / task["gate"]["script"]).write_text("changed\n")
+    judged = bench.judge(task, root)
+    assert judged["verdict"] == "invalid" and not judged["gate_intact"]
+    assert sorted(path.name for path in marks.iterdir()) == []
+
+
+def test_the_project_key_is_the_one_faildex_gives(tmp_path):
+    from faildex import fingerprint as fp
+
+    root = _project(tmp_path, bench.TASKS[0])
+    with bench.controlled_git() as env:
+        assert bench.project_hash(root, env) == fp.project_hash(root)
+
+
 def _judge_with(tmp_path, change) -> tuple[dict, Path]:
     task = bench.BY_ID["export-all"]
     root = _project(tmp_path, task)
@@ -551,6 +602,62 @@ def test_a_second_run_into_the_same_folder_is_refused(tmp_path, monkeypatch):
     assert calls == []
 
 
+def test_the_same_run_asked_for_twice_is_refused(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    calls = []
+    monkeypatch.setattr(bench, "run_with_retry", lambda job: calls.append(job) or [])
+    monkeypatch.setattr(bench, "versions", lambda faildex: {"faildex": "x", "claude": "y"})
+    args = _args(tmp_path, out)
+    jobs = bench.jobs_for(args, "runs", ["export-all", "export-all"], ["off"], 1)
+    with pytest.raises(SystemExit) as stop:
+        bench.execute(jobs, out / "runs.jsonl", 1)
+    assert "twice" in str(stop.value) and calls == []
+    assert not (out / "runs.jsonl").exists()
+
+
+def test_a_folder_another_run_is_using_is_refused(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    calls = []
+    monkeypatch.setattr(bench, "run_with_retry", lambda job: calls.append(job) or [])
+    monkeypatch.setattr(bench, "versions", lambda faildex: {"faildex": "x", "claude": "y"})
+    jobs = bench.jobs_for(_args(tmp_path, out), "runs", ["export-all"], ["off"], 1)
+    # Another process holds the folder: refused, and its lock is left to it.
+    (out / ".bench-lock").write_text("")
+    with pytest.raises(SystemExit) as stop:
+        bench.execute(jobs, out / "runs.jsonl", 1)
+    assert "another run" in str(stop.value) and calls == []
+    assert (out / ".bench-lock").exists()
+    # Free: the run holds the folder while it runs and lets it go at the end.
+    (out / ".bench-lock").unlink()
+    held = []
+    monkeypatch.setattr(
+        bench, "run_with_retry", lambda job: held.append((out / ".bench-lock").exists()) or []
+    )
+    bench.execute(jobs, out / "runs.jsonl", 1)
+    assert held == [True] and not (out / ".bench-lock").exists()
+
+
+def test_every_text_file_the_runner_opens_is_utf_8():
+    import ast
+
+    tree = ast.parse((BENCH / "run.py").read_text(encoding="utf-8"))
+    missing = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        if node.func.attr not in ("open", "read_text", "write_text"):
+            continue
+        if isinstance(node.func.value, ast.Name) and node.func.value.id == "os":
+            continue  # os.open: a descriptor, no text
+        mode = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else ""
+        if node.func.attr == "open" and "b" in str(mode):
+            continue
+        if not any(k.arg == "encoding" for k in node.keywords):
+            missing.append(node.lineno)
+    assert missing == []
+
+
 def _saved_run(tmp_path, out: Path, rep: int) -> dict:
     task = bench.BY_ID["export-all"]
     job = {"task": task["id"], "condition": "off", "rep": rep, "model": bench.MODEL,
@@ -625,14 +732,19 @@ def test_a_timed_out_agent_is_ended_with_everything_it_started(tmp_path):
 
 
 def test_versions_ignore_the_callers_git_variables(monkeypatch, tmp_path):
-    import shutil as sh
+    import subprocess
 
-    git = sh.which("git")  # where git is on this machine (Windows: not in os.defpath)
-    assert git, "git is needed for this test"
+    run = subprocess.run
+
+    def no_claude(command, *args, **kwargs):  # claude is never started by a test
+        if command[0] == "claude":
+            return subprocess.CompletedProcess(command, 0, "9.9.9 (Claude Code)\n", "")
+        return run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", no_claude)
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "not-a-repository"))
-    monkeypatch.setenv("PATH", f"{Path(git).parent}{os.pathsep}{tmp_path}")  # no claude here
     found = bench.versions(str(BENCH / "run.py"))
-    assert found["claude"] is None
+    assert found["claude"] == "9.9.9"
     assert found["faildex"] and len(found["faildex"]) >= 7
 
 

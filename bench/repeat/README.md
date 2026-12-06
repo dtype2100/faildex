@@ -29,15 +29,29 @@ Every run gets a new folder outside any git repository, with two parts:
 
 - `project/`: the task's files, its gate (`faildex-gates.json` and the script under
   `tools/checks/`), and a `.gitignore` for `.claude/`, in a fresh git repository with one
-  commit. The git commands that make it read none of your git settings (no global or
-  system config, an empty template and hooks folder: `run.py`'s `isolated_git`), so your
-  own git hooks never run on a bench repository.
+  commit.
 - `home/`: the HOME of every faildex command and hook of the run. The preparation trusts
   the gate there through the library (`faildex.gatecli.trust`: no terminal, and it writes
   the `gate_trusted` event), appends the earlier instruction's `gate_failed` and
   `gate_caught` events (contract section 7; times before the run), and runs
   `faildex ingest --events` so the hook index holds the record. Your own `~/.faildex` is
   never read or written.
+
+Your git settings stay out of the bench repositories:
+
+- Every git command the bench runs itself (making the project, its project key, the
+  judge's fingerprints in the folder and in a copy) runs in one controlled environment
+  (`run.py`'s `controlled_git`): an empty HOME and `XDG_CONFIG_HOME`, empty global and
+  system config, an empty template, no hooks, no fsmonitor and no excludes file.
+  `os.environ` is not changed.
+- The agent runs git with your HOME, so the project's own `.git/config` sets
+  `core.hooksPath` to an empty folder in `.git`, `core.fsmonitor` to false and
+  `core.excludesFile` to `.git/info/exclude` (`lock_down`). Local settings come before
+  global ones, so your git hooks, fsmonitor and excludes file do not act in a bench
+  repository, the agent's git commands included. Your other git settings (aliases,
+  signing, a pager) still apply to the agent's git commands there, as in any repository.
+- A copy the judge makes gets the same local settings again before the gate runs on it.
+- faildex commands of the run get the run's home as HOME and no `XDG_CONFIG_HOME`.
 
 Both conditions get the same project, home, instruction, model and permissions. Only the
 project's `.claude/settings.json` differs:
@@ -94,7 +108,11 @@ You need Claude Code signed in, this checkout's environment (`uv sync`), and mac
 Linux: the hook command sets the run's home as `HOME=<run home> faildex hook ...`, which a
 POSIX shell reads (the offline tests run on Windows too). `--out` must be outside any git
 repository and must not hold the same runs already: a run whose folder or record line
-is there is refused, so two runs never share one record.
+is there is refused, so two runs never share one record. One call that asks for the same
+run twice (a task given twice in `--tasks`) is refused before anything runs, and so is a
+second process on the same `--out` while the first runs: the first holds
+`<out>/.bench-lock` (made atomically, removed when its runs end; if a run was killed,
+remove it by hand).
 
 ```sh
 uv run python bench/repeat/run.py pilot --out "$TMPDIR/faildex-repeat"      # off only, every candidate, 10 each
@@ -177,7 +195,8 @@ file the earlier fix had changed (`src/notekit/__init__.py`, `CHANGELOG.md`,
 On the machine of the published runs, git had no global or system `core.hooksPath`,
 `init.templateDir`, `core.fsmonitor` or LFS filter, so no hook or template of the user's
 ran on the bench repositories of those runs (checked by the reviewer after the runs;
-`isolated_git` was added after them).
+`controlled_git` and `lock_down` were added after them, so those runs' projects had no
+such local settings).
 
 ## Known, left as it is
 
