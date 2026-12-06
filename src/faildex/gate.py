@@ -120,6 +120,9 @@ def _file_path(root: Path, path: str, gate_id: str) -> str:
         top = Path(root).resolve()
         real = (top / path).resolve()
         folder = real.is_dir()
+        os.stat(top / path)  # resolve() lets a link loop pass on Python 3.13
+    except FileNotFoundError:
+        folder = False  # a file not there yet: its trust hash says `missing`
     except (OSError, RuntimeError, ValueError) as err:  # a link loop, among others
         raise GateFileError(f"{where} cannot be resolved ({err})") from err
     if real != top and top not in real.parents:
