@@ -302,3 +302,17 @@ def test_init_hooks_local_finds_faildex_exe(tmp_path, monkeypatch, capsys):
     assert _run(capsys, "init", "--hooks", "local")[0] == 0
     command = _settings(root, "settings.local.json")["hooks"]["Stop"][0]["hooks"][0]["command"]
     assert str(program) in command and command.endswith(" hook --agent claude")
+
+
+def test_trust_takes_the_values_of_an_adoption(repo, tmp_path):
+    write_gates(repo, [gate_entry("readme", "gates/r.py")], {"gates/r.py": README_CHECK})
+    gate = gates.load(repo)[0]
+    digest = gatecli.trust(
+        repo, gate, replay="refs/faildex/findings/k/1", replayed=3, missing=1, adoption_id="a1"
+    )
+    entry = gates.read_trust()["projects"][project_hash(repo)]["readme"]
+    assert entry["replay"] == "refs/faildex/findings/k/1" and entry["trust_sha256"] == digest
+    (trusted,) = events()
+    assert (trusted["replay"], trusted["replayed"], trusted["missing"], trusted["adoption_id"]) == (
+        "refs/faildex/findings/k/1", 3, 1, "a1"
+    )

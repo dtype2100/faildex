@@ -441,13 +441,19 @@ def trust(
     project: str | None = None,
     trust_file: Path | None = None,
     events: Path | None = None,
+    replay: str | None = None,
+    replayed: int = 0,
+    missing: int = 0,
+    adoption_id: str | None = None,
 ) -> str:
     """Trust `gate` as it is now, without the terminal check `faildex gate trust` makes:
     write the trust record and a `gate_trusted` event. For setting up a bench or a test
-    session in a temporary home. Returns the trust hash."""
+    session in a temporary home, and for `faildex gate adopt`, which passes what its
+    replay found (`replay`: the ref replayed, `replayed`, `missing`, `adoption_id`).
+    Returns the trust hash."""
     project = project or fp.project_hash(root)
     digest = gates.trust_hash(gate, root)
-    entry = gates.write_trust(project, gate, digest, path=trust_file)
+    entry = gates.write_trust(project, gate, digest, path=trust_file, replay=replay)
     ev.append(
         ev.event(
             "gate_trusted",
@@ -457,10 +463,10 @@ def trust(
             trust_sha256=digest,
             origin=gate.origin,
             finding=gate.finding,
-            replay=None,
-            replayed=0,
-            missing=0,
-            adoption_id=None,
+            replay=replay,
+            replayed=replayed,
+            missing=missing,
+            adoption_id=adoption_id,
         ),
         events,
     )
