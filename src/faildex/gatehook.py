@@ -73,10 +73,39 @@ def _left(deadline: float) -> float:
 
 
 def _session_lock(session_id: str, home: Path | None, deadline: float):
-    """Hold the conversation's lock, waiting at most until `deadline`; LockBusy past it."""
+    """Hold the conversation's lock, waiting at most LOCK_WAIT seconds (or what is left
+    before `deadline`); LockBusy past it. A Stop that has to wait that long overlapped
+    one that is running gates: it steps back."""
     path = lock_path(session_id, home)
     path.parent.mkdir(parents=True, exist_ok=True)
-    return ev.locked(path, _left(deadline))
+    return ev.locked(path, min(ev.LOCK_WAIT, _left(deadline)))
+
+
+def clock() -> tuple[float, float]:
+    """Now, as (time.monotonic(), time.time()): how hooks mark when they began and ended."""
+    return (time.monotonic(), time.time())
+
+
+# Two marks of one boot, with no clock change between them, differ in their
+# `wall - monotonic` by less than this (seconds).
+SAME_CLOCK = 5.0
+
+
+def overlapped(started, done) -> bool:
+    """Whether a Stop that began at `started` overlapped the Stop that ended at `done`
+    (both `clock()` pairs): it began before that one ended. Judged by the monotonic
+    clock, and only when both marks come from one boot with no clock change between
+    them (their `wall - monotonic` agree within SAME_CLOCK): marks that cannot be
+    compared (a reboot, a sleep, the clock set) never count as overlapping. Equal times
+    do not either: Windows' clocks move in steps of about 15 ms."""
+    try:
+        start_mono, start_wall = (float(x) for x in started)
+        done_mono, done_wall = (float(x) for x in done)
+    except (TypeError, ValueError):
+        return False
+    if abs((start_wall - start_mono) - (done_wall - done_mono)) > SAME_CLOCK:
+        return False
+    return start_mono < done_mono
 
 
 def _valid_session(session) -> bool:
@@ -386,12 +415,12 @@ def stop(
     store: Path | None = None,
     budget: float = BUDGET,
     lock: Path | None = None,
-    started: float | None = None,
+    started: tuple[float, float] | None = None,
 ) -> str:
     """Stop: run the gates this instruction calls for; the hook's stdout (one JSON line).
-    `started` is when this hook began (Unix time; now when None): a Stop that began
-    before the last Stop of the conversation wrote its state overlapped it."""
-    started = time.time() if started is None else started
+    `started` is when this hook began (a `clock()` pair; now when None): a Stop that
+    began before the last Stop of the conversation ended overlapped it (`overlapped`)."""
+    started = clock() if started is None else started
     deadline = time.monotonic() + budget
     session, prompt = payload.get("session_id"), payload.get("prompt_id")
     if not _valid_session(session):
@@ -425,7 +454,7 @@ def _stop(
     store: Path | None,
     deadline: float,
     lock: Path | None,
-    started: float,
+    started: tuple[float, float],
 ) -> str:
     """Stop, under the conversation's lock."""
     try:
@@ -436,8 +465,7 @@ def _stop(
         return ""
     if state.get("prompt_id") != payload["prompt_id"]:
         return ""
-    done = state.get("stop_done")
-    if isinstance(done, (int, float)) and done > started:
+    if overlapped(started, state.get("stop_done")):
         return ""  # another Stop of this conversation ran meanwhile: it has answered
     root = Path(state["root"])
     state["stop_seq"] = int(state.get("stop_seq", 0)) + 1
@@ -449,18 +477,30 @@ def _stop(
     origins: dict = state.setdefault("origins", {})
 
     def save() -> bool:
-        state["stop_done"] = time.time()
         return _write_state(path, state, deadline)
+
+    def finish() -> bool:
+        """Save, marking this Stop's end: done with its events, about to answer. A Stop
+        that began before this mark overlapped this one."""
+        state["stop_done"] = list(clock())
+        return save()
 
     def release(escaped: list, released: list) -> str:
         state["last_block"] = None
-        save()
+        finish()
         return _release(escaped, released)
 
     def skip(err: fp.FingerprintError) -> str:
+        """Checking cannot finish: a failure confirmed in this Stop is recorded (not
+        blocked), so the state and the events tell the same story."""
+        for gate_id, _ in failures:
+            entry = failed[gate_id]
+            write("gate_failed", gate_id, entry["trust_sha256"], blocked=False, **_failed(entry))
         state["last_block"] = None
-        save()
+        finish()
         return _skip_notice(err)
+
+    failures: list = []
 
     def let_go(reason: str) -> tuple[list, list]:
         escaped, released = [], []
@@ -518,16 +558,34 @@ def _stop(
         for gate_id, gate in sorted(usable.items())
         if gate.matches(paths) or failed.get(gate_id, {}).get("status") in ("pending", "escaped")
     ]
-    failures = []
+
+    def still_trusted(gate) -> bool:
+        """Just before a run: whether the gate's check is the one trusted (at the start, or
+        by a person since). Another gate, or the gate's own first run, may have changed it."""
+        now_hash = gates.trust_hash(gate, root, deadline)
+        if now_hash == trusted[gate.id]:
+            return True
+        if gates.trusted_hash(gates.read_trust(trust), state["project"], gate.id) == now_hash:
+            trusted[gate.id] = now_hash
+            return True
+        return False
+
     for gate in targets:
-        digest = trusted[gate.id]
         try:
-            result = gates.confirm(gate, root, before=now, deadline=deadline)
+            result = gates.confirm(
+                gate, root, before=now, deadline=deadline, ready=lambda g=gate: still_trusted(g)
+            )
             if result.verdict == "invalid":  # it changed files: the next gate starts from them
                 now = fp.fingerprint(root, deadline)
         except fp.FingerprintError as err:
             return skip(err)
+        digest = trusted[gate.id]
         entry = failed.get(gate.id)
+        if result.verdict == "changed":
+            changed.setdefault(gate.id, "pending")
+            if changed[gate.id] != "pending":
+                changed[gate.id] = "pending"
+            continue
         if result.verdict == "pass":
             if entry and entry.get("status") in ("pending", "escaped"):
                 try:
@@ -576,7 +634,7 @@ def _stop(
     pending_changes = [gate_id for gate_id in sorted(changed) if changed[gate_id] == "pending"]
     if not failures and not pending_changes:
         state["last_block"] = None
-        save()
+        finish()
         return ""
     if state.get("blocks", 0) >= BLOCK_CAP:
         for gate_id, _ in failures:
@@ -600,6 +658,7 @@ def _stop(
         write("gate_failed", gate_id, entry["trust_sha256"], blocked=True, **_failed(entry))
     for gate_id in pending_changes:
         write("gate_changed", gate_id, trusted.get(gate_id), blocked=True)
+    finish()  # the end mark comes after the events: a Stop that began before steps back
     return json.dumps({"decision": "block", "reason": reason})
 
 

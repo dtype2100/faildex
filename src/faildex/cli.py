@@ -5,9 +5,9 @@ import base64
 import time
 from pathlib import Path
 
-# When the current command began (set by main): the Stop gate tells a Stop hook that
-# overlapped another one of the same conversation by it (gatehook.py).
-STARTED = time.time()
+# When the current command began, as (time.monotonic(), time.time()), set by main: the
+# Stop gate tells a Stop hook that overlapped another of the same conversation by it.
+STARTED = (time.monotonic(), time.time())
 
 from faildex import __version__
 from faildex.i18n import t
@@ -1461,7 +1461,7 @@ def _hook_arguments(argv: list[str], parser, hook) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     global STARTED
-    STARTED = time.time()
+    STARTED = (time.monotonic(), time.time())
     import sys
 
     from faildex.i18n import resolve, use

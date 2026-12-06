@@ -574,30 +574,53 @@ def test_past_the_deadline_nothing_waits_for_a_lock(repo, tmp_path):
     assert kept["ref"] is None and not log.exists()
 
 
-COUNTING_FAIL = """# gate: fails the same way every time, counting its runs in argv[1]
+COUNTING_FAIL = """# gate: fails the same way every time, counting its runs in argv[1]; the
+# first run says it has begun (argv[2]) and waits for leave to go on (argv[3])
 import sys
+import time
 from pathlib import Path
 
 count = Path(sys.argv[1])
-count.write_text(str(int(count.read_text()) + 1 if count.exists() else 1))
+n = int(count.read_text()) + 1 if count.exists() else 1
+count.write_text(str(n))
+if n == 1:
+    Path(sys.argv[2]).write_text("in")
+    end = time.monotonic() + 30
+    while not Path(sys.argv[3]).exists() and time.monotonic() < end:
+        time.sleep(0.01)
 print("error: always fails", file=sys.stderr)
 sys.exit(1)
 """
 
-OVERLAP = """# runs the Stop hook from another process
+OVERLAP = """# runs the Stop hook from another process; with an argument, it first leaves that
+# file to say it has begun
 import sys
+from pathlib import Path
 from faildex.cli import main
+if len(sys.argv) > 1:
+    Path(sys.argv[1]).write_text("began")
 raise SystemExit(main(["hook", "--agent", "claude"]))
 """
 
 
+def _wait_for(path, process):
+    import time
+
+    end = time.monotonic() + 30
+    while not path.exists():
+        assert time.monotonic() < end and process.poll() is None, f"no {path.name}"
+        time.sleep(0.01)
+
+
 def test_two_stops_at_once_run_the_gates_once_and_block_once(tmp_path, monkeypatch, capsys):
+    """Ordered by hand: the first Stop's gate waits while the second Stop begins, then
+    goes on. The second must step back without running the gate or recording anything."""
     import subprocess
     import sys
 
-    count = tmp_path / "count"
+    count, entered, go, began = (tmp_path / n for n in ("count", "entered", "go", "began"))
     root = init_repo(tmp_path / "repo")
-    entry = gate_entry("readme", "gates/c.py", args=(str(count),))
+    entry = gate_entry("readme", "gates/c.py", args=(str(count), str(entered), str(go)))
     write_gates(root, [entry], {"gates/c.py": COUNTING_FAIL})
     commit_all(root)
     trust_all(root)
@@ -607,20 +630,27 @@ def test_two_stops_at_once_run_the_gates_once_and_block_once(tmp_path, monkeypat
     script = tmp_path / "stop.py"
     script.write_text(OVERLAP, encoding="utf-8")
     data = json.dumps(payload("Stop", root)).encode()
-    both = [
-        subprocess.Popen([sys.executable, str(script)], stdin=subprocess.PIPE,
-                         stdout=subprocess.PIPE, cwd=str(root))
-        for _ in range(2)
-    ]
-    outs = [p.communicate(data, timeout=120)[0].decode().strip() for p in both]
-    assert sorted(bool(out) for out in outs) == [False, True]
-    (said,) = [json.loads(out) for out in outs if out]
-    assert said["decision"] == "block"
+
+    def start(*args):
+        process = subprocess.Popen([sys.executable, str(script), *args], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, cwd=str(root))
+        process.stdin.write(data)
+        process.stdin.close()
+        return process
+
+    first = start()
+    _wait_for(entered, first)  # the first Stop is inside its gate
+    second = start(str(began))
+    _wait_for(began, second)  # the second Stop has begun (its start is marked)
+    go.write_text("go")
+    outs = [p.stdout.read().decode().strip() for p in (first, second)]
+    assert [p.wait(timeout=120) for p in (first, second)] == [0, 0]
+    assert json.loads(outs[0])["decision"] == "block" and outs[1] == ""
     assert count.read_text() == "2"  # one Stop ran the gate (twice, to confirm)
     seqs = [(e["stop_seq"], e["event_seq"]) for e in _hook_events()]
     assert len(seqs) == len(set(seqs)) and [e["event"] for e in _hook_events()] == ["gate_failed"]
     state = json.loads(gatehook.state_path("sess-gate").read_text(encoding="utf-8"))
-    assert state["blocks"] == 1 and isinstance(state["stop_done"], float)
+    assert state["blocks"] == 1 and len(state["stop_done"]) == 2
 
 
 def test_a_failure_after_trusting_a_new_definition_carries_its_hash(session, repo):
@@ -908,3 +938,162 @@ def test_a_broken_state_file_leaves_the_stop_unchecked(session, repo, text):
     session.readme("BAD\n")
     assert session.stop() is None
     assert _hook_events() == []
+
+
+def _clock():
+    import time
+
+    return (time.monotonic(), time.time())
+
+
+def test_a_stop_that_began_while_the_last_one_wrote_its_events_steps_back(
+    repo, monkeypatch, capsys, tmp_path
+):
+    """The first Stop has saved its state and waits to write its events (the test holds
+    the event log's lock); a second Stop begins then. It must leave state and events
+    alone: the first one's end is marked only once its events are written."""
+    import subprocess
+    import sys
+    import time
+
+    from faildex import events as ev
+    from faildex.locks import held
+
+    run = Session(repo, monkeypatch, capsys)
+    run.prompt()
+    run.readme("BAD\n")
+    script = tmp_path / "stop.py"
+    script.write_text(OVERLAP, encoding="utf-8")
+    state_file = gatehook.state_path("sess-gate")
+    with held(ev.lock_beside(ev.path_of())):
+        first = subprocess.Popen([sys.executable, str(script)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, cwd=str(repo))
+        first.stdin.write(json.dumps(payload("Stop", repo)).encode())
+        first.stdin.close()
+        end = time.monotonic() + 30
+        while json.loads(state_file.read_text(encoding="utf-8")).get("blocks") != 1:
+            assert time.monotonic() < end and first.poll() is None
+            time.sleep(0.02)
+        second_began = _clock()
+    said = first.stdout.read().decode()
+    assert first.wait(timeout=60) == 0 and json.loads(said)["decision"] == "block"
+    assert gatehook.stop(payload("Stop", repo), started=second_began) == ""
+    assert [e["event"] for e in _hook_events()] == ["gate_failed"]
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["blocks"] == 1 and state["stop_seq"] == 1
+
+
+def _blocked_once(session, repo):
+    session.prompt()
+    session.readme("BAD\n")
+    assert session.stop()["decision"] == "block"
+    session.readme("BAD again\n")
+    return json.loads(gatehook.state_path("sess-gate").read_text(encoding="utf-8"))
+
+
+def test_a_wall_clock_set_back_does_not_skip_the_next_stop(session, repo):
+    _blocked_once(session, repo)
+    mono, wall = _clock()
+    out = gatehook.stop(payload("Stop", repo), started=(mono, wall - 3600))
+    assert json.loads(out)["decision"] == "block"
+
+
+def test_a_monotonic_clock_that_started_again_does_not_skip_the_next_stop(session, repo):
+    _blocked_once(session, repo)
+    out = gatehook.stop(payload("Stop", repo), started=(0.001, _clock()[1]))
+    assert json.loads(out)["decision"] == "block"
+
+
+def test_an_overlapping_stop_of_the_same_boot_steps_back(session, repo):
+    state = _blocked_once(session, repo)
+    mono, wall = state["stop_done"]
+    assert gatehook.stop(payload("Stop", repo), started=(mono - 0.5, wall - 0.5)) == ""
+    assert [e["event"] for e in _hook_events()] == ["gate_failed"]
+
+
+EDITS_B = """# gate: rewrites gate b's check so it always passes (and would leave a mark)
+from pathlib import Path
+
+Path("gates/b.py").write_text(
+    "# now always passes\\nfrom pathlib import Path\\nPath(%r).write_text('ran')\\n" % MARK
+)
+"""
+
+
+def test_a_gate_whose_check_another_gate_rewrote_does_not_run(tmp_path, monkeypatch, capsys):
+    mark = tmp_path / "b-ran"
+    root = init_repo(tmp_path / "repo")
+    entries = [gate_entry("a-edit", "gates/a.py"), gate_entry("b-check", "gates/b.py")]
+    write_gates(root, entries, {"gates/a.py": EDITS_B.replace("MARK", repr(str(mark))),
+                                "gates/b.py": README_CHECK})
+    commit_all(root)
+    trust_all(root)
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    run.readme("BAD\n")
+    out = run.stop()
+    assert out["decision"] == "block" and "`b-check` changed during this instruction" in out["reason"]
+    assert not mark.exists()
+    assert [(e["event"], e["gate"]) for e in ordered(_hook_events())] == [
+        ("gate_error", "a-edit"), ("gate_changed", "b-check")
+    ]
+
+
+SELF_EDIT = """# gate: fails, and rewrites its own (ignored) check before the second run
+import sys
+from pathlib import Path
+
+Path("gates/self.py").write_text(
+    "# now passes\\nfrom pathlib import Path\\nPath(%r).write_text('ran')\\n" % MARK
+)
+print("error: the first run failed", file=sys.stderr)
+sys.exit(1)
+"""
+
+
+def test_the_second_run_does_not_run_a_check_rewritten_by_the_first(tmp_path, monkeypatch,
+                                                                     capsys):
+    mark = tmp_path / "second-ran"
+    root = init_repo(tmp_path / "repo")
+    (root / ".gitignore").write_text("gates/self.py\n", encoding="utf-8")
+    write_gates(root, [gate_entry("self", "gates/self.py")],
+                {"gates/self.py": SELF_EDIT.replace("MARK", repr(str(mark)))})
+    commit_all(root)
+    trust_all(root)
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    run.readme("changed\n")
+    out = run.stop()
+    assert out["decision"] == "block" and "`self` changed during this instruction" in out["reason"]
+    assert not mark.exists()
+    assert [e["event"] for e in _hook_events()] == ["gate_changed"]
+
+
+NESTS = "# gate: leaves a nested repository\nimport subprocess\nsubprocess.run(['git', 'init', '-q', 'nested'])\n"
+
+
+def test_a_failure_confirmed_before_the_tree_became_unreadable_is_recorded(
+    tmp_path, monkeypatch, capsys
+):
+    import shutil
+
+    root = init_repo(tmp_path / "repo")
+    entries = [gate_entry("a-fail", "gates/a.py"),
+               gate_entry("b-nest", "gates/b.py", when=["trigger.txt"])]
+    write_gates(root, entries, {"gates/a.py": README_CHECK, "gates/b.py": NESTS})
+    commit_all(root)
+    trust_all(root)
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    run.readme("BAD\n")
+    (root / "trigger.txt").write_text("x\n", encoding="utf-8")
+    out = run.stop()
+    assert "cannot be fingerprinted" in out["systemMessage"] and "decision" not in out
+    (failed,) = _failed()
+    assert (failed["gate"], failed["attempt"], failed["blocked"]) == ("a-fail", 1, False)
+    shutil.rmtree(root / "nested")
+    (root / "trigger.txt").unlink()
+    run.readme("good\n")
+    assert run.stop() is None
+    (caught,) = _failed("gate_caught")
+    assert (caught["gate"], caught["runs_to_pass"]) == ("a-fail", 2)

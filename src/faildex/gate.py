@@ -664,12 +664,20 @@ def confirm(
     before: dict | None = None,
     deadline: float | None = None,
     twice: bool = False,
+    ready=None,
 ) -> Confirmed:
     """Run once; run again when the first run failed (or always, with `twice`, as
-    `faildex gate check` does), and combine."""
+    `faildex gate check` does), and combine. `ready`, when given, is asked just before
+    each run whether the gate's check is still the trusted one: when it says no, the
+    gate does not run and the verdict is `changed`."""
+    runs: list[Run] = []
+    if ready is not None and not ready():
+        return Confirmed("changed", runs)
     first = run_once(gate, root, before=before, deadline=deadline)
-    runs = [first]
+    runs.append(first)
     if first.outcome == "fail" or (twice and first.outcome == "pass"):
+        if ready is not None and not ready():
+            return Confirmed("changed", runs)
         runs.append(run_once(gate, root, before=before, deadline=deadline))
     return Confirmed(combine(runs), runs)
 
