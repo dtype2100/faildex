@@ -237,8 +237,12 @@ def clean(obj: object) -> dict | None:
     event["ts"] = second(event.get("ts"))
     if event["ts"] is None:
         return None
-    if name in SESSION_EVENTS and not all(k in event for k in ("agent", "session_id", "prompt_id")):
-        return None
+    if name in SESSION_EVENTS:
+        parts = tuple(event.get(k) for k in ("agent", "session_id", "prompt_id"))
+        # The instruction id must split back into the same three parts (no `:` in the
+        # agent or the prompt id).
+        if None in parts or split_intent(intent_id(*parts)) != parts:
+            return None
     if not all(key in event for key in _REQUIRED[name]):
         return None
     if name == "gate_caught":

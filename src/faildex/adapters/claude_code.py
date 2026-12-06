@@ -89,6 +89,13 @@ class Transcript:
     def sidechain(self) -> bool:
         return "/agent-" in self.session_id
 
+    def splits(self, prompt_id: str) -> bool:
+        """Whether the instruction id of `prompt_id` splits back into the same parts."""
+        from faildex.eventlog import intent_id, split_intent
+
+        parts = (AGENT, self.conversation, prompt_id)
+        return split_intent(intent_id(*parts)) == parts
+
     def intent_of(self, seq: int) -> str | None:
         """The instruction id (contract section 1) of the call with this seq, if any."""
         meta = self.calls.get(seq)
@@ -314,7 +321,11 @@ def read_transcript(
             )
 
     session_id = session_id or Path(path).stem
-    found = Transcript(path=str(path), session_id=session_id, prompts=prompts)
+    found = Transcript(path=str(path), session_id=session_id)
+    # A promptId whose instruction id does not split back into the same parts (a `:` in
+    # it, or no conversation id left) counts as missing.
+    good = {pid for pid in prompts if found.splits(pid)}
+    found.prompts = {pid: line for pid, line in prompts.items() if pid in good}
     out = []
     for call, (call_mode, entrypoint) in zip(calls, metas):
         if not isinstance(call.tool_use_id, str) or call.tool_use_id not in results:
@@ -337,6 +348,8 @@ def read_transcript(
         )
         keep(hints, record, hint)
         out.append(record)
+        if prompt_id is not None and not found.splits(prompt_id):
+            prompt_id = None
         found.calls[call.seq] = CallMeta(prompt_id, call.tool_use_id, call_mode, entrypoint)
     return out, found
 

@@ -36,7 +36,7 @@ findings and an instruction that only succeeded leave nothing.
 
 | Node | Key | Other properties |
 |---|---|---|
-| `Intent` | `id` = `<agent>:<conversation id>:<prompt id>` | `agent`, `session_id`, `prompt_id`, `ts` with `ts_source` (`line`: the instruction line; else `event`: its earliest event; else `call`: its earliest failed call), `kind` (`typed`, `system` or `unknown`), `prompt_sha256`, `source_path`, `source_line`, and the evidence of its way of working: `entrypoint`, `permission_mode`, `sidechain`, `prefix_match`, `loop_rule`, `loop_config` |
+| `Intent` | `id` = `<agent>:<conversation id>:<prompt id>` | `agent`, `session_id`, `prompt_id`, `ts` with `ts_source` (`line`: the instruction line; else `event`: the earliest event that names it, a notice included; else `call`: its earliest failed call), `kind` (`typed`, `system` or `unknown`), `prompt_sha256`, `source_path`, `source_line`, and the evidence of its way of working: `entrypoint`, `permission_mode`, `sidechain`, `prefix_match`, `loop_rule`, `loop_config` |
 | `LoopStyle` | `id` = `in`, `on`, `out` or `unknown` | — |
 | `Gate` | `id` = `<project hash>:<gate id>` | `project`, `name`, `first_seen`, `origin`, `finding`, `trust_sha256`, `trusted_at`, `replay` |
 | `GateFailure` | `id` = `<intent>:<gate key>` | `ts`, `status` (`pending`, `caught` or `escaped`), `attempts`, `runs_to_pass` and `fixed_paths` (caught only), `exit_code`, `trust_sha256`, `state_commit`, `tree`, `ref`, `incomplete` |
@@ -76,13 +76,20 @@ A split load keeps the higher source of an instruction's time: a run that did no
 the transcripts keeps a `line` time, and one that did not read the events keeps an
 `event` time. An `Intent` stored without `ts_source` counts as `line` when its `kind` is
 `typed` or `system`, else as `call`, and gets `ts_source` when it is written again.
+Every session event of an instruction adds its time and permission mode, but only a
+failed call, a gate failure or a review makes an `Intent`: an instruction with only a
+notice, flaky, error or changed event has none. When the transcripts left the way of
+working `unknown` and an event later gives the mode, an events-only run fills it in.
 
 One bad line skips only itself: an event line that is not JSON, an unknown event or
 field, a field of the wrong type, an integer outside 64 bits (or below zero where that
 means nothing), and anything else a line raises while it is read. Text reaches the graph
 and the hook index only when UTF-8 can encode it and it holds no NUL; otherwise an event
 field is dropped (its event skipped when the field is required), and a transcript's
-`promptId`, `permissionMode` or `entrypoint` counts as missing.
+`promptId`, `permissionMode` or `entrypoint` counts as missing. So does an instruction
+id that does not split back into the same agent, conversation and prompt id (a `:` in the
+prompt id, or no conversation id left). A damaged `gate_caught` line can leave a caught
+`GateFailure` without `runs_to_pass`.
 
 The new labels' key constraints are made only on this private ingest path; `build-store`
 and the committed `store/` never hold them.

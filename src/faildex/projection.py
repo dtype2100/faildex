@@ -144,7 +144,8 @@ SET c.noticed = true
 _EXISTING = """
 UNWIND $rows AS row
 MATCH (i:Intent {id: row.id})
-RETURN i.id AS id, properties(i) AS p
+OPTIONAL MATCH (i)-[:WORKED_IN]->(l:LoopStyle)
+RETURN i.id AS id, properties(i) AS p, l.id AS loop
 """
 
 _INTENTS = """
@@ -317,9 +318,11 @@ def project_events(events: list[dict]) -> dict:
     """The event nodes and their links, from every event of the file (a pure function).
 
     Returns {"nodes": {label: {id: props}}, "links": [(rel, label a, id a, label b,
-    id b)], "sigs": [(gate failure id, sig, kind)], "intents": {intent id: (earliest
-    ts, first permission mode)}}, the last for instructions that have a gate failure
-    or a review."""
+    id b)], "sigs": [(gate failure id, sig, kind)], "intents": {...}, "seen": {...}}.
+    "seen" gives every instruction any session event names its earliest time and first
+    permission mode, (ts, mode); "intents" holds the same for the instructions the events
+    alone may make (a gate failure or a review). A notice, flaky, error or changed event
+    adds to what is known of an instruction but makes none."""
     events = ordered(events)  # the order the contract reduces in, whatever was given
     nodes: dict[str, dict[str, dict]] = defaultdict(dict)
     links: set[tuple] = set()
@@ -341,7 +344,8 @@ def project_events(events: list[dict]) -> dict:
     failing = {
         _event_intent(e) for e in events if e["event"] in ("gate_failed", "review")
     }
-    intents = {iid: (seen[iid][0], seen[iid][1]) for iid in failing if iid}
+    known = {iid: (entry[0], entry[1]) for iid, entry in seen.items()}
+    intents = {iid: known[iid] for iid in failing if iid}
 
     # Gates: made by a failure or a trust.
     gate_events: dict[str, list] = defaultdict(list)
@@ -446,7 +450,7 @@ def project_events(events: list[dict]) -> dict:
         nodes["Finding"].setdefault(key, {"id": key})
         links.add(("PROMOTED_TO", "Finding", key, "Gate", _gate_key(event)))
 
-    return {"nodes": nodes, "links": sorted(links), "sigs": sigs, "intents": intents}
+    return {"nodes": nodes, "links": sorted(links), "sigs": sigs, "intents": intents, "seen": known}
 
 
 def _source_path(source: str | None) -> str | None:
@@ -472,6 +476,8 @@ def write(
     """Write the instruction side of one ingest. `transcripts` is None when this run read
     no Claude Code transcripts, `events` None when it read no event file. Returns counts."""
     ensure_schema(db)
+    if events is not None:  # an instruction id that does not split back is no instruction
+        events = [e for e in events if _event_intent(e) is None or split_intent(_event_intent(e))]
     loop_cfg = config_hash(prefixes)
     read_log = transcripts is not None
     transcripts = transcripts or []
@@ -487,23 +493,28 @@ def write(
         if r.ok or r.agent != "claude-code" or r.session_id not in by_session:
             continue
         iid = by_session[r.session_id].intent_of(r.seq)
+        iid = iid if iid and split_intent(iid) else None
         during.append({"call_key": r.call_key, "intent": iid})
         if iid:
             failed_calls[iid].append(r.ts)
 
     projected = project_events(events) if events is not None else None
     event_intents = projected["intents"] if projected else {}
+    event_seen = projected["seen"] if projected else {}
     touched = set(failed_calls) | set(event_intents)
-    if read_log:  # instructions already in the store that this run's transcripts describe
-        known = [{"id": intent_id("claude-code", conv, pid)} for conv, pid in prompts]
-        touched |= {row["id"] for row in _rows(db, _EXISTING, known)}
-    ids = sorted(touched)
-    existing = {row["id"]: row["p"] for row in _rows(db, _EXISTING, [{"id": i} for i in ids])}
+    # Instructions already in the store that this run's transcripts or events describe.
+    known = [{"id": intent_id("claude-code", conv, pid)} for conv, pid in prompts] if read_log else []
+    known += [{"id": iid} for iid in sorted(event_seen)]
+    touched |= {row["id"] for row in _rows(db, _EXISTING, known)}
+    ids = sorted(i for i in touched if split_intent(i))
+    found = _rows(db, _EXISTING, [{"id": i} for i in ids])
+    existing = {row["id"]: row["p"] for row in found}
+    stored_loop = {row["id"]: row["loop"] for row in found}
 
-    intent_rows, style_rows, session_rows = [], [], []
+    intent_rows, style_rows, session_rows, filled = [], [], [], []
     for iid in ids:
         agent, conv, pid = split_intent(iid)
-        ev_ts, ev_mode = event_intents.get(iid, (None, None))
+        ev_ts, ev_mode = event_seen.get(iid, (None, None))
         calls_ts = [t for t in (second(ts) for ts in failed_calls.get(iid, [])) if t]
         props, style = _intent_props(
             iid,
@@ -519,6 +530,9 @@ def write(
             _check_pointer(props.get("source_path"))
         intent_rows.append({"id": iid, "props": _storable(props)})
         style_rows.append({"id": iid, "loop": style})
+        if not read_log and stored_loop.get(iid) == "unknown" and style != "unknown":
+            # The transcripts left the way unknown and the events now tell it: fill it.
+            filled.append({"id": iid, "loop": style})
         session_rows.append({"id": iid, "session": f"{agent}:{conv}"})
     _run(db, _INTENTS, intent_rows)
     if read_log:
@@ -527,6 +541,9 @@ def write(
         _run(db, _HAS_INTENT, session_rows)
         _run(db, _CLEAR_DURING, during)
         _run(db, _DURING, [row for row in during if row["intent"]])
+    else:
+        _run(db, _CLEAR_WORKED_IN, filled)
+        _run(db, _WORKED_IN, filled)
 
     counts = {"intents": len(ids), "gate_failures": 0, "findings": 0}
     if projected is None:

@@ -85,6 +85,10 @@ EVENT_LINES = {
     "a finding is not an object": (_line({**_REVIEW, "findings": [FINDING]}), False),
     "a finding's text is not text": (
         _line({**_REVIEW, "findings": [{"key": FINDING, "text": 5, "severity": "P1"}]}), True),
+    # An instruction id that does not split back into the same three parts (R2).
+    "prompt_id ends in a colon": (_line(_bad(50, prompt_id="p:")), None),
+    "prompt_id holds a colon": (_line(_bad(51, prompt_id="ba:d")), None),
+    "agent holds a colon": (_line(_bad(52, agent="claude:code")), False),
     "fixed_paths is not a list": (
         _line({**caught(35, "2026-12-06T10:01:00Z", "bad", 2, 2), "fixed_paths": "README.md"}), None),
     "a fixed path is not text": (
@@ -170,14 +174,14 @@ def test_a_line_without_event_id_gets_the_same_id_each_time(tmp_path):
 # --- the transcript side: a bad value of a field this PR reads ----------------------
 
 
-def _transcript(root: Path, change) -> Path:
+def _transcript(root: Path, change, first=("cat a", "cat: a: No such file or directory")) -> Path:
     """p1: a failed call whose lines `change` spoils, then p2: a good failed call."""
     path = claude(
         root / "s.jsonl",
         "s",
         [
             prompt("first", "p1", mode="default"),
-            bash("cat a", "cat: a: No such file or directory"),
+            bash(*first),
             prompt("second", "p2", mode="auto"),
             bash("cat b", "cat: b: No such file or directory"),
         ],
@@ -213,12 +217,17 @@ TRANSCRIPT_VALUES = {
     "entrypoint is not text": _set("entrypoint", {"x": 1}),
     "entrypoint has a surrogate": _set("entrypoint", SURROGATE),
     "entrypoint has a NUL": _set("entrypoint", "c\x00li"),
+    "promptId ends in a colon": _set("promptId", "p:"),
+    "promptId holds a colon": _set("promptId", "p:1"),
+    # A hint faildex collects (a zsh glob) on a result whose time UTC cannot hold (R3).
+    "a hinted failure's time out of range": _set("timestamp", FAR, _is_result),
 }
 
 
 @pytest.mark.parametrize("case", sorted(TRANSCRIPT_VALUES))
 def test_a_bad_transcript_value_stops_nothing(tmp_path, case):
-    logs = _transcript(tmp_path / "logs", TRANSCRIPT_VALUES[case])
+    first = ("ls *.py", "(eval):1: no matches found: *.py") if "hinted" in case else None
+    logs = _transcript(tmp_path / "logs", TRANSCRIPT_VALUES[case], *([first] if first else []))
     events = tmp_path / "events.jsonl"
     good = {**failed(1, "2026-12-06T10:02:00Z", "p2", 1, 1), "session_id": "s"}
     events.write_text(_line(good) + "\n", encoding="utf-8")
@@ -229,3 +238,34 @@ def test_a_bad_transcript_value_stops_nothing(tmp_path, case):
     p2 = nodes(store, "Intent")[intent("p2", session="s")]
     assert (p2["kind"], p2["permission_mode"], p2["entrypoint"]) == ("typed", "auto", "cli")
     _stored_text_is_clean(store)
+
+
+def test_a_session_id_that_leaves_no_conversation_id_stops_nothing(tmp_path):
+    # A sessionId like "/agent-x" gives an empty conversation id: its instructions have no
+    # id that splits back (R2); the calls still load and nothing stops.
+    logs = _transcript(tmp_path / "logs", lambda line: None)
+    path = logs / "s.jsonl"
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for line in lines:
+        if "sessionId" in line:
+            line["sessionId"] = "/agent-x"
+    path.write_text("".join(_line(line) + "\n" for line in lines), encoding="utf-8")
+    store = tmp_path / "store"
+    assert main(["ingest", "--claude", str(logs), "--store", str(store)]) == 0
+    assert len(query(store, "MATCH (c:Call) WHERE c.ok = false RETURN c.id AS id")) == 2
+    assert nodes(store, "Intent") == {}
+
+
+def test_the_write_skips_an_instruction_id_that_does_not_split(tmp_path):
+    import relate
+
+    from faildex.projection import write as project
+
+    db = relate.connect(str(tmp_path / "s"))
+    bad = {**failed(1, "2026-12-06T10:01:00Z", "p:", 1, 1)}  # past the reader's check
+    good = failed(2, "2026-12-06T10:02:00Z", "good", 1, 1)
+    project(db, [], None, [eventlog.clean(good), {**eventlog.clean(good), **bad,
+                                                   "event_id": "b" * 32, "ts": bad["ts"]}])
+    db.commit()
+    ids = {row["i"] for row in db.execute("MATCH (i:Intent) RETURN i.id AS i")}
+    assert ids == {intent("good")}

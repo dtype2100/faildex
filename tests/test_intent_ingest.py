@@ -369,3 +369,60 @@ def test_a_stored_time_of_no_source_on_an_unknown_instruction_gives_way_to_event
     _ingest("--events", write(tmp_path / "e.jsonl", [failed(1, ts(1), "p1", 1, 1)]), "--store", store)
     found = nodes(store, "Intent")[intent("p1")]
     assert (found["ts"], found["ts_source"]) == (ts(1), "event")
+
+
+# --- review round 3: a notice gives its instruction a time and a mode (R1) ---------
+
+
+def _notice_only(path: Path, mode: str = "auto") -> Path:
+    line = {**notice(1, ts(1), "p1", "toolu_x"), "permission_mode": mode}
+    return write(path, [line])
+
+
+def _way(store: Path) -> tuple:
+    found = nodes(store, "Intent")[intent("p1")]
+    rels = query(store, "MATCH (i:Intent {id: $id})-[:WORKED_IN]->(l) RETURN l.id AS l", id=intent("p1"))
+    return found["ts"], found["ts_source"], found.get("permission_mode"), [r["l"] for r in rels]
+
+
+@pytest.mark.parametrize("order", ["together", "logs then events", "events, logs, then a full ingest"])
+def test_a_notice_gives_a_lineless_instruction_its_time_and_mode(_isolated_home, order):
+    home = _isolated_home
+    logs = _lineless_logs(home / ".claude" / "projects")
+    events = _notice_only(home / ".faildex" / "events.jsonl")
+    store = home / "s"
+    if order == "together":
+        _ingest("--claude", logs, "--events", events, "--store", store)
+    elif order == "logs then events":
+        _ingest("--claude", logs, "--store", store)
+        assert _way(store)[1] == "call"
+        _ingest("--events", events, "--store", store)
+    else:
+        # An events-only run cannot make an instruction from a notice alone, and a
+        # logs-only run reads no events: the next full ingest sets it right.
+        _ingest("--events", events, "--store", store)
+        assert intent("p1") not in nodes(store, "Intent")
+        _ingest("--claude", logs, "--store", store)
+        _ingest("--store", store)
+    assert _way(store) == (ts(1), "event", "auto", ["on"])
+
+
+def test_a_notice_alone_makes_no_instruction(tmp_path):
+    logs = tmp_path / "logs"
+    claude(logs / f"{SESSION}.jsonl", SESSION, [prompt("go", "p1", mode="default"), bash("ls")])
+    store = tmp_path / "s"
+    _ingest("--claude", logs, "--events", _notice_only(tmp_path / "e.jsonl"), "--store", store)
+    assert intent("p1") not in nodes(store, "Intent")
+    _ingest("--events", _notice_only(tmp_path / "e2.jsonl"), "--store", tmp_path / "s2")
+    assert nodes(tmp_path / "s2", "Intent") == {}
+
+
+def test_a_notice_s_mode_fills_a_line_without_a_mode_record(tmp_path):
+    logs = tmp_path / "logs"
+    claude(logs / f"{SESSION}.jsonl", SESSION,
+           [prompt("go", "p1"), bash("cat a", "cat: a: No such file or directory")])
+    store = tmp_path / "s"
+    _ingest("--claude", logs, "--events", _notice_only(tmp_path / "e.jsonl"), "--store", store)
+    found = nodes(store, "Intent")[intent("p1")]
+    assert (found["kind"], found["permission_mode"], found["ts_source"]) == ("typed", "auto", "line")
+    assert _way(store)[3] == ["on"]

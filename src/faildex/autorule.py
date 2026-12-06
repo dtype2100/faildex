@@ -139,9 +139,9 @@ def moment(ts: str | None):
         return None
     try:
         found = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:
+        return found.astimezone(timezone.utc) if found.tzinfo else found.replace(tzinfo=timezone.utc)
+    except (ValueError, OverflowError):  # not a time, or one UTC cannot hold
         return None
-    return found.astimezone(timezone.utc) if found.tzinfo else found.replace(tzinfo=timezone.utc)
 
 
 class Unit:
