@@ -28,6 +28,7 @@ import posixpath
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -41,6 +42,8 @@ GATES_FILE = "faildex-gates.json"
 TRUST = Path("~/.faildex/gate-trust.json")
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
+# The largest gate file read, in bytes.
+MAX_FILE = 1024 * 1024
 _WINDOWS = os.name == "nt"
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 _FINDING = re.compile(r"^[0-9a-f]{16}$")
@@ -197,11 +200,21 @@ def load(root: Path) -> list[Gate]:
     GateFileError when it cannot be read or is not valid, whatever the reason."""
     path = Path(root) / GATES_FILE
     try:
-        raw = path.read_bytes()
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode):  # a FIFO would make the read wait forever
+            raise GateFileError("not a regular file")
+        if info.st_size > MAX_FILE:
+            raise GateFileError(f"larger than {MAX_FILE // (1024 * 1024)} MiB")
+        with open(path, "rb") as source:
+            raw = source.read(MAX_FILE + 1)
     except FileNotFoundError:
         raise
     except (OSError, RuntimeError, ValueError) as err:
+        if isinstance(err, GateFileError):
+            raise
         raise GateFileError(f"cannot be read ({err})") from err
+    if len(raw) > MAX_FILE:
+        raise GateFileError(f"larger than {MAX_FILE // (1024 * 1024)} MiB")
     try:
         data = json.loads(raw.decode("utf-8"))
     except UnicodeDecodeError as err:

@@ -240,3 +240,16 @@ def test_a_path_shaped_program_finds_its_windows_suffix(root, monkeypatch):
     assert found is not None and found.lower() == str(root / "gates" / "tool.cmd").lower()
     monkeypatch.setattr(gates, "_WINDOWS", False)
     assert gates.program(gate, root, {"PATHEXT": ".CMD"}) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
+def test_a_gate_file_that_is_not_a_regular_file_is_not_read(root):
+    os.mkfifo(root / gates.GATES_FILE)  # reading it would wait forever
+    with pytest.raises(gates.GateFileError, match="regular file"):
+        gates.load(root)
+
+
+def test_a_gate_file_over_1_mib_is_not_read(root):
+    (root / gates.GATES_FILE).write_bytes(b" " * (gates.MAX_FILE + 1))
+    with pytest.raises(gates.GateFileError, match="MiB"):
+        gates.load(root)
