@@ -165,3 +165,52 @@ def test_run_resolves_a_program_by_name_on_path(repo):
     env = gates.environment("py")
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
     assert gates.program(gate, repo, env)
+
+
+# Review round 1 -------------------------------------------------------------------------
+
+
+def test_a_gate_that_changes_files_and_then_times_out_is_invalid(repo):
+    script = (
+        "# changes a tracked file, then hangs\n"
+        "import time\n"
+        "open('README.md', 'a').write('more\\n')\n"
+        "time.sleep(30)\n"
+    )
+    gate = _gate(repo, "w", "gates/w.py", script, timeout=1)
+    result = gates.confirm(gate, repo)
+    assert (result.verdict, result.kind) == ("invalid", "modified")
+
+
+def test_the_fingerprints_of_a_run_keep_to_its_deadline(repo, monkeypatch):
+    from faildex import fingerprint as fp
+
+    gate = _gate(repo, "ok", "gates/ok.py", PASS, timeout=1)
+    seen = []
+    real = fp.fingerprint
+
+    def spy(root, deadline=None):
+        seen.append(deadline)
+        return real(root, deadline)
+
+    monkeypatch.setattr(fp, "fingerprint", spy)
+    end = time.monotonic() + 60
+    assert gates.run_once(gate, repo, deadline=end).outcome == "pass"
+    assert seen and all(d is not None and d <= end for d in seen)
+
+
+def test_a_timeout_ends_what_a_finished_parent_left_running(repo, tmp_path):
+    """The gate's own process ends at once; a child it started keeps the output pipes
+    open and would write later. The timeout ends the child too (a process group on
+    POSIX, a job object on Windows)."""
+    mark = tmp_path / "late.txt"
+    child = f"import time; time.sleep(3); open({str(mark)!r}, 'w').write('x')"
+    script = (
+        "# starts a child that keeps the pipes, then ends\n"
+        "import subprocess, sys\n"
+        f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+    )
+    gate = _gate(repo, "orphan", "gates/o.py", script, timeout=1)
+    assert gates.run_once(gate, repo).kind == "timeout"
+    time.sleep(4)
+    assert not mark.exists()

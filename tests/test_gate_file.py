@@ -170,3 +170,73 @@ def test_when_matches_any_folder(root):
     assert gate.matches(["a/b/c.py"]) and gate.matches(["c.py"])
     assert not gate.matches(["c.pyc", "README.md"])
     assert not gates.parse(GOOD, root)[0].matches(["docs/README.md"])
+
+
+# Review round 1 -------------------------------------------------------------------------
+
+
+def test_a_gate_file_that_is_not_utf8_is_a_gate_file_error(root):
+    (root / gates.GATES_FILE).write_bytes(b"\xff")
+    with pytest.raises(gates.GateFileError):
+        gates.load(root)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links")
+def test_a_files_entry_in_a_link_loop_is_a_gate_file_error(root):
+    (root / "gates" / "loop.py").symlink_to("loop2.py")
+    (root / "gates" / "loop2.py").symlink_to("loop.py")
+    with pytest.raises(gates.GateFileError):
+        gates.parse(_with({"files": ["gates/loop.py"]}), root)
+
+
+def test_anything_wrong_in_parsing_is_a_gate_file_error(root, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(gates, "_file_path", broken)
+    with pytest.raises(gates.GateFileError):
+        gates.parse(GOOD, root)
+
+
+def test_an_id_or_finding_with_a_trailing_line_break_is_invalid(root):
+    with pytest.raises(gates.GateFileError, match="id"):
+        gates.parse(_with({"id": "readme-ko\n"}), root)
+    finding = json.loads(json.dumps(GOOD))
+    finding["gates"][1]["finding"] = "0123456789abcdef\n"
+    with pytest.raises(gates.GateFileError, match="finding"):
+        gates.parse(finding, root)
+
+
+def test_a_damaged_trust_record_is_written_over_without_an_error(root, tmp_path):
+    import stat
+
+    gate = gates.parse(GOOD, root)[0]
+    path = tmp_path / "trust.json"
+    path.write_text(json.dumps({"version": 1, "projects": {"p": "x", "q": []}}), encoding="utf-8")
+    record = gates.read_trust(path)
+    assert gates.trusted_hash(record, "p", gate.id) is None
+    assert gates.trusted_hash(record, "q", gate.id) is None
+    gates.write_trust("p", gate, "h" * 64, path=path)
+    assert gates.trusted_hash(gates.read_trust(path), "p", gate.id) == "h" * 64
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_the_trust_hash_keeps_to_a_deadline(root):
+    import time
+
+    from faildex import fingerprint as fp
+
+    gate = gates.parse(GOOD, root)[0]
+    with pytest.raises(fp.FingerprintError, match="too slow"):
+        gates.trust_hash(gate, root, deadline=time.monotonic() - 1)
+
+
+def test_a_path_shaped_program_finds_its_windows_suffix(root, monkeypatch):
+    (root / "gates" / "tool.cmd").write_text("@echo off\n", encoding="utf-8")
+    gate = gates.Gate("t", ("gates/tool",), ("*",))
+    monkeypatch.setattr(gates, "_WINDOWS", True)
+    found = gates.program(gate, root, {"PATHEXT": ".COM;.EXE;.BAT;.CMD"})
+    assert found is not None and found.lower() == str(root / "gates" / "tool.cmd").lower()
+    monkeypatch.setattr(gates, "_WINDOWS", False)
+    assert gates.program(gate, root, {"PATHEXT": ".CMD"}) is None

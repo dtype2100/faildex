@@ -41,6 +41,7 @@ GATES_FILE = "faildex-gates.json"
 TRUST = Path("~/.faildex/gate-trust.json")
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
+_WINDOWS = os.name == "nt"
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 _FINDING = re.compile(r"^[0-9a-f]{16}$")
 _GATE_KEYS = frozenset(["id", "run", "when", "timeout", "files", "origin", "finding"])
@@ -374,7 +375,14 @@ def program(gate: Gate, root: Path, env: dict[str, str]) -> str | None:
     first = gate.run[0]
     if "/" in first or "\\" in first:
         path = Path(first) if Path(first).is_absolute() else Path(root) / first
-        return str(path) if path.is_file() else None
+        if path.is_file():
+            return str(path)
+        if _WINDOWS and not path.suffix:  # `gates/check` names gates/check.cmd there
+            for suffix in (env.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";"):
+                candidate = path.with_name(path.name + suffix.lower()) if suffix else None
+                if candidate is not None and candidate.is_file():
+                    return str(candidate)
+        return None
     return shutil.which(first, path=env.get("PATH"))
 
 
@@ -388,16 +396,20 @@ def signature(gate_id: str, output: str, code: int) -> tuple[str, str]:
     return f"{gate_id} exited {code}", "exit"
 
 
-def _kill(process: subprocess.Popen) -> None:
-    """End the gate and everything it started (its own process group)."""
+def _kill(process: subprocess.Popen, job=None) -> None:
+    """End the gate and everything it started: its own process group on POSIX, its job
+    object on Windows (which holds what it started even after the gate itself ended)."""
     try:
         if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(process.pid)],
-                capture_output=True,
-                check=False,
-                timeout=30,
-            )
+            if job is not None:
+                job.terminate()
+            else:  # no job object: the tree under the gate, if the gate still runs
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                    capture_output=True,
+                    check=False,
+                    timeout=30,
+                )
         else:
             os.killpg(process.pid, signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
@@ -406,6 +418,86 @@ def _kill(process: subprocess.Popen) -> None:
         process.kill()
     except OSError:
         pass
+
+
+class _Job:
+    """A Windows job object the gate runs in, made to end every process in it when it is
+    closed (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE): a process the gate started goes with it
+    even when the gate has already ended. The gate starts before it joins the job, so a
+    process it starts in its first instant can escape; a gate's interpreter takes far
+    longer than that to start anything."""
+
+    def __init__(self, process: subprocess.Popen):
+        import ctypes
+        from ctypes import wintypes
+
+        class Basic(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class Counters(ctypes.Structure):
+            _fields_ = [
+                (name, ctypes.c_uint64)
+                for name in ("Read", "Write", "Other", "ReadBytes", "WriteBytes", "OtherBytes")
+            ]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", Basic),
+                ("IoInfo", Counters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+        kernel.SetInformationJobObject.argtypes = (
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        )
+        kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        self.kernel = kernel
+        self.handle = kernel.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
+        info = Extended()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = kernel.SetInformationJobObject(
+            self.handle,
+            9,
+            ctypes.byref(info),
+            ctypes.sizeof(info),  # 9: extended limits
+        ) and kernel.AssignProcessToJobObject(self.handle, int(process._handle))
+        if not ok:
+            error = ctypes.get_last_error()
+            self.close()
+            raise OSError(error, "the job object could not hold the gate")
+
+    def terminate(self) -> None:
+        if self.handle:
+            self.kernel.TerminateJobObject(self.handle, 1)
+
+    def close(self) -> None:
+        """Close the job: whatever still runs in it ends (KILL_ON_JOB_CLOSE)."""
+        if self.handle:
+            self.kernel.CloseHandle(self.handle)
+            self.handle = None
 
 
 def _joined(stderr: bytes, stdout: bytes) -> str:
@@ -421,13 +513,15 @@ def run_once(
     deadline: float | None = None,
 ) -> Run:
     """Run `gate` once in `root`. `before` is the fingerprint just taken (taken here if
-    None); a different one after the run makes it invalid. `deadline` (time.monotonic)
-    is the whole budget: a gate whose timeout does not fit in it is an error (`budget`)."""
+    None); a different one after the run makes it invalid, even after a timeout
+    (invalid > error). `deadline` (time.monotonic) is the whole budget: a gate whose
+    timeout does not fit in it is an error (`budget`), and the fingerprints keep to it
+    (fingerprint.FingerprintError past it)."""
     root = Path(root)
     if deadline is not None and deadline - time.monotonic() < gate.timeout:
         return Run("error", kind="budget")
     if before is None:
-        before = fp.fingerprint(root)
+        before = fp.fingerprint(root, deadline)
     env = environment(gate.id)
     found = program(gate, root, env)
     if found is None:
@@ -450,26 +544,40 @@ def run_once(
         )
     except OSError:
         return Run("error", kind="not_started")
+    job = None
+    if os.name == "nt":
+        try:
+            job = _Job(process)
+        except (OSError, AttributeError, ValueError):
+            job = None  # taskkill then, for what still runs under the gate
+    timed_out = False
+    stdout = stderr = b""
     try:
         stdout, stderr = process.communicate(timeout=gate.timeout)
     except subprocess.TimeoutExpired:
-        _kill(process)
+        timed_out = True
+        _kill(process, job)
         try:
             process.communicate(timeout=5)
         except (subprocess.TimeoutExpired, OSError, ValueError):
             pass
-        return Run("error", kind="timeout", seconds=time.monotonic() - started)
     finally:
         if os.name != "nt":
             try:  # whatever the gate left running in its group goes with it
                 os.killpg(process.pid, signal.SIGKILL)
             except OSError:
                 pass
+        elif job is not None:
+            job.close()  # the same on Windows: what is left in the job ends
     seconds = time.monotonic() - started
-    output = _joined(stderr, stdout)
-    after = fp.fingerprint(root)
+    after = fp.fingerprint(root, deadline)
     if after != before:
-        return Run("invalid", process.returncode, kind="modified", output=output, seconds=seconds)
+        output = "" if timed_out else _joined(stderr, stdout)
+        code = None if timed_out else process.returncode
+        return Run("invalid", code, kind="modified", output=output, seconds=seconds)
+    if timed_out:
+        return Run("error", kind="timeout", seconds=seconds)
+    output = _joined(stderr, stdout)
     if process.returncode == 0:
         return Run("pass", 0, output=output, seconds=seconds)
     sig, sig_kind = signature(gate.id, output, process.returncode)
