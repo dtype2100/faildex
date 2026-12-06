@@ -115,7 +115,12 @@ it gives one row: the instruction's time, `in`, its failed `cat` call with
 `noticed: true`, and gate `readme-ko` caught after one failed attempt. `--events`-only
 instructions have no `WORKED_IN`, so `loop` is null there and is shown as `unknown`.
 `faildex report --repeats` counts with queries too: a command failure per session, a gate
-failure and a finding per instruction, and a repeat is one seen after the first.
+failure and a finding per instruction, and a repeat is one seen after the first. A finding
+is first seen on its `first_seen` day, and an adopted gate is told apart by its key, so
+two projects' gates of one name stay two. A store with no `Intent` (the public one) still
+shows its command repeats, with one line saying it has no gate failures or findings.
+The graph keeps no finding text: `intent show` picks it from the event log
+(`eventlog.pick_text`), and the MCP tool `intent` gives a finding's key and severity only.
 
 The new labels' key constraints are made only on this private ingest path; `build-store`
 and the committed `store/` never hold them.

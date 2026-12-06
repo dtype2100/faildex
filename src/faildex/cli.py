@@ -963,7 +963,8 @@ def _check_report_options(args: argparse.Namespace, parser: argparse.ArgumentPar
     """Usage errors of `faildex report` (exit code 2), before anything is read."""
     if (args.by_loop or args.all) and not args.repeats:
         parser.error(t("err.repeats_alone"))
-    if args.repeats and (args.split or args.key or args.hook_log is not None):
+    given = (args.split, args.key, args.hook_log)
+    if args.repeats and any(value is not None for value in given):
         parser.error(t("err.repeat_options"))
 
 
@@ -972,6 +973,20 @@ def _check_intent_options(args: argparse.Namespace, parser: argparse.ArgumentPar
         parser.error(t("err.intent_needs_id"))
     if args.action != "show" and args.id:
         parser.error(t("err.intent_no_id"))
+    if args.action != "show" and args.events is not None:
+        parser.error(t("err.intent_events", action=args.action))
+    if args.action != "recent" and args.claude is not None:
+        parser.error(t("err.intent_claude", action=args.action))
+
+
+def _say(text: str) -> None:
+    """Print through the console's encoding: a glyph or a finding's text it cannot
+    encode is replaced, never raised."""
+    import sys
+
+    from faildex.insight import safe_console_text
+
+    print(safe_console_text(text, sys.stdout))
 
 
 def _repeats(args: argparse.Namespace) -> int:
@@ -983,13 +998,17 @@ def _repeats(args: argparse.Namespace) -> int:
         return 1
     try:
         _note_if_public(db, args.store)
-        if not intents.has_intents(db):
-            print(t("intent.none_recorded"))
+        recorded = intents.has_intents(db)
+        if args.by_loop and not recorded:
+            _say(t("intent.none_recorded"))
             return 0
-        print(intents.render_repeats(intents.repeats(db), args.all))
+        rows = intents.repeats(db)
+        _say(intents.render_repeats(rows, args.all))
+        if not recorded and any(args.all or row["repeats"] for row in rows):
+            _say(t("repeats.no_intents"))  # command repeats only: say why there is no more
         if args.by_loop:
             print()
-            print(intents.render_by_loop(intents.by_loop(db)))
+            _say(intents.render_by_loop(intents.by_loop(db)))
     finally:
         db.close()
     return 0
@@ -1001,11 +1020,11 @@ def _intent(args: argparse.Namespace) -> int:
 
     if args.action == "recent":
         folder = args.claude or intents.project_folder()
-        path = intents.latest_log(folder)
+        path = intents.latest_log(folder)  # only a log that ran in this folder
         if path is None:
             print(t("err.prefix", message=t("intent.no_log", path=_display_store_path(folder))))
             return 1
-        print(intents.render_recent(path, intents.recent(path, args.top or 5)))
+        _say(intents.render_recent(path, intents.recent(path, args.top or 5)))
         return 0
     if args.events is not None and not args.events.is_file():
         print(t("err.prefix", message=t("err.not_found", paths=args.events)))
@@ -1016,7 +1035,7 @@ def _intent(args: argparse.Namespace) -> int:
     try:
         if args.action == "list":
             rows = intents.listing(db, args.top or 10)
-            print(intents.render_list(rows) if rows else t("intent.none_recorded"))
+            _say(intents.render_list(rows) if rows else t("intent.none_recorded"))
             return 0
         found = intents.chain(db, args.id)
         if found is None:
@@ -1029,7 +1048,7 @@ def _intent(args: argparse.Namespace) -> int:
         db.close()
     has_findings = any(review["findings"] for review in found["reviews"])
     texts = intents.finding_texts(args.events or eventlog.default_path()) if has_findings else {}
-    print(intents.render_show(found, texts))
+    _say(intents.render_show(found, texts))
     return 0
 
 

@@ -188,8 +188,9 @@ def test_the_server_reports_faildex_s_version(tmp_path):
     assert info.server_info.name == "faildex" and info.server_info.version == __version__
 
 
-def test_the_intent_tool_gives_the_chain_show_prints(tmp_path):
-    """The MCP tool reads the same chain as `faildex intent show`, as JSON."""
+def test_the_intent_tool_gives_the_chain_without_any_finding_s_text(tmp_path):
+    """The MCP tool reads the same chain as `faildex intent show`, as JSON, but a finding's
+    text stays in the person's event log: the agent gets its key and severity only."""
     import json as _json
     import shutil as _shutil
 
@@ -201,13 +202,26 @@ def test_the_intent_tool_gives_the_chain_show_prints(tmp_path):
     store, events = _chain_store(tmp_path)
     home_log = Path.home() / ".faildex" / "events.jsonl"
     home_log.parent.mkdir(parents=True, exist_ok=True)
-    _shutil.copy(events, home_log)
+    _shutil.copy(events, home_log)  # the text is there to be found, and must not be
     found = mcp_server.intent(store, intent("p1"))
-    _json.dumps(found)  # plain JSON
+    text = _json.dumps(found)
+    assert "say why" not in text and "check the totals" not in text
     assert found["found"] is True and found["loop"] == "in"
     assert [g["status"] for g in found["gates"]] == ["caught"]
-    texts = {f["key"]: f["text"] for r in found["reviews"] for f in r["findings"]}
-    assert texts[FINDING] == "say why the table changed"
-    assert found["adopted"] == [{"gate": "example-recovery", "finding": FINDING}]
+    findings = {f["key"]: f for r in found["reviews"] for f in r["findings"]}
+    assert set(findings[FINDING]) == {"key", "severity", "first_event", "adopted"}
+    assert found["adopted"] == [{"gate": "example-recovery", "gate_key": "a1b2c3d4e5f6:example-recovery",
+                                 "project": "a1b2c3d4e5f6", "finding": FINDING}]
     assert mcp_server.intent(store, "claude-code:nope:nope") == {"intent": "claude-code:nope:nope",
                                                                  "found": False}
+    _, (answer,) = _ask(store, [("intent", {"id": intent("p1")})])
+    assert not answer.is_error
+    assert FINDING in _text(answer) and "say why" not in _text(answer)
+
+
+def test_the_intent_tool_and_the_skill_say_where_the_text_is():
+    from pathlib import Path as _Path
+
+    skill = (_Path(__file__).resolve().parents[1] / "skills/faildex/SKILL.md").read_text()
+    assert "faildex intent show" in skill
+    assert "faildex intent show" in mcp_server.INTENT_DESCRIPTION

@@ -330,6 +330,17 @@ def finding_texts(source) -> dict[tuple[str, str], str]:
     return out
 
 
+def pick_text(texts: dict[tuple[str, str], str], first_event: str | None, key: str) -> str | None:
+    """The text to show for finding `key` (contract section 10): the text of its first
+    event; else that of the earliest review event still in the log that has one (`texts`,
+    from `finding_texts`, is in event order); else None, and the key is shown. A text that
+    is empty or only blanks is no text."""
+    text = texts.get((first_event, key)) if first_event is not None else None
+    if text:
+        return text
+    return next((text for (_, k), text in texts.items() if k == key and text), None)
+
+
 def finding_text(path: str | Path, event_id: str, key: str) -> str | None:
     """The one-line text of finding `key` as the `review` event `event_id` recorded it,
     or None when the log no longer has it. The graph keeps only the key."""

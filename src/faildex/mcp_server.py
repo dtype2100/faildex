@@ -8,7 +8,8 @@ questions an agent has in the moment, using the same queries as the hook and
                          how earlier sessions got past it
     evidence(failure)    where a failure was seen: sessions, agents, pointers
     recurring(top)       the failures that span the most sessions
-    intent(id)           the chain of one failed instruction (`faildex intent show`)
+    intent(id)           the chain of one failed instruction (`faildex intent show`),
+                         with each finding's key and severity but never its text
 
 The store is opened read-only for each call; the tools never write.
 """
@@ -94,10 +95,19 @@ def recurring(store: Path, top: int = 10, min_sessions: int = 2) -> list[dict]:
         db.close()
 
 
+INTENT_DESCRIPTION = (
+    "One failed instruction: its failed commands, gate failures, review findings (key and "
+    "severity) and the gates adopted from them. Ids look like claude-code:<conversation>:<prompt>. "
+    "A finding's text stays in the person's event log: `faildex intent show <id>` shows it "
+    "in their terminal."
+)
+
+
 def intent(store: Path, intent_id: str) -> dict:
     """The chain `faildex intent show` prints, as JSON: the same query. A finding's text
-    comes from the event log at ~/.faildex/events.jsonl, or is null when it is not there."""
-    from faildex import eventlog, intents
+    is not in the answer: it stays in the person's event log, and this tool never reads
+    that log (`faildex intent show <id>` shows it in a terminal)."""
+    from faildex import intents
 
     db = open_store(store)
     try:
@@ -106,8 +116,7 @@ def intent(store: Path, intent_id: str) -> dict:
         db.close()
     if found is None:
         return {"intent": intent_id, "found": False}
-    texts = intents.finding_texts(eventlog.default_path())
-    return {"found": True, **intents.as_json(found, texts)}
+    return {"found": True, **found}
 
 
 def _answer(ask, *args):
@@ -148,8 +157,7 @@ def serve(store: Path) -> None:
 
     @server.tool(
         name="intent",
-        description="One failed instruction: its failed commands, gate failures, review "
-        "findings and the gates adopted from them. Ids look like claude-code:<conversation>:<prompt>.",
+        description=INTENT_DESCRIPTION,
     )
     def _intent(id: str) -> dict:
         return _answer(intent, store, id)

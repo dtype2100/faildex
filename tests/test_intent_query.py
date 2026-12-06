@@ -386,23 +386,41 @@ def test_by_loop_counts_match_a_hand_count(tmp_path, capsys):
 # --- D5: a store with no failed instruction -----------------------------------------
 
 
+def _no_intents(tmp_path: Path) -> Path:
+    logs = tmp_path / "logs"
+    claude(logs / "s.jsonl", "s", [bash("cat a", "cat: a: No such file or directory")])
+    private = tmp_path / "store"
+    _ingest("--claude", logs, "--store", private)
+    return private
+
+
 @pytest.mark.parametrize(
     "argv",
     [
         ["intent", "list"],
         ["intent", "show", "claude-code:a:b"],
-        ["report", "--repeats"],
         ["report", "--repeats", "--by-loop"],
     ],
 )
 def test_a_store_without_instructions_says_so_in_one_line(tmp_path, capsys, public_copy, argv):
-    logs = tmp_path / "logs"
-    claude(logs / "s.jsonl", "s", [bash("cat a", "cat: a: No such file or directory")])
-    private = tmp_path / "store"
-    _ingest("--claude", logs, "--store", private)
-    for store in (public_copy, private):
+    for store in (public_copy, _no_intents(tmp_path)):
         code, out = _run(capsys, *argv, "--store", store)
         assert (code, out) == (0, NO_INTENTS + "\n"), store
+
+
+def test_repeats_of_commands_show_without_instructions(capsys, public_copy):
+    # The public store holds other agents' sessions only: command repeats still show.
+    code, out = _run(capsys, "report", "--repeats", "--store", public_copy)
+    assert code == 0
+    lines = out.splitlines()
+    rg = next(line for line in lines if "rg: regex parse error:" in line)
+    assert rg.split()[:2] == ["command", "session"] and rg.split()[3:5] == ["8", "7"]
+    assert "No gate failures or findings are on record in this store." in lines
+
+
+def test_no_repeat_at_all_is_one_line(tmp_path, capsys):
+    code, out = _run(capsys, "report", "--repeats", "--store", _no_intents(tmp_path))
+    assert (code, out) == (0, "No failure key was seen again.\n")
 
 
 def test_korean_says_it_too(tmp_path, capsys, public_copy):
@@ -414,26 +432,42 @@ def test_korean_says_it_too(tmp_path, capsys, public_copy):
 
 
 def test_the_earlier_report_outputs_are_unchanged(tmp_path, capsys):
+    # Captured with the code before PR-D (the same store, hook log and options).
     from test_intent_ingest import _events, _logs
 
     store = tmp_path / "s"
     _ingest("--claude", _logs(tmp_path / "logs"), "--events", _events(tmp_path / "e.jsonl"),
             "--store", store)
+    log = tmp_path / "hook.jsonl"
+    log.write_text('{"ts": "2026-12-05T09:00:00Z", "event": "tool"}\n{"ts": "2026-12-06T09:00:00Z"}\n'
+                   "not json\n", encoding="utf-8")
     want = json.loads((REPO / "tests" / "fixtures" / "report-before-repeats.json").read_text(encoding="utf-8"))
     for lang in ("en", "ko"):
         for name, argv in {
             "plain": [],
             "split": ["--split", "2026-12-06"],
             "key": ["--split", "2026-12-06", "--key", "no such file"],
+            "hook-log": ["--split", "2026-12-06", "--hook-log", log],
         }.items():
             code, out = _run(capsys, "--lang", lang, "report", "--store", store, *argv)
             assert (code, out) == (0, want[f"{lang} {name}"]), (lang, name)
 
 
-@pytest.mark.parametrize("argv", [["--by-loop"], ["--all"], ["--repeats", "--split", "2026-12-06"]])
-def test_repeat_options_go_with_repeats_alone(tmp_path, capsys, argv):
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["report", "--by-loop"],
+        ["report", "--all"],
+        ["report", "--repeats", "--split", "2026-12-06"],
+        ["report", "--repeats", "--key", ""],  # given, even if empty
+        ["intent", "list", "--events", "e.jsonl"],
+        ["intent", "recent", "--events", "e.jsonl"],
+        ["intent", "show", "claude-code:a:b", "--claude", "logs"],
+    ],
+)
+def test_options_that_do_not_go_together_are_usage_errors(tmp_path, argv):
     with pytest.raises(SystemExit) as done:
-        main(["report", *argv, "--store", str(tmp_path / "s")])
+        main([*argv, "--store", str(tmp_path / "s")] if "recent" not in argv else argv)
     assert done.value.code == 2
 
 
@@ -462,27 +496,72 @@ def test_a_named_event_log_that_is_missing_is_refused(tmp_path, capsys):
     assert code == 1 and "not found" in out
 
 
+def _text_store(tmp_path: Path, findings: list) -> tuple[Path, list]:
+    """p1 reviewed several times with the finding `FINDING`; `findings` gives each
+    review's text (None: recorded without text, as `--same-as` does)."""
+    events = [failed(1, ts(6), "p1", 1, 1)]
+    for n, text in enumerate(findings, start=2):
+        events.append(review(n, ts(6, n), "p1", "human", "user", [(FINDING, text, "P1")]))
+    store = tmp_path / "store"
+    _ingest("--events", write(tmp_path / "all.jsonl", events), "--store", store)
+    return store, events
+
+
+@pytest.mark.parametrize(
+    "texts, drop, want",
+    [
+        ([None, "the later text"], None, "the later text"),  # the first has no text
+        (["the first text", "the later text"], 1, "the later text"),  # the first is gone
+        (["   ", "the later text"], None, "the later text"),  # blanks are no text
+        (["  \t ", None], None, FINDING),  # nothing to show but the key
+    ],
+)
+def test_a_finding_s_text_is_the_first_one_the_log_still_has(tmp_path, capsys, texts, drop, want):
+    store, events = _text_store(tmp_path, texts)
+    log = write(tmp_path / "now.jsonl", [e for i, e in enumerate(events) if i != drop])
+    code, out = _run(capsys, "intent", "show", intent("p1"), "--store", store, "--events", log)
+    assert code == 0
+    assert f"[P1] {want}" in out
+
+
+def test_pick_text_follows_the_contract_order():
+    from faildex.eventlog import pick_text
+
+    texts = {("e1", FINDING): "", ("e2", OTHER_FINDING): "other", ("e3", FINDING): "third",
+             ("e4", FINDING): "fourth"}
+    assert pick_text(texts, "e1", FINDING) == "third"
+    assert pick_text(texts, "e4", FINDING) == "fourth"
+    assert pick_text(texts, "gone", FINDING) == "third"
+    assert pick_text(texts, "e1", "0" * 16) is None
+
+
 # --- D8: recent instruction ids from the current folder's log ----------------------
 
 
-def _project_folder(cwd: Path) -> Path:
-    name = re.sub(r"[^A-Za-z0-9]", "-", str(cwd.resolve()))
-    return Path.home() / ".claude" / "projects" / name
+def _log_in(path: Path, session: str, items: list, cwd: Path, day: str) -> Path:
+    """A Claude Code log whose lines name the folder it ran in, as Claude Code writes."""
+    claude(path, session, items, day=day)
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for line in lines:
+        if line.get("type") in ("user", "assistant"):
+            line["cwd"] = str(cwd)
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return path
 
 
 def test_recent_lists_the_latest_log_s_instruction_ids_without_text(tmp_path, capsys, monkeypatch):
     work = tmp_path / "work_dir.v2"
     work.mkdir()
     monkeypatch.chdir(work)
-    folder = _project_folder(work)
-    old = claude(folder / "old.jsonl", "old-session",
-                 [prompt("an older secret", "o1"), bash("ls")], day="2026-12-01")
-    new = claude(
+    folder = intents.project_folder(work)
+    old = _log_in(folder / "old.jsonl", "old-session", [prompt("an older secret", "o1"), bash("ls")],
+                  work, "2026-12-01")
+    new = _log_in(
         folder / "new.jsonl",
         SESSION,
-        [prompt("first secret words", "n1"), bash("ls"), prompt("second secret words", "n2"),
-         bash("pwd")],
-        day="2026-12-06",
+        [prompt("first secret words", "n1"), bash("ls"), prompt("second secret words", "n2"), bash("pwd")],
+        work,
+        "2026-12-06",
     )
     os.utime(old, (1_000_000, 1_000_000))
     os.utime(new, (2_000_000, 2_000_000))
@@ -495,10 +574,230 @@ def test_recent_lists_the_latest_log_s_instruction_ids_without_text(tmp_path, ca
     assert re.findall(r"claude-code:[^\s:]+:[^\s]+", out) == [intent("n2")]
 
 
+def test_recent_reads_only_logs_that_ran_in_this_folder(tmp_path, capsys, monkeypatch):
+    # Two folders whose names Claude Code files under the same project folder.
+    dotted, underscored = tmp_path / "project.a", tmp_path / "project_a"
+    dotted.mkdir()
+    underscored.mkdir()
+    shared = tmp_path / "logs"
+    mine = _log_in(shared / "a.jsonl", "dotted-session", [prompt("x", "d1"), bash("ls")], dotted, "2026-12-05")
+    theirs = _log_in(shared / "b.jsonl", "underscored-session", [prompt("y", "u1"), bash("ls")],
+                     underscored, "2026-12-06")
+    os.utime(mine, (1_000_000, 1_000_000))
+    os.utime(theirs, (2_000_000, 2_000_000))  # the newer one is the other folder's
+    monkeypatch.chdir(dotted)
+    code, out = _run(capsys, "intent", "recent", "--claude", shared)
+    assert code == 0 and "claude-code:dotted-session:d1" in out and "underscored" not in out
+    monkeypatch.chdir(underscored)
+    code, out = _run(capsys, "intent", "recent", "--claude", shared)
+    assert code == 0 and "claude-code:underscored-session:u1" in out and "dotted" not in out
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    code, out = _run(capsys, "intent", "recent", "--claude", shared)
+    assert code == 1 and "no Claude Code log" in out
+
+
+def test_the_project_folder_name_of_a_path():
+    assert intents.project_folder(Path("/x/project.a_b-c")).name.endswith("-x-project-a-b-c")
+
+
 def test_recent_with_no_log_for_this_folder_says_so(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     code, out = _run(capsys, "intent", "recent")
     assert code == 1 and "no Claude Code log" in out
+
+
+# --- review round 1 ----------------------------------------------------------------
+
+
+def test_a_finding_s_first_seen_is_its_earliest_intent_ts(tmp_path):
+    # The instruction's own time (its gate failure, day 1) is earlier than the time the
+    # review gives it (day 3): the finding is first seen on day 3 (N3).
+    events = [failed(1, ts(1), "p1", 1, 1),
+              review(2, ts(4), "p1", "human", "user", [(FINDING, "x", "P1")], intent_ts=ts(3)),
+              review(3, ts(5), "p2", "human", "user", [(FINDING, "x", "P1")], intent_ts=ts(5))]
+    store = tmp_path / "store"
+    _ingest("--events", write(tmp_path / "e.jsonl", events), "--store", store)
+    from faildex.store import open_store
+
+    db = open_store(store)
+    try:
+        row = next(r for r in intents.repeats(db) if r["kind"] == "finding")
+    finally:
+        db.close()
+    assert row["first"] == "2026-12-03"
+
+
+OTHER_PROJECT = "0f0f0f0f0f0f"
+
+
+def _two_project_store(tmp_path: Path) -> Path:
+    """One finding adopted as `example-recovery` in two projects; p1 and p2 raised it."""
+    events = [
+        failed(1, ts(1), "p1", 1, 1),
+        review(2, ts(1, 1), "p1", "human", "user", [(FINDING, "x", "P1")]),
+        review(3, ts(2, 1), "p2", "human", "user", [(FINDING, "x", "P1")]),
+        trusted(4, ts(3), gate="example-recovery", finding=FINDING, replay="none"),
+        {**trusted(5, ts(3, 1), gate="example-recovery", finding=FINDING, replay="none"),
+         "project": OTHER_PROJECT},
+    ]
+    store = tmp_path / "store"
+    _ingest("--events", write(tmp_path / "e.jsonl", events), "--store", store)
+    return store
+
+
+def test_gates_of_the_same_name_in_two_projects_stay_two(tmp_path, capsys):
+    store = _two_project_store(tmp_path)
+    code, out = _run(capsys, "intent", "show", intent("p1"), "--store", store)
+    assert code == 0
+    adopted = out.split("Gates adopted from these findings")[1]
+    assert "example-recovery (a1b2c3d4e5f6)" in adopted and f"example-recovery ({OTHER_PROJECT})" in adopted
+    code, out = _run(capsys, "report", "--repeats", "--store", store)
+    row = next(line for line in out.splitlines() if FINDING in line)
+    # In gate key order: the project hash comes first in the key.
+    assert f"gate example-recovery ({OTHER_PROJECT}), example-recovery (a1b2c3d4e5f6)" in row
+
+
+def test_later_instructions_do_not_count_as_earlier(tmp_path, capsys):
+    events = [failed(1, ts(1), "pa", 1, 1), failed(2, ts(1), "pb", 1, 1),  # the same time
+              failed(3, ts(2), "pc", 1, 1)]
+    store = tmp_path / "store"
+    _ingest("--events", write(tmp_path / "e.jsonl", events), "--store", store)
+    want = {"pa": 0, "pb": 1, "pc": 2}  # ties go by instruction id
+    for prompt_id, count in want.items():
+        _, out = _run(capsys, "intent", "show", intent(prompt_id), "--store", store)
+        assert f"earlier instructions with the same failure: {count}" in out, prompt_id
+
+
+def test_a_person_and_a_review_raising_one_key_in_one_instruction_count_once(tmp_path):
+    events = [review(1, ts(1), "p1", "human", "user", [(FINDING, "x", "P1")]),
+              review(2, ts(1, 1), "p1", "agent", "codex", [(FINDING, "x", "P2")])]
+    store = tmp_path / "store"
+    _ingest("--events", write(tmp_path / "e.jsonl", events), "--store", store)
+    from faildex.store import open_store
+
+    db = open_store(store)
+    try:
+        row = next(r for r in intents.repeats(db) if r["kind"] == "finding")
+    finally:
+        db.close()
+    assert (row["seen"], row["repeats"], row["human"], row["review_caught"]) == (1, 0, 1, 0)
+
+
+def test_a_wide_chain_has_no_repeats_and_no_gaps_from_one_query(tmp_path, monkeypatch):
+    other_sig = "readme-ko exited 2"
+    events = [
+        failed(1, ts(6), "p1", 1, 1), failed(2, ts(6, 1), "p1", 2, 2, sig=other_sig),
+        failed(3, ts(6, 2), "p1", 1, 1, gate="lint", sig="lint exited 1"),
+        failed(4, ts(6, 3), "p1", 2, 2, gate="lint", sig="lint exited 2"),
+        review(5, ts(6, 4), "p1", "human", "user", [(FINDING, "x", "P1"), (OTHER_FINDING, "y", "P2")]),
+        review(6, ts(6, 5), "p1", "agent", "codex", [(FINDING, "x", "P2")]),
+        trusted(7, ts(7), gate="g1", finding=FINDING, replay="none"),
+        trusted(8, ts(7, 1), gate="g2", finding=FINDING, replay="none"),
+        trusted(9, ts(7, 2), gate="g3", finding=OTHER_FINDING, replay="none"),
+    ]
+    store = tmp_path / "store"
+    _ingest("--events", write(tmp_path / "e.jsonl", events), "--store", store)
+    from faildex.store import open_store
+
+    db = _Counting(open_store(store))
+    try:
+        found = intents.chain(db, intent("p1"))
+    finally:
+        db.close()
+    assert db.runs == 1
+    assert [(g["gate"], [s["sig"] for s in g["sigs"]]) for g in found["gates"]] == [
+        ("lint", ["lint exited 1", "lint exited 2"]), ("readme-ko", [other_sig, SIG])]
+    assert [(r["kind"], [f["key"] for f in r["findings"]]) for r in found["reviews"]] == [
+        ("human", sorted([FINDING, OTHER_FINDING])), ("agent", [FINDING])]
+    assert [(a["gate"], a["finding"]) for a in found["adopted"]] == [
+        ("g1", FINDING), ("g2", FINDING), ("g3", OTHER_FINDING)]
+
+
+def test_korean_output_of_show_and_repeats(tmp_path, capsys):
+    store, events = _chain_store(tmp_path)
+    code, out = _run(capsys, "--lang", "ko", "intent", "show", intent("p1"), "--store", store,
+                     "--events", events)
+    assert code == 0 and "명령 실패 (2)" in out and "알림: 전달됨" in out
+    code, out = _run(capsys, "--lang", "ko", "report", "--repeats", "--all", "--by-loop", "--store", store)
+    assert code == 0 and "게이트" in out and "방식은 기록에서 추정한 분류" in out
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_table_headings_keep_two_spaces_between_columns(tmp_path, capsys, lang):
+    store = _loop_store(tmp_path)
+    code, out = _run(capsys, "--lang", lang, "report", "--repeats", "--all", "--by-loop", "--store", store)
+    assert code == 0
+    lines = out.splitlines()
+    repeats_head = lines[0]
+    loop_head = lines[lines.index("") + 1]
+    assert len(re.split(r" {2,}", repeats_head.strip())) == 6, repeats_head
+    assert len(re.split(r" {2,}", loop_head.strip())) == 9, loop_head
+
+
+def test_a_console_that_cannot_print_the_text_gets_a_stand_in(tmp_path, capsys, monkeypatch):
+    import io
+    import sys
+
+    store, events = _chain_store(tmp_path)
+    ascii_out = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", ascii_out)
+    assert main(["intent", "list", "--store", str(store)]) == 0
+    assert main(["--lang", "ko", "intent", "show", intent("p1"), "--store", str(store),
+                 "--events", str(events)]) == 0
+    assert main(["--lang", "ko", "report", "--repeats", "--by-loop", "--store", str(store)]) == 0
+
+
+def test_a_damaged_graph_shows_dashes(tmp_path, capsys):
+    store, _ = _chain_store(tmp_path)
+    from faildex.store import write_store
+
+    def damage(db):
+        db.execute("MATCH (g:Gate) SET g.name = null")
+        db.execute("MATCH (i:Intent) SET i.ts_source = 'weird'")
+        db.execute("MATCH (f:GateFailure) SET f.status = null, f.attempts = null")
+        db.commit()
+
+    write_store(store, damage)
+    code, out = _run(capsys, "intent", "show", intent("p1"), "--store", store)
+    assert code == 0 and "(-)" in out and "- (attempts -)" in out
+    code, out = _run(capsys, "intent", "list", "--store", store)
+    assert code == 0 and "gate failures: -: - (attempts -)" in out
+
+
+def test_list_cuts_to_top_before_it_reads_the_rest(tmp_path, capsys):
+    store = tmp_path / "store"
+    events = [failed(n, ts(1 + n % 9, n), f"q{n:02d}", 1, 1) for n in range(1, 21)]
+    _ingest("--events", write(tmp_path / "e.jsonl", events), "--store", store)
+    assert "LIMIT $top" in intents._LIST.split("OPTIONAL MATCH")[0]
+    _, out = _run(capsys, "intent", "list", "--top", "3", "--store", store)
+    ids = [line for line in out.splitlines() if line.startswith("claude-code:")]
+    every = sorted(((e["ts"], intent(e["prompt_id"])) for e in events), reverse=True)
+    assert ids == [i for _, i in every[:3]]
+
+
+def test_reading_commands_leave_the_store_as_it_was(tmp_path, capsys):
+    import hashlib
+
+    store, events = _chain_store(tmp_path)
+
+    def state():
+        return {p: (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
+                for p in sorted(store.rglob("*")) if p.is_file()}
+
+    before = state()
+    for argv in (["intent", "list"], ["intent", "show", intent("p1"), "--events", events],
+                 ["report", "--repeats", "--all", "--by-loop"]):
+        assert _run(capsys, *argv, "--store", store)[0] == 0
+    assert state() == before
+
+
+def test_the_mcp_help_names_the_intent_tool():
+    from faildex.i18n import CATALOG
+
+    for lang in ("en", "ko"):
+        assert "intent" in CATALOG[lang]["cmd.mcp"] and "intent" in CATALOG[lang]["about.mcp"]
 
 
 def test_the_chain_query_in_the_schema_doc_runs(tmp_path):

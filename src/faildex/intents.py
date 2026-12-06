@@ -4,22 +4,24 @@
 (`CHAIN`): the instruction and how the person was working, its failed commands with the
 notice and other sessions' recoveries, its gate failures, the reviews and their findings,
 and the gates adopted from those findings. A finding's text is never in the graph; it is
-looked up in the event log when shown (`eventlog.finding_texts`), and only its key is
-shown when the log no longer has it.
+looked up in the event log when shown (`eventlog.pick_text`), and only its key is shown
+when the log no longer has it. The MCP tool gives the chain without any finding's text.
 
 `faildex intent list` lists failed instructions, most recent first; `intent recent`
-reads the latest Claude Code log of the current folder for recent instruction ids (to pass
+reads the latest Claude Code log that ran in the current folder for recent instruction ids (to pass
 to `review add --intent`). `faildex report --repeats` counts, per failure key, how many
 sessions or instructions it was seen in and how many of those came after the first
 (`repeats`), and `--by-loop` counts per way of working. The counts describe the record;
 they do not measure what a gate changed.
 
-The CLI and the MCP tool use the same functions. A store with no `Intent` (the public
-store, or one ingested before instructions were read) answers with one line.
+The CLI and the MCP tool use the same functions. In a store with no `Intent` (the public
+store, or one ingested before instructions were read) `intent list`, `intent show` and
+`--by-loop` answer with one line; `report --repeats` still counts command failures.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -64,7 +66,8 @@ WHERE r:AgentReview OR r:HumanReview
 OPTIONAL MATCH (r)-[:BY]->(who:Reviewer)
 OPTIONAL MATCH (r)-[:RAISED]->(f:Finding)
 OPTIONAL MATCH (f)-[:PROMOTED_TO]->(pg:Gate)
-WITH i, loop, calls, gates, r, who, f, collect(DISTINCT pg.name) AS adopted
+WITH i, loop, calls, gates, r, who, f,
+     collect({{key: pg.id, name: pg.name, project: pg.project}}) AS adopted
 WITH i, loop, calls, gates, r, who,
      collect({{key: f.id, severity: f.severity, first_event: f.first_event, adopted: adopted}}) AS findings
 WITH i, loop, calls, gates,
@@ -73,8 +76,10 @@ WITH i, loop, calls, gates,
 RETURN properties(i) AS intent, loop, calls, gates, reviews
 """
 
+# The `top` most recent instructions are chosen first; only theirs are read further.
 _LIST = """
 MATCH (i:Intent)
+WITH i ORDER BY i.ts DESC, i.id DESC LIMIT $top
 OPTIONAL MATCH (i)-[:WORKED_IN]->(l:LoopStyle)
 WITH i, l.id AS loop
 OPTIONAL MATCH (c:Call)-[:DURING]->(i)
@@ -82,14 +87,13 @@ WITH i, loop, count(DISTINCT c) AS calls
 OPTIONAL MATCH (gf:GateFailure)-[:FOR]->(i)
 OPTIONAL MATCH (gf)-[:OF]->(g:Gate)
 WITH i, loop, calls,
-     collect({gate: g.name, status: gf.status, attempts: gf.attempts,
+     collect({id: gf.id, gate: g.name, status: gf.status, attempts: gf.attempts,
               runs_to_pass: gf.runs_to_pass}) AS gates
 OPTIONAL MATCH (r)-[:REVIEWS]->(i)
 OPTIONAL MATCH (r)-[:RAISED]->(f:Finding)
 WITH i, loop, calls, gates, count(DISTINCT f) AS findings
 RETURN i.id AS id, i.ts AS ts, loop, calls, gates, findings
 ORDER BY ts DESC, id DESC
-LIMIT $top
 """
 
 _ANY = "MATCH (i:Intent) RETURN count(i) AS n"
@@ -119,9 +123,10 @@ _FINDING_REPEATS = """
 MATCH (r)-[:RAISED]->(f:Finding)
 MATCH (r)-[:REVIEWS]->(i:Intent)
 WITH f, i, max(CASE WHEN r:HumanReview THEN 1 ELSE 0 END) AS human
-WITH f, count(i) AS seen, min(i.ts) AS first, sum(human) AS human
+WITH f, count(i) AS seen, sum(human) AS human
 OPTIONAL MATCH (f)-[:PROMOTED_TO]->(g:Gate)
-RETURN f.id AS key, seen, first, human, collect(DISTINCT g.name) AS adopted
+RETURN f.id AS key, f.first_seen AS first, seen, human,
+       collect({key: g.id, name: g.name, project: g.project}) AS adopted
 """
 
 _LOOP_CALLS = """
@@ -156,6 +161,24 @@ def _present(rows: list, key: str = "id") -> list:
     return [row for row in rows if row.get(key) is not None]
 
 
+def _adopted(gates: list) -> list[dict]:
+    """Adopted gates, one per gate key, in key order. Two projects may each have a gate
+    of the same name: they stay two."""
+    by_key = {g["key"]: g for g in gates if g.get("key") is not None}
+    return [by_key[key] for key in sorted(by_key)]
+
+
+def gate_labels(gates: list[dict]) -> dict[str, str]:
+    """{gate key: what to show}: the gate's name, with its project when another gate of
+    the list has the same name."""
+    names = [g.get("name") or "-" for g in gates]
+    out = {}
+    for gate, name in zip(gates, names):
+        same = names.count(name) > 1
+        out[gate["key"]] = f"{name} ({gate.get('project') or '-'})" if same else name
+    return out
+
+
 def chain(db, intent_id: str) -> dict | None:
     """The chain of one failed instruction, from one query; None when the store has no
     instruction of that id."""
@@ -176,23 +199,27 @@ def chain(db, intent_id: str) -> dict | None:
         )
     gates.sort(key=lambda g: (g["gate"] or "", g["id"]))
     reviews = []
+    pairs: dict[tuple[str, str], dict] = {}
     for review in _present(row["reviews"]):
         kind = "human" if "HumanReview" in review["labels"] else "agent"
         findings = sorted(_present(review["findings"], "key"), key=lambda f: f["key"])
         for finding in findings:
-            finding["adopted"] = sorted(finding["adopted"])
+            adopted = _adopted(finding["adopted"])
+            finding["adopted"] = [g["key"] for g in adopted]
+            for gate in adopted:
+                pairs[(gate["key"], finding["key"])] = gate
         reviews.append({**review, "kind": kind, "findings": findings})
     reviews.sort(key=lambda r: (r["ts"] or "", r["id"]))
-    adopted = sorted(
-        {(gate, f["key"]) for r in reviews for f in r["findings"] for gate in f["adopted"]}
-    )
     return {
         "intent": row["intent"],
         "loop": row["loop"],
         "calls": calls,
         "gates": gates,
         "reviews": reviews,
-        "adopted": [{"gate": gate, "finding": key} for gate, key in adopted],
+        "adopted": [
+            {"gate": gate["name"], "gate_key": key, "project": gate["project"], "finding": finding}
+            for (key, finding), gate in sorted(pairs.items())
+        ],
     }
 
 
@@ -204,7 +231,7 @@ def listing(db, top: int) -> list[dict]:
     """The `top` most recent failed instructions."""
     out = []
     for row in db.execute(_LIST, {"top": top}):
-        gates = sorted(_present(row["gates"], "status"), key=lambda g: g["gate"] or "")
+        gates = sorted(_present(row["gates"]), key=lambda g: (g["gate"] or "", g["id"]))
         out.append({**dict(row), "gates": gates})
     return out
 
@@ -225,11 +252,14 @@ def repeats(db) -> list[dict]:
              "caught": row["caught"], "escaped": row["escaped"], "pending": row["pending"]}
         )
     for row in db.execute(_FINDING_REPEATS):
+        adopted = _adopted(row["adopted"])
+        labels = gate_labels(adopted)
         rows.append(
             {"kind": "finding", "unit": "instruction", "key": row["key"],
              "first": (row["first"] or "")[:10], "seen": row["seen"], "human": row["human"],
              "review_caught": row["seen"] - row["human"],
-             "adopted": sorted(g for g in row["adopted"] if g)}
+             "adopted": [labels[g["key"]] for g in adopted],
+             "adopted_keys": [g["key"] for g in adopted]}
         )
     order = {"gate": 0, "finding": 1, "command": 2}
     for row in rows:
@@ -256,14 +286,41 @@ def by_loop(db) -> dict[str, dict]:
 
 def project_folder(cwd: str | Path | None = None) -> Path:
     """Where Claude Code keeps the logs of a folder: every character but a letter or a
-    digit of its path becomes `-`."""
+    digit of its path becomes `-`. Two folders can get the same name (`project.a` and
+    `project_a`), so a log found here is used only if it ran in the folder (`ran_in`)."""
     path = str(Path(cwd).resolve()) if cwd is not None else os.getcwd()
     return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
-def latest_log(folder: Path) -> Path | None:
+def _same_folder(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def ran_in(path: Path, folder: str | Path) -> bool:
+    """Whether a Claude Code log ran in `folder`: the first line that names its working
+    folder (`cwd`) names this one."""
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as lines:
+            for line in lines:
+                if '"cwd"' not in line:
+                    continue
+                try:
+                    cwd = json.loads(line).get("cwd")
+                except (ValueError, RecursionError, AttributeError):
+                    continue
+                if isinstance(cwd, str) and cwd:
+                    return _same_folder(cwd, str(folder))
+    except OSError:
+        return False
+    return False
+
+
+def latest_log(folder: Path, cwd: str | Path | None = None) -> Path | None:
+    """The most recent log in `folder` that ran in `cwd` (the current folder)."""
+    here = cwd if cwd is not None else os.getcwd()
     logs = [p for p in folder.glob("*.jsonl") if p.is_file()] if folder.is_dir() else []
-    return max(logs, key=lambda p: (p.stat().st_mtime, p.name)) if logs else None
+    logs.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+    return next((p for p in logs if ran_in(p, here)), None)
 
 
 def recent(path: Path, top: int) -> list[dict]:
@@ -286,14 +343,6 @@ def finding_texts(events_path: Path | None) -> dict:
     return texts(events_path) if events_path is not None and events_path.is_file() else {}
 
 
-def as_json(found: dict, texts: dict) -> dict:
-    """The chain with each finding's text when the event log has it (the MCP answer)."""
-    for review in found["reviews"]:
-        for finding in review["findings"]:
-            finding["text"] = texts.get((finding["first_event"], finding["key"]))
-    return found
-
-
 # --- writing ---------------------------------------------------------------------
 
 
@@ -301,18 +350,24 @@ def _gate_state(gate: dict) -> str:
     from faildex.i18n import t
 
     status = t(f"intent.status.{gate['status']}") if gate["status"] in STATUSES else gate["status"]
-    values = {"gate": gate["gate"], "status": status, "attempts": gate["attempts"] or 0}
+    attempts = gate["attempts"] if gate["attempts"] is not None else "-"
+    values = {"gate": gate["gate"] or "-", "status": status or "-", "attempts": attempts}
     if gate["status"] == "caught" and gate.get("runs_to_pass"):
         return t("intent.state_passed", runs=gate["runs_to_pass"], **values)
     return t("intent.state", **values)
 
 
+TS_SOURCES = ("line", "event", "call")
+
+
 def render_show(found: dict, texts: dict) -> str:
+    from faildex.eventlog import pick_text
     from faildex.i18n import t
 
     intent = found["intent"]
     none = "  " + t("intent.none")
-    source = t(f"intent.ts_source.{intent.get('ts_source')}") if intent.get("ts_source") else "-"
+    known = intent.get("ts_source") in TS_SOURCES
+    source = t(f"intent.ts_source.{intent['ts_source']}") if known else "-"
     loop = found["loop"]
     if loop is None:
         way = t("intent.way_unknown")
@@ -369,13 +424,17 @@ def render_show(found: dict, texts: dict) -> str:
             )
         lines.append("  - " + who)
         for finding in review["findings"]:
-            text = texts.get((finding["first_event"], finding["key"])) or finding["key"]
+            text = pick_text(texts, finding["first_event"], finding["key"]) or finding["key"]
             lines.append(f"    [{finding['severity'] or '-'}] {text}")
     if not found["reviews"]:
         lines.append(none)
     lines.append(t("intent.head.adopted", count=len(found["adopted"])))
+    gates = {item["gate_key"]: {"key": item["gate_key"], "name": item["gate"],
+                                "project": item["project"]} for item in found["adopted"]}
+    labels = gate_labels(list(gates.values()))
     for item in found["adopted"]:
-        lines.append("  - " + t("intent.adopted", gate=item["gate"], finding=item["finding"]))
+        gate = labels[item["gate_key"]]
+        lines.append("  - " + t("intent.adopted", gate=gate, finding=item["finding"]))
     if not found["adopted"]:
         lines.append(none)
     return "\n".join(lines)
@@ -416,57 +475,57 @@ def render_recent(path: Path, rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _table(rows: list[list[str]], right: tuple[int, ...] = ()) -> list[str]:
+    """Rows of cells as lines: each column as wide as its widest cell in terminal
+    columns (Hangul takes two), two spaces between columns, `right` columns aligned
+    right. The last column, when aligned left, is not padded."""
+    from faildex.i18n import pad, width
+
+    sizes = [max(width(row[n]) for row in rows) for n in range(len(rows[0]))]
+    last = len(sizes) - 1
+    lines = []
+    for row in rows:
+        cells = []
+        for n, cell in enumerate(row):
+            if n in right:
+                cells.append(pad(cell, sizes[n], ">"))
+            else:
+                cells.append(cell if n == last else pad(cell, sizes[n]))
+        lines.append("  ".join(cells))
+    return lines
+
+
 def render_repeats(rows: list[dict], every: bool) -> str:
-    from faildex.i18n import pad, t
+    """The repeats table, or one line when no key repeated (`every`: every key)."""
+    from faildex.i18n import t
 
     shown = [r for r in rows if every or r["repeats"]]
-    lines = [
-        pad(t("repeats.col.kind"), 9)
-        + pad(t("repeats.col.unit"), 13)
-        + pad(t("repeats.col.first"), 12)
-        + pad(t("repeats.col.seen"), 6, ">")
-        + pad(t("repeats.col.repeats"), 9, ">")
-        + "  "
-        + t("repeats.col.key")
-    ]
+    if not shown:
+        return t("repeats.none")
+    table = [[t("repeats.col.kind"), t("repeats.col.unit"), t("repeats.col.first"),
+              t("repeats.col.seen"), t("repeats.col.repeats"), t("repeats.col.key")]]
     for row in shown:
-        kind = pad(t(f"repeats.kind.{row['kind']}"), 9)
-        unit = pad(t(f"repeats.unit.{row['unit']}"), 13)
-        line = f"{kind}{unit}{row['first'] or '-':<12}{row['seen']:>6}{row['repeats']:>9}  {row['key']}"
+        key = row["key"]
         if row["kind"] == "gate":
-            line += "  [" + t("repeats.gate", **{k: row[k] for k in STATUSES}) + "]"
+            key += "  [" + t("repeats.gate", **{k: row[k] for k in STATUSES}) + "]"
         elif row["kind"] == "finding":
             detail = t("repeats.finding", human=row["human"], review=row["review_caught"])
             if row["adopted"]:
                 detail += ", " + t("repeats.adopted", gates=", ".join(row["adopted"]))
-            line += f"  [{detail}]"
-        lines.append(line)
-    if not shown:
-        lines.append(t("repeats.none"))
-    lines.append(t("repeats.legend"))
-    return "\n".join(lines)
+            key += f"  [{detail}]"
+        table.append([t(f"repeats.kind.{row['kind']}"), t(f"repeats.unit.{row['unit']}"),
+                      row["first"] or "-", str(row["seen"]), str(row["repeats"]), key])
+    return "\n".join([*_table(table, right=(3, 4)), t("repeats.legend")])
 
 
 def render_by_loop(rows: dict[str, dict]) -> str:
-    from faildex.i18n import pad, t
+    from faildex.i18n import t
 
-    head = (
-        pad(t("loop.col.way"), 9)
-        + pad(t("report.col.calls"), 8, ">")
-        + pad(t("report.col.failed"), 8, ">")
-        + pad(t("report.col.per_1000"), 10, ">")
-        + pad(t("loop.col.intents"), 14, ">")
-        + pad(t("loop.col.caught"), 9, ">")
-        + pad(t("loop.col.escaped"), 9, ">")
-        + pad(t("loop.col.pending"), 9, ">")
-        + pad(t("loop.col.human"), 9, ">")
-    )
-    lines = [head]
+    table = [[t("loop.col.way"), t("report.col.calls"), t("report.col.failed"),
+              t("report.col.per_1000"), t("loop.col.intents"), t("loop.col.caught"),
+              t("loop.col.escaped"), t("loop.col.pending"), t("loop.col.human")]]
     for style, row in rows.items():
         rate = f"{1000 * row['failed'] / row['calls']:.1f}" if row["calls"] else "-"
-        lines.append(
-            f"{style:<9}{row['calls']:>8,}{row['failed']:>8,}{rate:>10}{row['intents']:>14,}"
-            f"{row['caught']:>9,}{row['escaped']:>9,}{row['pending']:>9,}{row['human']:>9,}"
-        )
-    lines.append(t("loop.legend"))
-    return "\n".join(lines)
+        table.append([style, f"{row['calls']:,}", f"{row['failed']:,}", rate,
+                      *(f"{row[k]:,}" for k in ("intents", "caught", "escaped", "pending", "human"))])
+    return "\n".join([*_table(table, right=tuple(range(1, 9))), t("loop.legend")])
