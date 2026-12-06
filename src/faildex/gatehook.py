@@ -307,9 +307,11 @@ def _on_record(found: dict, key: str, sig: str, intent: str, since: str) -> str 
 
 
 class _Writer:
-    """The events of one Stop, numbered in the order they happen (`event_seq`). Each
-    waits for the event log's lock no longer than LOCK_WAIT or what is left before
-    `deadline`; an event that cannot be written is left out (the judgment stands)."""
+    """The events of one Stop, numbered in the order they happen (`event_seq`), held
+    until `flush`: the Stop writes them once its state is saved, so a state that could
+    not be saved leaves no event a later Stop would repeat. Each waits for the event
+    log's lock no longer than LOCK_WAIT or what is left before `deadline`; an event that
+    cannot be written is left out (the judgment stands)."""
 
     def __init__(
         self, path: Path | None, payload: dict, state: dict, deadline: float | None = None
@@ -324,17 +326,25 @@ class _Writer:
             "project": state["project"],
         }
         self.seq = 0
+        self.held: list[dict] = []
 
     def __call__(self, name: str, gate_id: str, trust: str | None, **fields) -> None:
         self.seq += 1
-        entry = ev.event(
-            name, **self.base, gate=gate_id, trust_sha256=trust, event_seq=self.seq, **fields
+        self.held.append(
+            ev.event(
+                name, **self.base, gate=gate_id, trust_sha256=trust, event_seq=self.seq, **fields
+            )
         )
-        wait = ev.LOCK_WAIT if self.deadline is None else min(ev.LOCK_WAIT, _left(self.deadline))
-        try:
-            ev.append(entry, self.path, wait=wait)
-        except Exception as err:  # noqa: BLE001 - a record that cannot be kept changes nothing
-            _say(f"event log: {err}")
+
+    def flush(self) -> None:
+        held, self.held = self.held, []
+        for entry in held:
+            limit = self.deadline
+            wait = ev.LOCK_WAIT if limit is None else min(ev.LOCK_WAIT, _left(limit))
+            try:
+                ev.append(entry, self.path, wait=wait)
+            except Exception as err:  # noqa: BLE001 - a record that cannot be kept changes nothing
+                _say(f"event log: {err}")
 
 
 def _block_text(blocks: int, failures: list, changed: list, record: dict, state: dict) -> str:
@@ -480,10 +490,15 @@ def _stop(
         return _write_state(path, state, deadline)
 
     def finish() -> bool:
-        """Save, marking this Stop's end: done with its events, about to answer. A Stop
-        that began before this mark overlapped this one."""
+        """Save the state; only then write this Stop's events; then mark its end and save
+        again (a Stop that began before the mark overlapped this one). False, with no
+        event written, when the state could not be saved."""
+        if not save():
+            return False
+        write.flush()
         state["stop_done"] = list(clock())
-        return save()
+        save()
+        return True
 
     def release(escaped: list, released: list) -> str:
         state["last_block"] = None
@@ -651,14 +666,13 @@ def _stop(
     )
     state["blocks"] = blocks
     state["last_block"] = now
-    if not save():
-        return ""
     for gate_id, _ in failures:
         entry = failed[gate_id]
         write("gate_failed", gate_id, entry["trust_sha256"], blocked=True, **_failed(entry))
     for gate_id in pending_changes:
         write("gate_changed", gate_id, trusted.get(gate_id), blocked=True)
-    finish()  # the end mark comes after the events: a Stop that began before steps back
+    if not finish():  # the state first: one that cannot be saved blocks nothing
+        return ""
     return json.dumps({"decision": "block", "reason": reason})
 
 

@@ -566,6 +566,7 @@ def test_past_the_deadline_nothing_waits_for_a_lock(repo, tmp_path):
     with held(ev.lock_beside(log)), held(lock):
         started = time.monotonic()
         write("gate_failed", "readme", None)
+        write.flush()
         kept = failstate.record_failure(
             repo, failstate.failure_ref("s", "p", "g"), "2026-12-06T00:00:00Z",
             lock=lock, deadline=time.monotonic() - 1,
@@ -1097,3 +1098,17 @@ def test_a_failure_confirmed_before_the_tree_became_unreadable_is_recorded(
     assert run.stop() is None
     (caught,) = _failed("gate_caught")
     assert (caught["gate"], caught["runs_to_pass"]) == ("a-fail", 2)
+
+
+def test_events_are_written_only_once_the_state_is_saved(session, repo, monkeypatch):
+    session.prompt()
+    session.readme("BAD\n")
+    assert session.stop()["decision"] == "block"
+    session.readme("good\n")
+    real = gatehook._write_state
+    monkeypatch.setattr(gatehook, "_write_state", lambda *args, **kwargs: False)
+    assert session.stop() is None
+    assert _failed("gate_caught") == []  # the state did not move on: neither do the events
+    monkeypatch.setattr(gatehook, "_write_state", real)
+    assert session.stop() is None
+    assert len(_failed("gate_caught")) == 1
