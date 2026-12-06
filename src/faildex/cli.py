@@ -580,7 +580,7 @@ def _hook(args: argparse.Namespace) -> int:
     """Whatever goes wrong, the hook answers as it does when it has nothing to say."""
     import sys
 
-    from faildex.hook import MAX_STDIN, POST_FAILURE, parse_payload, quiet, respond
+    from faildex.hook import MAX_STDIN, POST_FAILURE, note_given, parse_payload, quiet, respond
 
     if args.write_index is not None:  # started in the background by a hook with no index
         from faildex.index import rebuild
@@ -600,8 +600,6 @@ def _hook(args: argparse.Namespace) -> int:
             if args.store is None:
                 args.store = _hook_store(args)
             payload = parsed if name == POST_FAILURE else None
-            from faildex.events import EVENTS
-
             out = respond(
                 raw,
                 args.store,
@@ -612,18 +610,21 @@ def _hook(args: argparse.Namespace) -> int:
                 rules=args.encoded_rules or args.rules,
                 rebuild=True,
                 payload=payload,
-                events=args.events or EVENTS,
             )
     except Exception:  # noqa: BLE001 - the hook must never break the session it watches
         out = quiet(args.agent, args.event)
     try:
         if out:
             print(out)
+        sys.stdout.flush()  # the notice first; its event and counting come after
     except Exception:  # noqa: BLE001, S110 - a closed pipe is not worth a traceback
         pass
+    if payload is not None:
+        from faildex.events import EVENTS
+
+        note_given(args.events or EVENTS, payload, out)  # never raises, waits at most 0.2 s
     if args.refresh_every:
         try:
-            sys.stdout.flush()  # the notice first; counting comes after and cannot hide it
             target = _refresh_target(args) if payload is not None else None  # failures only
             if target is not None:
                 from faildex.refresh import note

@@ -177,17 +177,30 @@ def failure_payload(raw: str, agent: str = "claude") -> dict | None:
     return None
 
 
-def _note(events: Path, payload: dict) -> None:
-    """Append a `notice` event: a notice was given after the failed call `tool_use_id`."""
-    from faildex import events as ev
+# How long writing the `notice` event may wait for the event log's lock: the notice is
+# out already, and the hook must end well within its timeout.
+NOTE_WAIT = 0.2
 
-    tool_use_id = payload.get("tool_use_id")
-    if not isinstance(tool_use_id, str) or not tool_use_id:
-        return
+
+def note_given(events: Path, payload: dict | None, out: str) -> None:
+    """After the hook printed `out`: a `notice` event when it was a notice for the failed
+    call `tool_use_id`. Never raises and waits at most NOTE_WAIT for the lock (nothing is
+    written then): an event log that cannot be written changes nothing the agent sees."""
     try:
-        ev.append(ev.event("notice", **ev.session_fields(payload), tool_use_id=tool_use_id), events)
-    except OSError:
-        pass  # the notice itself still goes out, unchanged
+        if payload is None or not out:
+            return
+        given = json.loads(out)
+        if not (isinstance(given, dict) and given.get("systemMessage")):
+            return
+        tool_use_id = payload.get("tool_use_id")
+        if not isinstance(tool_use_id, str) or not tool_use_id:
+            return
+        from faildex import events as ev
+
+        entry = ev.event("notice", **ev.session_fields(payload), tool_use_id=tool_use_id)
+        ev.append(entry, events, wait=NOTE_WAIT)
+    except Exception:  # noqa: BLE001, S110 - the notice is out; its record is not worth more
+        pass
 
 
 def _failed_call(payload: dict):
@@ -323,14 +336,13 @@ def respond(
     rules: Path | None = None,
     rebuild: bool = False,
     payload: object = _UNREAD,
-    events: Path | None = None,
 ) -> str:
     """Hook stdout for one stdin payload; empty when there is nothing to say.
 
     With `rebuild`, a missing or stale index is rebuilt in the background (the CLI asks
     for it; a test calling this directly does not). `payload` is `failure_payload(raw,
-    agent)` when the caller has parsed it already. With `events`, a notice given is also
-    noted there as a `notice` event (only ids: never the command or the error)."""
+    agent)` when the caller has parsed it already. The `notice` event of a notice given is
+    written by the caller after printing (`note_given`)."""
     silent = quiet(agent, "tool")
     try:
         if event == "session-start":
@@ -368,8 +380,6 @@ def respond(
                 _log(log, payload, context)
             except OSError:
                 pass  # an unwritable log must not hide the notice itself
-        if events:
-            _note(events, payload)
     except Exception:  # noqa: BLE001 - see module docstring
         return quiet(agent, event)
     return json.dumps(
