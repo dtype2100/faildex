@@ -566,6 +566,14 @@ def _joined(stderr: bytes, stdout: bytes) -> str:
     return stderr.decode("utf-8", "replace") + "\n" + stdout.decode("utf-8", "replace")
 
 
+def _fingerprint(root: Path, deadline: float | None, git_env: dict[str, str] | None) -> dict:
+    """fp.fingerprint, with `git_env` only when one is given (the call is unchanged
+    otherwise)."""
+    if git_env is None:
+        return fp.fingerprint(root, deadline)
+    return fp.fingerprint(root, deadline, env=git_env)
+
+
 def run_once(
     gate: Gate,
     root: Path,
@@ -584,7 +592,7 @@ def run_once(
     if deadline is not None and deadline - time.monotonic() < gate.timeout:
         return Run("error", kind="budget")
     if before is None:
-        before = fp.fingerprint(root, deadline, env=git_env)
+        before = _fingerprint(root, deadline, git_env)
     env = environment(gate.id)
     found = program(gate, root, env)
     if found is None:
@@ -633,7 +641,7 @@ def run_once(
         elif job is not None:
             job.close()  # the same on Windows: what is left in the job ends
     seconds = time.monotonic() - started
-    after = fp.fingerprint(root, deadline, env=git_env)
+    after = _fingerprint(root, deadline, git_env)
     if after != before:
         output = "" if timed_out else _joined(stderr, stdout)
         code = None if timed_out else process.returncode
