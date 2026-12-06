@@ -256,9 +256,12 @@ def test_no_transcript_is_an_error(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(work)
     code, out = add(capsys, "--human", "--current", "--finding", "x")
     assert code == 1 and out.startswith("error: ") and lines() == []
-    claude(transcripts_for(Path.cwd()) / "s.jsonl", "s", [prompt("only one", "p1"), bash("ls")])
+    with_cwd(
+        claude(transcripts_for(Path.cwd()) / "s.jsonl", "s", [prompt("only one", "p1"), bash("ls")]),
+        Path.cwd(),
+    )
     code, out = add(capsys, "--human", "--previous", "--finding", "x")
-    assert code == 1 and out.startswith("error: ") and lines() == []
+    assert code == 1 and "no such instruction" in out and lines() == []  # too few, not none
 
 
 # C3: the finding state -------------------------------------------------------------------
@@ -483,3 +486,29 @@ def test_a_working_folder_that_cannot_be_a_path_counts_as_another_folder(
     monkeypatch.chdir(folder)
     code, _ = add(capsys, "--human", "--current", "--finding", "x")
     assert code == 1 and lines() == []
+
+
+# A console that cannot show a finding's words ----------------------------------------------
+
+
+def cp1252_console(monkeypatch):
+    """A Windows console on a code page without Hangul (output redirected, say)."""
+    import io
+    import sys
+
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+
+    def read() -> str:
+        out.flush()
+        return out.buffer.getvalue().decode("cp1252")
+
+    return read
+
+
+def test_a_finding_the_console_cannot_show_is_still_recorded(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    read = cp1252_console(monkeypatch)
+    assert main(["review", "add", "--human", "--intent", IID, "--finding", "한글 지적"]) == 0
+    assert lines()[-1]["findings"][0]["text"] == "한글 지적"  # the log keeps the words
+    assert review.finding_key("한글 지적") in read()

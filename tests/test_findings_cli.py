@@ -243,3 +243,42 @@ def test_an_adopted_gate_whose_gate_file_is_gone_or_broken_is_changed(
     assert row["gate"]["state"] == "changed" and row["gate"]["checked"] is True
     assert row["candidate"] and not row["gap"]
     assert "changed since adoption" in findings(capsys, store, log)[1]
+
+
+# A console that cannot show a finding's words ----------------------------------------------
+
+
+def test_findings_on_a_console_that_cannot_show_the_words(tmp_path, capsys, monkeypatch):
+    import io
+    import sys
+
+    log, store = ingest(tmp_path, capsys, [human(1, 1, text="한글 지적"), human(2, 2)])
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    assert main(["findings", "--store", str(store), "--events", str(log)]) == 0
+    assert main(["findings", "--store", str(store), "--events", str(log), "--json"]) == 0
+    out.flush()
+    text = out.buffer.getvalue().decode("cp1252")
+    shown, _, raw = text.partition("{")
+    assert KEY in shown
+    rows = json.loads("{" + raw)["findings"]  # still JSON, and the words come back whole
+    assert rows[0]["text"] == "한글 지적"
+
+
+# An adopted gate that no longer comes from the finding ------------------------------------
+
+
+def test_a_gate_turned_into_a_project_gate_is_no_longer_the_findings(tmp_path, capsys, monkeypatch):
+    from faildex import gate as gates
+    from faildex.gatecli import trust
+
+    root, log, store = adopted_repo(tmp_path, monkeypatch, capsys)
+    write_gates(
+        root,
+        [gate_entry("example", "gates/example.py")],  # same id, origin project now
+        {"gates/example.py": "# gate: always passes\n"},
+    )
+    trust(root, gates.load(root)[0])  # trusted as a project gate; the store is not reloaded
+    capsys.readouterr()
+    row = as_json(capsys, store, log)[KEY]
+    assert row["gate"]["state"] == "changed" and row["candidate"]

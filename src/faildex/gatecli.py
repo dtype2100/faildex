@@ -585,16 +585,17 @@ def _adopt(root: Path, gate, args) -> int:
     from faildex import adopt
     from faildex import review as rv
     from faildex.eventlog import default_path, pick_text, read_events
+    from faildex.reviewcli import say  # words the console cannot show: replaced
 
     if gate.origin != "finding":
-        print(t("err.prefix", message=t("gate.adopt.project", id=gate.id)))
+        say(t("err.prefix", message=t("gate.adopt.project", id=gate.id)))
         return 1
     if args.approve and not sys.stdin.isatty():
-        print(t("err.prefix", message=t("gate.adopt.tty")))
+        say(t("err.prefix", message=t("gate.adopt.tty")))
         return 1
     project = fp.project_hash(root)
     if _state(gates.read_trust(), project, gate, root)[0] == "trusted":
-        print(t("gate.adopt.already", id=gate.id))
+        say(t("gate.adopt.already", id=gate.id))
         return 0
     found_events = read_events(args.events or default_path())
     texts = rv.shown_texts(found_events)
@@ -602,41 +603,41 @@ def _adopt(root: Path, gate, args) -> int:
     try:
         result = adopt.check(gate, root, found_events, replay=not args.no_replay)
     except fp.FingerprintError as err:
-        print(t("err.prefix", message=t("gate.err.fingerprint", reason=err.describe())))
+        say(t("err.prefix", message=t("gate.err.fingerprint", reason=err.describe())))
         return 1
-    print(t("gate.adopt.head", id=gate.id, key=gate.finding, text=text))
-    print(t("gate.adopt.hash", hash=result.trust[:12]))
-    print(t("gate.adopt.now", result=_result(result.now)))
+    say(t("gate.adopt.head", id=gate.id, key=gate.finding, text=text))
+    say(t("gate.adopt.hash", hash=result.trust[:12]))
+    say(t("gate.adopt.now", result=_result(result.now)))
     reason = result.refusal[0] if result.refusal else None
     if reason in _BEFORE_REPLAY:
         pass
     elif args.no_replay:
-        print(t("gate.adopt.skipped"))
+        say(t("gate.adopt.skipped"))
     else:
-        print(t("gate.adopt.states", count=len(result.states), missing=result.missing))
+        say(t("gate.adopt.states", count=len(result.states), missing=result.missing))
         for state in result.states:
-            print(t("gate.adopt.state", commit=state.commit[:12], result=_state_result(state)))
+            say(t("gate.adopt.state", commit=state.commit[:12], result=_state_result(state)))
         if result.current is not None:
-            print(t("gate.adopt.clean", result=_result(result.current)))
+            say(t("gate.adopt.clean", result=_result(result.current)))
     if result.refusal is not None:
         reason, values = result.refusal
-        print(t("err.prefix", message=t("gate.adopt.refused", reason=_reason(gate, reason, values))))
+        say(t("err.prefix", message=t("gate.adopt.refused", reason=_reason(gate, reason, values))))
         return 1
-    print(t(f"gate.adopt.{result.replay}"))
-    print(t("gate.adopt.id", aid=result.adoption_id))
+    say(t(f"gate.adopt.{result.replay}"))
+    say(t("gate.adopt.id", aid=result.adoption_id))
     if not args.approve:
-        print()
-        print(t("gate.adopt.approve"))
-        print(f"  {_approve_line(args, result.adoption_id)}")
+        say()
+        say(t("gate.adopt.approve"))
+        say(f"  {_approve_line(args, result.adoption_id)}")
         return 0
     if result.adoption_id != args.expect:
         message = t("gate.adopt.expect", aid=result.adoption_id, expect=args.expect)
-        print(t("err.prefix", message=message))
+        say(t("err.prefix", message=message))
         return 1
     # What is recorded is the hash the check was made with, never one taken again: files
     # changed since then (by an agent working alongside) would be trusted unseen.
     if adopt.hash_now(root, gate.id) != result.trust:  # the gate file is read again
-        print(t("err.prefix", message=t("gate.adopt.changed")))
+        say(t("err.prefix", message=t("gate.adopt.changed")))
         return 1
     digest = result.trust
     try:
@@ -658,8 +659,8 @@ def _adopt(root: Path, gate, args) -> int:
             args.events,
         )
     except OSError as err:
-        print(t("err.prefix", message=err))
+        say(t("err.prefix", message=err))
         return 1
-    print(t("gate.adopt.done", id=gate.id, replay=result.replay, hash=digest[:12],
+    say(t("gate.adopt.done", id=gate.id, replay=result.replay, hash=digest[:12],
             run=" ".join(gate.run)))
     return 0

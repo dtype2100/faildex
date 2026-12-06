@@ -14,6 +14,20 @@ from faildex import review as rv
 from faildex.i18n import t
 
 
+def _shown(text: str) -> str:
+    """`text` as this console can show it: a character its encoding cannot hold (a
+    finding's words in Hangul on cp1252) is replaced, never raised."""
+    import sys
+
+    from faildex.insight import safe_console_text
+
+    return safe_console_text(text, sys.stdout)
+
+
+def say(text: str = "") -> None:
+    """print, through _shown."""
+    print(_shown(text))
+
 def add_parsers(add) -> None:
     """The `review` and `findings` parsers, made with cli.build_parser's `add`."""
     from faildex.cli import _path
@@ -66,7 +80,7 @@ def add_parsers(add) -> None:
 
 
 def _usage(message: str) -> int:
-    print(t("err.prefix", message=message))
+    say(t("err.prefix", message=message))
     return 2
 
 
@@ -108,7 +122,7 @@ def run_review(args: argparse.Namespace) -> int:
             "too_few": t("review.err.too_few"),
         }
         message = messages.get(reason) or t("review.err.unknown_key", key=reason, file=events)
-        print(t("err.prefix", message=message))
+        say(t("err.prefix", message=message))
         return 2 if err.usage else 1
     try:
         entry, state = rv.record(
@@ -125,25 +139,25 @@ def run_review(args: argparse.Namespace) -> int:
             events=args.events,
         )
     except rv.ReviewError:  # events_inside: nothing written
-        print(t("err.prefix", message=t("review.err.events_inside", file=events)))
+        say(t("err.prefix", message=t("review.err.events_inside", file=events)))
         return 1
     except OSError as err:
-        print(t("err.prefix", message=err))
+        say(t("err.prefix", message=err))
         return 1
     when = t("review.when.line") if chosen.ts else t("review.when.now")
     who = t("review.who.agent", name=entry["reviewer"], round=entry.get("round"))
     if not agent:
         who = t("review.who.human")
-    print(t("review.done", who=who, intent=entry["intent"], ts=entry["intent_ts"], when=when))
+    say(t("review.done", who=who, intent=entry["intent"], ts=entry["intent_ts"], when=when))
     for item in findings:
         text = item.get("text") or t("review.same_as")
-        print(f"  {item['key']}  {item['severity']}  {text}")
+        say(f"  {item['key']}  {item['severity']}  {text}")
     if state["state_commit"]:
-        print(t("review.state", commit=state["state_commit"][:12], refs=len(state["refs"])))
+        say(t("review.state", commit=state["state_commit"][:12], refs=len(state["refs"])))
         if state["incomplete"]:
-            print(t("review.incomplete"))
+            say(t("review.incomplete"))
     else:
-        print(t(f"review.no_state.{state['why']}"))
+        say(t(f"review.no_state.{state['why']}"))
     return 0
 
 
@@ -154,7 +168,7 @@ def _store_rows(store: Path, events: Path) -> list[dict] | None:
     try:
         db = open_store(store)
     except FileNotFoundError as err:
-        print(t("err.prefix", message=err))
+        say(t("err.prefix", message=err))
         return None
     try:
         return rv.collect(db, eventlog.read_events(events), fp.toplevel(Path.cwd()))
@@ -168,10 +182,13 @@ def run_findings(args: argparse.Namespace) -> int:
     if rows is None:
         return 1
     if args.json:
-        print(json.dumps({"findings": rows}, ensure_ascii=False, indent=2))
+        data = json.dumps({"findings": rows}, ensure_ascii=False, indent=2)
+        if _shown(data) != data:  # a console that cannot show the words: escape them
+            data = json.dumps({"findings": rows}, indent=2)
+        say(data)
         return 0
     if not rows:
-        print(t("findings.none"))
+        say(t("findings.none"))
         return 0
     for row in rows:
         marks = []
@@ -182,9 +199,9 @@ def run_findings(args: argparse.Namespace) -> int:
         head = f"{row['key']}  {row['severity'] or '-'}"
         if marks:
             head += "  [" + ", ".join(marks) + "]"
-        print(head)
-        print("  " + (row["text"] or t("findings.no_text")))
-        print(
+        say(head)
+        say("  " + (row["text"] or t("findings.no_text")))
+        say(
             "  "
             + t(
                 "findings.counts",
@@ -214,9 +231,9 @@ def run_findings(args: argparse.Namespace) -> int:
             shown = t("findings.gate.proposed", ids=", ".join(gate["gates"]))
         else:
             shown = t("findings.gate.none")
-        print("  " + shown)
+        say("  " + shown)
         if row["gap"]:
-            print("  " + t("findings.hint.gap"))
+            say("  " + t("findings.hint.gap"))
         elif row["candidate"]:
-            print("  " + t("findings.hint.candidate", key=row["key"]))
+            say("  " + t("findings.hint.candidate", key=row["key"]))
     return 0

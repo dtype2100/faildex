@@ -808,3 +808,21 @@ def test_preview_and_approval_leave_the_whole_repository_as_it_was(repo, capsys,
     tty(monkeypatch)
     assert run(capsys, "gate", "adopt", "example", "--approve", "--expect", aid)[0] == 0
     assert whole_repo_state(repo) == before
+
+
+# A console that cannot show the finding's words ------------------------------------------
+
+
+def test_gate_adopt_on_a_console_that_cannot_show_the_words(repo, capsys, monkeypatch):
+    import io
+
+    bad_then_fixed(repo, capsys)
+    events_file = Path.home() / ".faildex" / "events.jsonl"
+    rows = [json.loads(x) for x in events_file.read_text(encoding="utf-8").splitlines() if x]
+    rows[0]["findings"][0]["text"] = "한글 지적"  # words the console cannot show
+    events_file.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    assert main(["gate", "adopt", "example"]) == 0
+    out.flush()
+    assert "Adoption id" in out.buffer.getvalue().decode("cp1252")

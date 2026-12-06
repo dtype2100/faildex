@@ -375,15 +375,19 @@ def _proposed(root: Path | None, here) -> dict[str, list[str]]:
 
 
 def _now_trusted(gate_node: dict, root: Path | None, here) -> bool | None:
-    """Whether an adopted Gate of the graph is trusted as it is now: None when that cannot
-    be checked here (outside the repository, or a gate of another project)."""
+    """Whether an adopted Gate of the graph is trusted as it is now, and is still a gate
+    from that finding (its id may now name a project gate, or a gate from another
+    finding): None when that cannot be checked here (outside the repository, or a gate of
+    another project)."""
     if here is None or gate_node.get("project") != here[0]:
         return None
     from faildex import gate as gates
 
     project, defined, record_ = here
     gate = defined.get(gate_node.get("name") or "")
-    return gate is not None and gates.is_trusted(record_, project, gate, root)
+    if gate is None or gate.origin != "finding" or gate.finding != gate_node.get("finding"):
+        return False
+    return gates.is_trusted(record_, project, gate, root)
 
 
 def _gate_state(adopted: list[dict], proposed: list[str], root: Path | None, here) -> dict:
