@@ -265,6 +265,29 @@ def test_findings_on_a_console_that_cannot_show_the_words(tmp_path, capsys, monk
     assert rows[0]["text"] == "한글 지적"
 
 
+@pytest.mark.parametrize(
+    "encoding, words",
+    [("shift_jis", "値段は¥100"), ("cp932", "波ダッシュ〜")],
+    ids=["shift_jis yen", "cp932 wave dash"],
+)
+def test_findings_json_on_a_console_that_is_not_utf8_keeps_the_words_exact(
+    tmp_path, capsys, monkeypatch, encoding, words
+):
+    """These consoles can encode the words, but not back to the same characters (¥ is
+    the backslash byte in Shift_JIS; 〜 comes back as ～ in CP932): JSON escapes them."""
+    import io
+    import sys
+
+    log, store = ingest(tmp_path, capsys, [human(1, 1, text=words)])
+    out = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+    monkeypatch.setattr(sys, "stdout", out)
+    assert main(["findings", "--store", str(store), "--events", str(log), "--json"]) == 0
+    out.flush()
+    raw = out.buffer.getvalue()
+    assert raw.isascii()  # only \u escapes: the same in every encoding
+    assert json.loads(raw.decode(encoding))["findings"][0]["text"] == words
+
+
 # An adopted gate that no longer comes from the finding ------------------------------------
 
 

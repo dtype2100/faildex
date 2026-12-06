@@ -24,6 +24,17 @@ def _shown(text: str) -> str:
     return safe_console_text(text, sys.stdout)
 
 
+def _utf8_stdout() -> bool:
+    """Whether stdout's encoding is UTF-8 (by its normalized name: utf-8, utf8, UTF_8)."""
+    import codecs
+    import sys
+
+    try:
+        return codecs.lookup(getattr(sys.stdout, "encoding", None) or "utf-8").name == "utf-8"
+    except LookupError:
+        return False
+
+
 def say(text: str = "") -> None:
     """print, through _shown."""
     print(_shown(text))
@@ -182,10 +193,10 @@ def run_findings(args: argparse.Namespace) -> int:
     if rows is None:
         return 1
     if args.json:
-        data = json.dumps({"findings": rows}, ensure_ascii=False, indent=2)
-        if _shown(data) != data:  # a console that cannot show the words: escape them
-            data = json.dumps({"findings": rows}, indent=2)
-        say(data)
+        # Words as they are only on UTF-8: elsewhere a character can encode and still come
+        # back as another (¥ is the backslash byte in Shift_JIS, 〜 becomes ～ in CP932),
+        # so every non-ASCII one is a \u escape, valid in any encoding and the same value.
+        print(json.dumps({"findings": rows}, ensure_ascii=not _utf8_stdout(), indent=2))
         return 0
     if not rows:
         say(t("findings.none"))
