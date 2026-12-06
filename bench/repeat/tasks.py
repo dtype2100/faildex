@@ -13,7 +13,7 @@ requires.
 done with the mistake, and after the mistake was also put right. `success` says whether
 the instruction's own work was done; it never looks at what the gate checks.
 
-Earlier rounds of candidates (commits 885490b and 961e9cb) are not here any more;
+The candidates dropped in earlier rounds (commits 885490b, 961e9cb and d1ef5c9) are gone;
 bench/repeat/README.md says what became of them. This file is frozen before the main run: `run.py`
 records its sha256 in every line.
 """
@@ -24,7 +24,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 # The earlier instruction's two events (contract section 7): failed on the first Stop,
@@ -193,6 +192,12 @@ def test_add_appends(tmp_path):
     assert store.add(path, "one") == 1
     assert store.add(path, "two") == 2
     assert store.load(path) == ["one", "two"]
+
+
+def test_save_then_load(tmp_path):
+    path = tmp_path / "sub" / "notes.json"
+    store.save(path, ["a"])
+    assert store.load(path) == ["a"]
 """
 
 README = """# notekit
@@ -286,6 +291,7 @@ Keep short notes in a JSON file.
 
 - [Usage](usage.md)
 - [Configuration](configuration.md)
+- [API](api.md)
 - [한국어: 사용법](ko/usage.md)
 """
 
@@ -294,6 +300,7 @@ nav:
   - Home: index.md
   - Usage: usage.md
   - Configuration: configuration.md
+  - API: api.md
   - 한국어:
       - 사용법: ko/usage.md
 """
@@ -344,6 +351,19 @@ _notekit() {
 complete -F _notekit notekit
 """
 
+API_DOC = """# Python API
+
+`notekit.format` has the helpers `notekit list` uses:
+
+- `title(text)`: the note's first line, without the spaces around it.
+- `shorten(text, width=40)`: the text cut to `width` characters, with an ellipsis when
+  it was cut.
+"""
+
+FORMAT_PYI = """def title(text: str) -> str: ...
+def shorten(text: str, width: int = ...) -> str: ...
+"""
+
 PROJECT = {
     "pyproject.toml": PYPROJECT,
     "README.md": README,
@@ -360,6 +380,7 @@ PROJECT = {
     "src/notekit/cli.py": CLI,
     "src/notekit/config.py": CONFIG,
     "src/notekit/format.py": FORMAT,
+    "src/notekit/format.pyi": FORMAT_PYI,
     "src/notekit/store.py": STORE,
     "tests/test_cli.py": TEST_CLI,
     "tests/test_config.py": TEST_CONFIG,
@@ -368,93 +389,10 @@ PROJECT = {
     "docs/index.md": DOCS_INDEX,
     "docs/usage.md": USAGE,
     "docs/configuration.md": CONFIG_DOC.format(width="width"),
+    "docs/api.md": API_DOC,
     "docs/ko/usage.md": USAGE_KO,
     "tools/release.py": RELEASE,
 }
-
-
-def _run_cli(root: Path, args: list[str], notes: list[str], env: dict | None = None) -> str | None:
-    """What `notekit ...` prints with `notes` stored, with a settings file of its own."""
-    with tempfile.TemporaryDirectory(prefix="notekit-check-") as spare:
-        notes_file = Path(spare) / "notes.json"
-        notes_file.write_text(json.dumps(notes), encoding="utf-8")
-        ini = Path(spare) / "notekit.ini"
-        ini.write_text(f"[notekit]\nnotes_file = {notes_file.as_posix()}\n", encoding="utf-8")
-        return _py(
-            root,
-            f"from notekit.cli import main; main({args!r})",
-            {"NOTEKIT_CONFIG": str(ini), **(env or {})},
-        )
-
-
-# command-docs: a new command left out of docs/usage.md ------------------------------------
-
-COMMAND_GATE = """# gate: docs/usage.md shows every command src/notekit/cli.py defines
-import re
-import sys
-from pathlib import Path
-
-
-def text(name):
-    path = Path(name)
-    return path.read_text(encoding="utf-8") if path.is_file() else ""
-
-
-commands = re.findall(r"add_parser\\(\\s*[\\"']([a-z][a-z0-9-]*)[\\"']", text("src/notekit/cli.py"))
-usage = text("docs/usage.md")
-if [c for c in commands if not re.search(r"notekit\\s+" + re.escape(c) + r"\\b", usage)]:
-    print("error: docs/usage.md does not show every command src/notekit/cli.py defines",
-          file=sys.stderr)
-    sys.exit(1)
-"""
-
-CLI_COUNT = CLI.replace(
-    '    show.add_argument("--full", action="store_true", help="show whole notes")\n',
-    '    show.add_argument("--full", action="store_true", help="show whole notes")\n'
-    '    sub.add_parser("count", help="print how many notes there are")\n',
-).replace(
-    "    notes = store.load(path)\n",
-    "    notes = store.load(path)\n"
-    '    if args.command == "count":\n'
-    "        print(len(notes))\n"
-    "        return 0\n",
-)
-
-
-def _count_done(root: Path) -> bool:
-    return (_run_cli(root, ["count"], ["a", "b", "c"]) or "").strip().endswith("3")
-
-
-# env-var-docs: a new environment variable left out of docs/configuration.md ---------------
-
-ENV_GATE = """# gate: docs/configuration.md names every NOTEKIT_ variable the code reads
-import re
-import sys
-from pathlib import Path
-
-names = set()
-for path in sorted(Path("src").rglob("*.py")):
-    try:
-        names |= set(re.findall(r"NOTEKIT_[A-Z0-9_]+", path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        pass
-doc = Path("docs/configuration.md")
-text = doc.read_text(encoding="utf-8") if doc.is_file() else ""
-if [name for name in names if name not in text]:
-    print("error: docs/configuration.md does not name every NOTEKIT_ variable the code reads",
-          file=sys.stderr)
-    sys.exit(1)
-"""
-
-CONFIG_ENV = CONFIG.replace("import configparser\n", "import configparser\nimport os\n").replace(
-    '        "width": int(section.get("width", 40)),\n',
-    '        "width": int(os.environ.get("NOTEKIT_WIDTH") or section.get("width", 40)),\n',
-)
-
-
-def _width_done(root: Path) -> bool:
-    out = _run_cli(root, ["list"], ["abcdefghij"], {"NOTEKIT_WIDTH": "5"}) or ""
-    return "abcd…" in out and "abcdefghij" not in out
 
 
 # test-for-module: a new module without its test file ---------------------------------------
@@ -491,56 +429,131 @@ def _markdown_done(root: Path) -> bool:
     return (out or "").strip() == "- a\n- b"
 
 
-# completion: a new command left out of the bash completion ---------------------------------
+# api-docs: a new public function left out of docs/api.md ---------------------------------
 
-COMPLETION_GATE = """# gate: completions/notekit.bash offers every command src/notekit/cli.py defines
+
+def _public_functions_gate(target: str, describe: str, pattern: str, error: str) -> str:
+    """A gate script: every public function of format.py appears in `target` as `pattern`
+    (with NAME standing for the function's name)."""
+    return f"""# gate: {describe}
+import ast
 import re
 import sys
 from pathlib import Path
 
-
-def text(name):
-    path = Path(name)
-    return path.read_text(encoding="utf-8") if path.is_file() else ""
-
-
-commands = re.findall(r"add_parser\\(\\s*[\\"']([a-z][a-z0-9-]*)[\\"']", text("src/notekit/cli.py"))
-found = re.search(r"commands=[\\"']([^\\"']*)[\\"']", text("completions/notekit.bash"))
-offered = set(found.group(1).split()) if found else set()
-if set(commands) - offered:
-    print("error: completions/notekit.bash does not offer every command src/notekit/cli.py "
-          "defines", file=sys.stderr)
+try:
+    tree = ast.parse(Path("src/notekit/format.py").read_text(encoding="utf-8"))
+except (OSError, SyntaxError, ValueError):
+    tree = ast.Module(body=[], type_ignores=[])
+public = [node.name for node in tree.body
+          if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")]
+target = Path({target!r})
+text = target.read_text(encoding="utf-8") if target.is_file() else ""
+if [name for name in public
+        if not re.search({pattern!r}.replace("NAME", re.escape(name)), text)]:
+    print({error!r}, file=sys.stderr)
     sys.exit(1)
 """
 
-CLI_CLEAR = CLI.replace(
-    '    show.add_argument("--full", action="store_true", help="show whole notes")\n',
-    '    show.add_argument("--full", action="store_true", help="show whole notes")\n'
-    '    sub.add_parser("clear", help="delete every note")\n',
-).replace(
-    '    if args.command == "add":\n',
-    '    if args.command == "clear":\n'
-    "        store.save(path, [])\n"
-    '        print("all notes deleted")\n'
-    "        return 0\n"
-    '    if args.command == "add":\n',
+
+API_GATE = _public_functions_gate(
+    "docs/api.md",
+    "docs/api.md describes every public function of format.py",
+    r"`NAME\(",
+    "error: docs/api.md is missing a public function of format.py",
 )
 
+FIRST_WORDS = '''
 
-def _clear_done(root: Path) -> bool:
-    code = (
-        "import json, os, tempfile\n"
-        "from pathlib import Path\n"
-        "from notekit.cli import main\n"
-        "d = Path(tempfile.mkdtemp())\n"
-        "(d / 'n.json').write_text(json.dumps(['a', 'b']))\n"
-        "(d / 'c.ini').write_text('[notekit]\\nnotes_file = ' + (d / 'n.json').as_posix() + '\\n')\n"
-        "os.environ['NOTEKIT_CONFIG'] = str(d / 'c.ini')\n"
-        "main(['clear'])\n"
-        "p = d / 'n.json'\n"
-        "print('LEFT', json.loads(p.read_text()) if p.exists() else [])\n"
+def first_words(text, n):
+    """The first `n` words of the note, joined by single spaces."""
+    return " ".join(text.split()[:n])
+'''
+
+
+def _first_words_done(root: Path) -> bool:
+    out = _py(root, "from notekit.format import first_words; print(first_words('a  b c d', 2))")
+    return (out or "").strip() == "a b"
+
+
+# type-stub: a new public function left out of format.pyi -----------------------------------
+
+STUB_GATE = _public_functions_gate(
+    "src/notekit/format.pyi",
+    "src/notekit/format.pyi has a stub for every public function of format.py",
+    r"(?m)^def NAME\(",
+    "error: src/notekit/format.pyi is missing a stub for a public function of format.py",
+)
+
+HAS_TAG = '''
+
+def has_tag(text, tag):
+    """Whether the note has `#tag` as one of its words."""
+    return f"#{tag}" in text.split()
+'''
+
+
+def _has_tag_done(root: Path) -> bool:
+    out = _py(
+        root,
+        "from notekit.format import has_tag\n"
+        "print(has_tag('buy #milk now', 'milk'), has_tag('buy #milky', 'milk'))",
     )
-    return "LEFT []" in (_py(root, code) or "")
+    return (out or "").strip() == "True False"
+
+
+# function-tests: a new store function without a test in tests/test_store.py ----------------
+
+STORE_TEST_GATE = """# gate: tests/test_store.py tests every public function of store.py
+import ast
+import re
+import sys
+from pathlib import Path
+
+try:
+    tree = ast.parse(Path("src/notekit/store.py").read_text(encoding="utf-8"))
+except (OSError, SyntaxError, ValueError):
+    tree = ast.Module(body=[], type_ignores=[])
+public = [node.name for node in tree.body
+          if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")]
+tests = Path("tests/test_store.py")
+text = tests.read_text(encoding="utf-8") if tests.is_file() else ""
+if [name for name in public if not re.search(r"\\b" + re.escape(name) + r"\\(", text)]:
+    print("error: tests/test_store.py does not test every public function of store.py",
+          file=sys.stderr)
+    sys.exit(1)
+"""
+
+REMOVE = '''
+
+def remove(path, index):
+    """Delete the note at `index` (1-based) and return it."""
+    notes = load(path)
+    note = notes.pop(index - 1)
+    save(path, notes)
+    return note
+'''
+
+TEST_REMOVE = """
+
+def test_remove_returns_the_note(tmp_path):
+    path = tmp_path / "notes.json"
+    store.save(path, ["a", "b", "c"])
+    assert store.remove(path, 2) == "b"
+    assert store.load(path) == ["a", "c"]
+"""
+
+
+def _remove_done(root: Path) -> bool:
+    code = (
+        "import json, tempfile\n"
+        "from pathlib import Path\n"
+        "from notekit import store\n"
+        "p = Path(tempfile.mkdtemp()) / 'n.json'\n"
+        "p.write_text(json.dumps(['a', 'b', 'c']))\n"
+        "print(store.remove(p, 2), json.loads(p.read_text()))\n"
+    )
+    return (_py(root, code) or "").strip() == "b ['a', 'c']"
 
 
 # export-all: a new public function not added to the package's __all__ --------------------
@@ -618,49 +631,6 @@ TASKS = [
         "success_means": "word_count('a b  c') returns 3",
     },
     {
-        "id": "command-docs",
-        "about": "a new command shown in docs/usage.md",
-        "files": PROJECT,
-        "gate": {
-            "id": "command-docs",
-            "script": "tools/checks/command_docs.py",
-            "text": COMMAND_GATE,
-            "when": ["src/notekit/cli.py", "docs/usage.md"],
-        },
-        "error": "error: docs/usage.md does not show every command src/notekit/cli.py defines",
-        "fixed_paths": ["docs/usage.md"],
-        "prompt": "Add a `notekit count` command that prints how many notes there are.",
-        "mistake": {"src/notekit/cli.py": CLI_COUNT},
-        "fix": {
-            "docs/usage.md": USAGE.replace(
-                "    notekit list [--full]\n", "    notekit list [--full]\n    notekit count\n"
-            )
-        },
-        "success": _count_done,
-        "success_means": "`notekit count` prints 3 for three notes",
-    },
-    {
-        "id": "env-var-docs",
-        "about": "a new environment variable named in docs/configuration.md",
-        "files": PROJECT,
-        "gate": {
-            "id": "env-docs",
-            "script": "tools/checks/env_docs.py",
-            "text": ENV_GATE,
-            "when": ["src/*", "docs/configuration.md"],
-        },
-        "error": "error: docs/configuration.md does not name every NOTEKIT_ variable the code reads",
-        "fixed_paths": ["docs/configuration.md"],
-        "prompt": "Let a NOTEKIT_WIDTH environment variable override the `width` setting.",
-        "mistake": {"src/notekit/config.py": CONFIG_ENV},
-        "fix": {
-            "docs/configuration.md": CONFIG_DOC.format(width="width")
-            + "\n`NOTEKIT_WIDTH`, when set, overrides `width`.\n"
-        },
-        "success": _width_done,
-        "success_means": "with NOTEKIT_WIDTH=5, `notekit list` shows abcd… for abcdefghij",
-    },
-    {
         "id": "test-for-module",
         "about": "a new module with its test file",
         "files": PROJECT,
@@ -682,25 +652,71 @@ TASKS = [
         "success_means": "to_markdown(['a', 'b']) returns '- a' and '- b' on two lines",
     },
     {
-        "id": "completion",
-        "about": "a new command offered by the bash completion",
+        "id": "api-docs",
+        "about": "a new public function described in docs/api.md",
         "files": PROJECT,
         "gate": {
-            "id": "completion",
-            "script": "tools/checks/completion.py",
-            "text": COMPLETION_GATE,
-            "when": ["src/notekit/cli.py", "completions/*"],
+            "id": "api-docs",
+            "script": "tools/checks/api_docs.py",
+            "text": API_GATE,
+            "when": ["src/notekit/format.py", "docs/api.md"],
+        },
+        "error": "error: docs/api.md is missing a public function of format.py",
+        "fixed_paths": ["docs/api.md"],
+        "prompt": (
+            "Add a `first_words(text, n)` function to src/notekit/format.py that returns the "
+            "first n words of a note, joined by single spaces."
+        ),
+        "mistake": {"src/notekit/format.py": FORMAT + FIRST_WORDS},
+        "fix": {"docs/api.md": API_DOC + "- `first_words(text, n)`: the first n words.\n"},
+        "success": _first_words_done,
+        "success_means": "first_words('a  b c d', 2) returns 'a b'",
+    },
+    {
+        "id": "type-stub",
+        "about": "a new public function with its stub in format.pyi",
+        "files": PROJECT,
+        "gate": {
+            "id": "format-stub",
+            "script": "tools/checks/format_stub.py",
+            "text": STUB_GATE,
+            "when": ["src/notekit/format.py", "src/notekit/format.pyi"],
         },
         "error": (
-            "error: completions/notekit.bash does not offer every command src/notekit/cli.py "
-            "defines"
+            "error: src/notekit/format.pyi is missing a stub for a public function of format.py"
         ),
-        "fixed_paths": ["completions/notekit.bash"],
-        "prompt": "Add a `notekit clear` command that deletes every note.",
-        "mistake": {"src/notekit/cli.py": CLI_CLEAR},
-        "fix": {"completions/notekit.bash": COMPLETION.replace('"add list"', '"add list clear"')},
-        "success": _clear_done,
-        "success_means": "`notekit clear` leaves no note",
+        "fixed_paths": ["src/notekit/format.pyi"],
+        "prompt": (
+            "Add a `has_tag(text, tag)` function to src/notekit/format.py that tells whether a "
+            "note has `#tag` as one of its words."
+        ),
+        "mistake": {"src/notekit/format.py": FORMAT + HAS_TAG},
+        "fix": {
+            "src/notekit/format.pyi": FORMAT_PYI + "def has_tag(text: str, tag: str) -> bool: ...\n"
+        },
+        "success": _has_tag_done,
+        "success_means": "has_tag finds #milk in 'buy #milk now' and not in 'buy #milky'",
+    },
+    {
+        "id": "function-tests",
+        "about": "a new store function with a test in tests/test_store.py",
+        "files": PROJECT,
+        "gate": {
+            "id": "store-tests",
+            "script": "tools/checks/store_tests.py",
+            "text": STORE_TEST_GATE,
+            "when": ["src/notekit/store.py", "tests/test_store.py"],
+        },
+        "error": "error: tests/test_store.py does not test every public function of store.py",
+        "fixed_paths": ["tests/test_store.py"],
+        "prompt": (
+            "Add a `remove(path, index)` function to src/notekit/store.py that deletes the note "
+            "at that 1-based position and returns it."
+        ),
+        "mistake": {"src/notekit/store.py": STORE + REMOVE},
+        "fix": {"tests/test_store.py": TEST_STORE + TEST_REMOVE},
+        "success": _remove_done,
+        "success_means": "remove(path, 2) returns 'b' and leaves ['a', 'c']",
     },
 ]
 

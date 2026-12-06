@@ -404,3 +404,12 @@ def test_no_bench_run_writes_the_real_home(tmp_path):
     env = bench.faildex_env(tmp_path / "h")
     assert env["HOME"] == env["USERPROFILE"] == str(tmp_path / "h")
     assert os.environ["HOME"] != env["HOME"]
+
+
+def test_the_tasks_and_their_gates_are_python_3_10():
+    import ast
+
+    ast.parse((BENCH / "tasks.py").read_text(encoding="utf-8"), feature_version=(3, 10))
+    for task in bench.TASKS:
+        ast.parse(task["gate"]["text"], feature_version=(3, 10))
+        assert task["gate"]["text"].startswith("# gate: ")
