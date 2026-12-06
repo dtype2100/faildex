@@ -1,4 +1,4 @@
-.PHONY: setup test lint data build-store eval demo site serve install
+.PHONY: setup test lint data build-store eval demo scenario-store site serve install
 
 setup:
 	uv sync
@@ -24,6 +24,10 @@ eval:
 
 demo:
 	@uv run faildex demo
+
+# The synthetic scenario's store in the cache folder (faildex demo and --scenario build it too).
+scenario-store:
+	@uv run python -m faildex.scenario
 
 # The browser demo: the store as JSON plus Relate WebAssembly, in site/.
 site:

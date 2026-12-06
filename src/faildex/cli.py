@@ -959,10 +959,22 @@ def _export_web(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_scenario(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """`--scenario` reads the synthetic scenario's own store and events, nothing else."""
+    if not args.scenario:
+        return
+    for option, value in (("--store", args.store), ("--events", getattr(args, "events", None))):
+        if value is not None:
+            parser.error(t("err.scenario_with", option=option))
+
+
 def _check_report_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Usage errors of `faildex report` (exit code 2), before anything is read."""
     if (args.by_loop or args.all) and not args.repeats:
         parser.error(t("err.repeats_alone"))
+    if args.scenario and not args.repeats:
+        parser.error(t("err.scenario_report"))
+    _check_scenario(args, parser)
     given = (args.split, args.key, args.hook_log)
     if args.repeats and any(value is not None for value in given):
         parser.error(t("err.repeat_options"))
@@ -981,6 +993,9 @@ def _check_intent_options(args: argparse.Namespace, parser: argparse.ArgumentPar
         parser.error(t("err.intent_option", option="--top", action=args.action))
     if args.action == "recent" and args.store is not None:
         parser.error(t("err.intent_option", option="--store", action=args.action))
+    if args.action == "recent" and args.scenario:
+        parser.error(t("err.intent_option", option="--scenario", action=args.action))
+    _check_scenario(args, parser)
 
 
 def _say(text: str) -> None:
@@ -993,6 +1008,18 @@ def _say(text: str) -> None:
     print(safe_console_text(text, sys.stdout))
 
 
+def _none_recorded(key: str = "intent.none_recorded") -> None:
+    """No failed instruction in this store: say so, and where to see an example."""
+    _say(t(key))
+    _say(t("scenario.try"))
+
+
+def _scenario_head(args: argparse.Namespace) -> None:
+    """With `--scenario`, the first line says the output is the synthetic scenario's."""
+    if getattr(args, "scenario", False):
+        _say(t("scenario.head"))
+
+
 def _repeats(args: argparse.Namespace) -> int:
     """`report --repeats [--by-loop] [--all]`: counts per failure key from the graph."""
     from faildex import intents
@@ -1001,15 +1028,17 @@ def _repeats(args: argparse.Namespace) -> int:
     if db is None:
         return 1
     try:
+        _scenario_head(args)
         _note_if_public(db, args.store)
         recorded = intents.has_intents(db)
         if args.by_loop and not recorded:
-            _say(t("intent.none_recorded"))
+            _none_recorded()
             return 0
         rows = intents.repeats(db)
         _say(intents.render_repeats(rows, args.all))
         if not recorded and any(args.all or row["repeats"] for row in rows):
-            _say(t("repeats.no_intents"))  # command repeats only: say why there is no more
+            # command repeats only: say why there is no more
+            _none_recorded("repeats.no_intents")
         if args.by_loop:
             print()
             _say(intents.render_by_loop(intents.by_loop(db)))
@@ -1037,20 +1066,28 @@ def _intent(args: argparse.Namespace) -> int:
     if db is None:
         return 1
     try:
+        _scenario_head(args)
         if args.action == "list":
             rows = intents.listing(db, args.top or 10)
-            _say(intents.render_list(rows) if rows else t("intent.none_recorded"))
+            if rows:
+                _say(intents.render_list(rows))
+            else:
+                _none_recorded()
             return 0
         found = intents.chain(db, args.id)
         if found is None:
             if not intents.has_intents(db):
-                _say(t("intent.none_recorded"))
+                _none_recorded()
                 return 0
             _say(t("err.prefix", message=t("intent.no_such", id=args.id)))
             return 1
     finally:
         db.close()
     has_findings = any(review["findings"] for review in found["reviews"])
+    if args.scenario:
+        from faildex import scenario
+
+        args.events = scenario.events_path()
     texts = intents.finding_texts(args.events or eventlog.default_path()) if has_findings else {}
     _say(intents.render_show(found, texts))
     return 0
@@ -1121,7 +1158,35 @@ def _demo(args: argparse.Namespace) -> int:
     finally:
         db.close()
     print(t("demo.end"))
+    _demo_scenario()
     return 0
+
+
+def _demo_scenario() -> None:
+    """The demo's last part, on the synthetic scenario's own store (never the public one):
+    the text a Stop gate sends the agent back with, one failed instruction's chain and the
+    repeats, each made by the function the hook or the command uses."""
+    from faildex import scenario
+    from faildex.store import open_store
+
+    def indent(text: str) -> str:
+        return "\n".join(f"  {line}" if line else "" for line in text.splitlines())
+
+    db = open_store(scenario.store())
+    try:
+        parts = [
+            t("demo.scenario", head=t("scenario.head")),
+            t("demo.scenario.block"),
+            indent(scenario.block_example(db)),
+            t("demo.scenario.chain"),
+            indent(scenario.chain_example(db)),
+            t("demo.scenario.repeats"),
+            indent(scenario.repeats_example(db)),
+            t("demo.scenario.try"),
+        ]
+    finally:
+        db.close()
+    _say("\n".join(parts))
 
 
 def _sources(args: argparse.Namespace) -> int:
@@ -1439,6 +1504,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     report.add_argument("--repeats", action="store_true", help=t("opt.report.repeats"))
     report.add_argument("--by-loop", action="store_true", help=t("opt.report.by_loop"))
     report.add_argument("--all", action="store_true", help=t("opt.report.all"))
+    report.add_argument("--scenario", action="store_true", help=t("opt.scenario"))
     report.set_defaults(run=_report)
 
     intent = add("intent")
@@ -1455,6 +1521,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     intent.add_argument(
         "--claude", type=_path, default=None, metavar="DIR", help=t("opt.intent.claude")
     )
+    intent.add_argument("--scenario", action="store_true", help=t("opt.scenario"))
     intent.set_defaults(run=_intent)
 
     mcp = add("mcp")
@@ -1628,6 +1695,10 @@ def _run_command(args: argparse.Namespace, option: str | None) -> int:
     args.lang_option = option
     args.store_given = getattr(args, "store", None) is not None
     reads_store = not (args.command == "intent" and args.action == "recent")
+    if getattr(args, "scenario", False):
+        from faildex import scenario
+
+        args.store = scenario.store()  # the synthetic scenario's own store, in the cache
     if getattr(args, "store", "set") is None and args.command != "hook" and reads_store:
         import os
 
