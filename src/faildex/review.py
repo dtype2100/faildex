@@ -136,7 +136,7 @@ def _folders(cwd: Path) -> list[Path]:
 
 def held_in(path: Path) -> Path | None:
     """The working folder a transcript's conversation was held in: the `cwd` Claude Code
-    writes on its message lines (the first one found), as a real path."""
+    writes on its message lines (the first one found), as written."""
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             for line in handle:
@@ -146,14 +146,25 @@ def held_in(path: Path) -> Path | None:
                     continue
                 folder = row.get("cwd") if isinstance(row, dict) else None
                 if isinstance(folder, str) and folder:
-                    return Path(folder).resolve()
+                    return Path(folder)
     except OSError:
         return None
     return None
 
 
-def _same(a: Path | None, b: Path) -> bool:
-    return a is not None and os.path.normcase(str(a)) == os.path.normcase(str(b))
+def same_folder(a: Path | None, b: Path) -> bool:
+    """Whether two paths name one folder: os.path.samefile when both exist (a file system
+    that ignores case sees `Work` and `work` as one), else the same real path as the
+    system compares names (normcase); a path that cannot be read (a NUL in it) is not.
+    The rule PR-D uses for its transcripts."""
+    if a is None:
+        return False
+    try:
+        if os.path.exists(a) and os.path.exists(b):
+            return os.path.samefile(a, b)
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except (OSError, ValueError):
+        return False
 
 
 def newest_transcript(cwd: Path) -> Path | None:
@@ -167,7 +178,7 @@ def newest_transcript(cwd: Path) -> Path | None:
             found = [p for p in where.glob("*.jsonl") if p.is_file()]
         except OSError:
             continue
-        files += [p for p in found if p not in files and _same(held_in(p), folder)]
+        files += [p for p in found if p not in files and same_folder(held_in(p), folder)]
     if not files:
         return None
     return max(files, key=lambda p: (p.stat().st_mtime, str(p)))

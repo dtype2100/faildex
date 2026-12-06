@@ -454,3 +454,32 @@ def test_current_skips_a_conversation_of_another_folder_with_the_same_transcript
     count = len(lines())
     code, out = add(capsys, "--human", "--current", "--finding", "x")
     assert code == 1 and "--intent" in out and len(lines()) == count
+
+
+def test_a_conversation_held_in_the_same_folder_spelled_in_another_case_counts(
+    tmp_path, monkeypatch, capsys
+):
+    """On a file system that ignores case (macOS, Windows) Claude Code may write the
+    working folder in another case than the shell gives: it is the same folder."""
+    folder = (tmp_path / "work").resolve()
+    folder.mkdir()
+    other_case = folder.parent / "WORK"
+    if not other_case.exists():
+        pytest.skip("this file system tells case apart")
+    where = transcripts_for(folder)
+    with_cwd(claude(where / "mine.jsonl", "mine", [prompt("here", "h1")]), other_case)
+    monkeypatch.chdir(folder)
+    assert add(capsys, "--human", "--current", "--finding", "x")[0] == 0
+    assert lines()[-1]["intent"] == "claude-code:mine:h1"
+
+
+def test_a_working_folder_that_cannot_be_a_path_counts_as_another_folder(
+    tmp_path, monkeypatch, capsys
+):
+    folder = (tmp_path / "work").resolve()
+    folder.mkdir()
+    where = transcripts_for(folder)
+    with_cwd(claude(where / "odd.jsonl", "odd", [prompt("here", "h1")]), Path(str(folder) + "\0x"))
+    monkeypatch.chdir(folder)
+    code, _ = add(capsys, "--human", "--current", "--finding", "x")
+    assert code == 1 and lines() == []
