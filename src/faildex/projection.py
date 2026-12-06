@@ -34,7 +34,15 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 
-from faildex.eventlog import SEVERITIES, STOP_EVENTS, intent_id, ordered, second, split_intent
+from faildex.eventlog import (
+    SEVERITIES,
+    STOP_EVENTS,
+    intent_id,
+    ordered,
+    second,
+    split_intent,
+    storable,
+)
 from faildex.loop import LOOP_RULE, call_loop, classify, config_hash
 from faildex.schema import _check_pointer, _run
 
@@ -105,6 +113,7 @@ def _call_rows(records, by_session, prompts) -> list[dict]:
             meta = t.calls.get(r.seq)
             prompt_id = meta.prompt_id if meta else None
             tool_use_id = meta.tool_use_id if meta and not r.ok else None
+            tool_use_id = tool_use_id if storable(tool_use_id) else None
             known = prompts.get((t.conversation, prompt_id)) if prompt_id else None
             prompt = known[0] if known else None
             entrypoint = (meta.entrypoint if meta else None) or (prompt.entrypoint if prompt else None)
@@ -223,7 +232,7 @@ def _intent_props(iid, prompt, existing, ev_ts, ev_mode, call_ts, events_read, l
             "loop_config": loop_cfg,
         }
         mode = ev_mode or x.get("permission_mode")
-    stored = x.get("ts_source")
+    stored = _source(x)
     candidates = (
         ("line", second(prompt[0].ts) if prompt is not None else _kept(x, "line")),
         ("event", ev_ts if events_read else _kept(x, "event")),
@@ -249,9 +258,26 @@ def _intent_props(iid, prompt, existing, ev_ts, ev_mode, call_ts, events_read, l
     return {k: v for k, v in props.items() if v is not None}, style
 
 
+def _source(existing: dict) -> str | None:
+    """Where the stored time came from. A node written before `ts_source` existed counts
+    as the instruction line's when it holds transcript fields (`kind` typed or system), and
+    as a failed call's, the lowest, otherwise; writing it again fills `ts_source` in."""
+    if not existing.get("ts"):
+        return None
+    if existing.get("ts_source"):
+        return existing["ts_source"]
+    return "line" if existing.get("kind") in ("typed", "system") else "call"
+
+
 def _kept(existing: dict, source: str) -> str | None:
     """The stored time when it came from `source`."""
-    return existing.get("ts") if existing.get("ts_source") == source else None
+    return existing.get("ts") if _source(existing) == source else None
+
+
+def _storable(props: dict) -> dict:
+    """The properties to write: text the store, the index and a terminal take as it is
+    (`eventlog.storable`). The readers already drop the rest; this is the last check."""
+    return {k: v for k, v in props.items() if k == "id" or not isinstance(v, str) or storable(v)}
 
 
 # --- event nodes -------------------------------------------------------------------
@@ -491,7 +517,7 @@ def write(
         )
         if not local_paths:
             _check_pointer(props.get("source_path"))
-        intent_rows.append({"id": iid, "props": props})
+        intent_rows.append({"id": iid, "props": _storable(props)})
         style_rows.append({"id": iid, "loop": style})
         session_rows.append({"id": iid, "session": f"{agent}:{conv}"})
     _run(db, _INTENTS, intent_rows)
@@ -510,7 +536,7 @@ def write(
         for review in nodes.get("HumanReview", {}).values():
             _check_pointer(_source_path(review.get("source")))
     for label in ("Gate", "Reviewer", "Finding", "GateFailure", "AgentReview", "HumanReview"):
-        rows = [{"id": k, "props": v} for k, v in sorted(nodes.get(label, {}).items())]
+        rows = [{"id": k, "props": _storable(v)} for k, v in sorted(nodes.get(label, {}).items())]
         _run(db, _SET.format(label=label), rows)
     clears = {
         "GateFailure": "OF|FOR|FAILED_WITH",

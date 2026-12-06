@@ -72,6 +72,18 @@ line order, repeats and split loads give one graph. The way of working (`in`, `o
 `out`, `unknown`) is an estimate, a pure function of the log and the configured
 `agent_prompt_prefixes`; counts per way carry their sample size.
 
+A split load keeps the higher source of an instruction's time: a run that did not read
+the transcripts keeps a `line` time, and one that did not read the events keeps an
+`event` time. An `Intent` stored without `ts_source` counts as `line` when its `kind` is
+`typed` or `system`, else as `call`, and gets `ts_source` when it is written again.
+
+One bad line skips only itself: an event line that is not JSON, an unknown event or
+field, a field of the wrong type, an integer outside 64 bits (or below zero where that
+means nothing), and anything else a line raises while it is read. Text reaches the graph
+and the hook index only when UTF-8 can encode it and it holds no NUL; otherwise an event
+field is dropped (its event skipped when the field is required), and a transcript's
+`promptId`, `permissionMode` or `entrypoint` counts as missing.
+
 The new labels' key constraints are made only on this private ingest path; `build-store`
 and the committed `store/` never hold them.
 

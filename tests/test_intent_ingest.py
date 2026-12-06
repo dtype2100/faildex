@@ -299,3 +299,73 @@ def test_a_line_time_beats_event_and_call_times(tmp_path):
     _ingest("--claude", logs, "--store", store)
     found = nodes(store, "Intent")[intent("p1")]
     assert (found["ts"], found["ts_source"]) == ("2026-12-06T08:00:00Z", "line")
+
+
+# --- review round 2: no instruction line at all, and a stored time of no source ----
+
+
+def _lineless_logs(root: Path) -> Path:
+    """p1's failed call (11:00) carries its promptId, but no instruction line is kept."""
+    path = claude(
+        root / f"{SESSION}.jsonl",
+        SESSION,
+        [prompt("go", "p1", mode="default"),
+         bash("cat a", "cat: a: No such file or directory", ts="2026-12-06T11:00:00.000Z")],
+    )
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    kept = [line for line in lines
+            if not (line.get("promptId") and isinstance(line.get("message", {}).get("content"), str))]
+    path.write_text("".join(json.dumps(line) + "\n" for line in kept), encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("order", ["together", "events then logs", "logs then events"])
+def test_without_an_instruction_line_the_event_time_wins_whatever_the_order(tmp_path, order):
+    logs = _lineless_logs(tmp_path / "logs")
+    events = write(tmp_path / "e.jsonl", [failed(1, ts(1), "p1", 1, 1)])
+    store = tmp_path / "s"
+    if order == "together":
+        _ingest("--claude", logs, "--events", events, "--store", store)
+    elif order == "events then logs":
+        _ingest("--events", events, "--store", store)
+        _ingest("--claude", logs, "--store", store)
+    else:
+        _ingest("--claude", logs, "--store", store)
+        found = nodes(store, "Intent")[intent("p1")]
+        assert (found["ts"], found["ts_source"]) == ("2026-12-06T11:00:00Z", "call")
+        _ingest("--events", events, "--store", store)
+    found = nodes(store, "Intent")[intent("p1")]
+    assert (found["ts"], found["ts_source"], found["kind"]) == (ts(1), "event", "unknown")
+
+
+def _forget_sources(store: Path) -> None:
+    """An Intent written before `ts_source` existed: the same node without it."""
+    from faildex.store import write_store
+
+    def forget(db):
+        db.execute("MATCH (i:Intent) SET i.ts_source = null")
+        db.commit()
+
+    write_store(store, forget)
+    assert all("ts_source" not in props for props in nodes(store, "Intent").values())
+
+
+def test_a_stored_line_time_of_no_source_is_kept_by_an_events_only_run(tmp_path):
+    store = tmp_path / "s"
+    _ingest("--claude", _logs(tmp_path / "logs"), "--store", store)
+    before = nodes(store, "Intent")[intent("p1")]
+    assert before["kind"] == "typed"
+    _forget_sources(store)
+    _ingest("--events", _events(tmp_path / "e.jsonl"), "--store", store)
+    found = nodes(store, "Intent")[intent("p1")]
+    assert (found["ts"], found["ts_source"]) == (before["ts"], "line")
+
+
+def test_a_stored_time_of_no_source_on_an_unknown_instruction_gives_way_to_events(tmp_path):
+    store = tmp_path / "s"
+    _ingest("--claude", _lineless_logs(tmp_path / "logs"), "--store", store)
+    assert nodes(store, "Intent")[intent("p1")]["kind"] == "unknown"
+    _forget_sources(store)
+    _ingest("--events", write(tmp_path / "e.jsonl", [failed(1, ts(1), "p1", 1, 1)]), "--store", store)
+    found = nodes(store, "Intent")[intent("p1")]
+    assert (found["ts"], found["ts_source"]) == (ts(1), "event")

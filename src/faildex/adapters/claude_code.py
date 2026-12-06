@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from faildex.autorule import hint_of, keep
+from faildex.eventlog import storable
 from faildex.normalize import command_template, error_signature, is_compound
 from faildex.schema import CallRecord
 
@@ -158,7 +159,9 @@ def _prompt_text(record: dict) -> str | None:
 
 
 def _str(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None
+    """A field this reader added (`promptId`, `permissionMode`, `entrypoint`): text the
+    store takes, else as if it were not there."""
+    return value if value and storable(value) else None
 
 
 def _session_id(record: dict) -> str | None:

@@ -172,15 +172,15 @@ DELETE r
 
 def utc(ts: str | None) -> str | None:
     """One spelling per instant, so that string order is time order."""
-    if not ts:
+    if not isinstance(ts, str) or not ts:
         return None
     try:
         parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    except (ValueError, OverflowError):  # not a time, or one UTC cannot hold
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _check_pointer(path: str | None) -> None:

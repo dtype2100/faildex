@@ -3,8 +3,10 @@
 The Stop hook and the `gate`/`review` commands append one JSON object per line. This
 module reads them back the same way whatever happened to the file: a line that is not
 JSON, an event or field faildex does not know, a field of the wrong type, and a
-repeated `event_id` are all skipped. A line without `event_id` (a hand-written one) is
-known by the sha256 of its normalized JSON.
+repeated `event_id` are all skipped, and so is a line that raises anything at all while it
+is read: one line never stops the rest. A line without `event_id` (a hand-written one) is
+known by the sha256 of its normalized JSON. Text goes on only when UTF-8 can encode it and
+it holds no NUL (`storable`), and integers only when the store's 64 bits hold them.
 
 Order never comes from the file. `ordered` gives the order each kind of event is
 reduced in: a Stop's events by `(stop_seq, event_seq)` within one instruction,
@@ -35,6 +37,7 @@ _GATE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 _FINDING = re.compile(r"[0-9a-f]{16}")
 _PROJECT = re.compile(r"[0-9a-f]{12}")
 _DRIVE = re.compile(r"[A-Za-z]:")
+_I64 = 1 << 63  # the store's integers are signed 64-bit
 
 
 def default_path() -> Path:
@@ -71,12 +74,29 @@ def split_intent(value: object) -> tuple[str, str, str] | None:
     return agent, session_id, prompt_id
 
 
+def storable(value: object) -> bool:
+    """Text the store, the hook index and a terminal all take as it is: UTF-8 can encode it
+    (no unpaired surrogate) and it holds no NUL."""
+    if not isinstance(value, str) or "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _text(value: object) -> bool:
-    return isinstance(value, str) and bool(value)
+    return bool(value) and storable(value)
 
 
 def _int(value: object) -> bool:
-    return type(value) is int
+    return type(value) is int and -_I64 <= value < _I64
+
+
+def _count(value: object) -> bool:
+    """A number that cannot be below zero: a sequence, an attempt, a count, a round."""
+    return type(value) is int and 0 <= value < _I64
 
 
 def _opt(check):
@@ -104,8 +124,8 @@ _SESSION = {
     "session_id": _text,
     "prompt_id": _text,
     "permission_mode": _opt(_text),
-    "stop_seq": _int,
-    "event_seq": _int,
+    "stop_seq": _count,
+    "event_seq": _count,
 }
 _GATE = {
     "project": lambda v: isinstance(v, str) and bool(_PROJECT.fullmatch(v)),
@@ -121,7 +141,7 @@ _FIELDS = {
         "exit_code": _opt(_int),
         "sig": _text,
         "sig_kind": lambda v: v in ("text", "exit"),
-        "attempt": _int,
+        "attempt": _count,
         "blocked": lambda v: isinstance(v, bool),
         "state_commit": _SHA,
         "tree": _SHA,
@@ -129,7 +149,7 @@ _FIELDS = {
         "incomplete": lambda v: isinstance(v, bool),
     },
     "gate_caught": {
-        "runs_to_pass": _int,
+        "runs_to_pass": _count,
         "fixed_paths": lambda v: isinstance(v, list) and all(isinstance(p, str) for p in v),
     },
     "gate_escaped": {"reason": lambda v: v in ("cap", "unchanged")},
@@ -140,22 +160,22 @@ _FIELDS = {
         "origin": lambda v: v in ("project", "finding"),
         "finding": _opt(lambda v: isinstance(v, str) and bool(_FINDING.fullmatch(v))),
         "replay": lambda v: v in (None, "reproduced", "none"),
-        "replayed": _int,
-        "missing": _int,
+        "replayed": _count,
+        "missing": _count,
         "adoption_id": _opt(_text),
     },
     "review": {
         "kind": lambda v: v in ("agent", "human"),
         "reviewer": _text,
-        "intent": lambda v: split_intent(v) is not None,
+        "intent": lambda v: _text(v) and split_intent(v) is not None,
         "intent_ts": _text,
         "project": _opt(lambda v: isinstance(v, str) and bool(_PROJECT.fullmatch(v))),
         "source": _opt(_text),
         "recorded_by": _opt(_text),
         "state_commit": _SHA,
         "incomplete": lambda v: isinstance(v, bool),
-        "model": _opt(lambda v: isinstance(v, str)),
-        "round": lambda v: _int(v) and v >= 1,
+        "model": _opt(storable),
+        "round": lambda v: _count(v) and v >= 1,
         "findings": lambda v: isinstance(v, list),
     },
 }
@@ -189,7 +209,7 @@ def _findings(value: list) -> list[dict]:
         ):
             continue
         entry = {"key": key, "severity": severity}
-        if isinstance(text, str):
+        if storable(text):
             entry["text"] = text
         out.append(entry)
     return out
@@ -211,7 +231,9 @@ def clean(obj: object) -> dict | None:
     checks |= _FIELDS[name]
     event = {key: obj[key] for key, check in checks.items() if key in obj and check(obj[key])}
     if "event_id" not in event:
-        event["event_id"] = hashlib.sha256(_canonical(obj).encode("utf-8")).hexdigest()[:32]
+        # A lone surrogate in a field faildex does not read still names the line.
+        normal = _canonical(obj).encode("utf-8", "surrogatepass")
+        event["event_id"] = hashlib.sha256(normal).hexdigest()[:32]
     event["ts"] = second(event.get("ts"))
     if event["ts"] is None:
         return None
@@ -243,23 +265,24 @@ def read_events(*paths: str | Path) -> list[dict]:
 
 def _read_into(path: str | Path, found: dict) -> None:
     try:
-        handle = open(path, encoding="utf-8", errors="replace")  # noqa: SIM115
+        # utf-8-sig: a byte order mark at the start of the file (a Windows editor's) is not
+        # part of the first line.
+        handle = open(path, encoding="utf-8-sig", errors="replace")  # noqa: SIM115
     except OSError:
         return
     with handle:
         for line in handle:
             try:
-                obj = json.loads(line)
-            except (ValueError, RecursionError):
+                event = clean(json.loads(line))
+                if event is None:
+                    continue
+                kept = found.get(event["event_id"])
+                # The same id twice is one event, always the same one; the normal form is
+                # made only then.
+                if kept is None or _canonical(event) < _canonical(kept):
+                    found[event["event_id"]] = event
+            except Exception:  # noqa: BLE001, S112 - whatever one line holds, it is only that line
                 continue
-            event = clean(obj)
-            if event is None:
-                continue
-            kept = found.get(event["event_id"])
-            # The same id twice is one event, always the same one; the normal form is made
-            # only then.
-            if kept is None or _canonical(event) < _canonical(kept):
-                found[event["event_id"]] = event
 
 
 def order_key(event: dict) -> tuple:
@@ -283,8 +306,10 @@ def ordered(events: Iterable[dict]) -> list[dict]:
 
 
 def _one_line(text: str) -> str:
-    """A finding's text for display: control characters become spaces, runs of blanks one."""
-    return " ".join("".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in text).split())
+    """A finding's text for display: control characters become spaces, runs of blanks one,
+    and a character UTF-8 cannot encode becomes `?`, so printing it never raises."""
+    spaced = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in text)
+    return " ".join(spaced.split()).encode("utf-8", "replace").decode("utf-8")
 
 
 def finding_texts(source) -> dict[tuple[str, str], str]:
