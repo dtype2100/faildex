@@ -15,6 +15,13 @@ after BLOCK_CAP blocks or when nothing changed since it last blocked (the agent 
 the person something). The block text is made, then the state file is written, before
 any event or block: if either fails, nothing is blocked.
 
+Events are written ahead: the first save of a Stop holds its events, complete, in the
+state's `outbox` with a provisional end mark; then they go to the event log; then the end
+mark is set and the state saved again without them. Every UserPromptSubmit and Stop,
+right after taking the conversation's lock, first writes an `outbox` left over (a Stop
+that ended between the two saves) to the event log. The log drops repeated `event_id`s,
+so an event written twice counts once, and none is lost.
+
 One conversation's hooks take turns under `gate-state/<session id>.lock`. Two Stop hooks
 of one conversation can run at once (the hook registered in both project and local
 settings): the state file keeps `stop_done`, when a Stop last wrote it (a `clock()`
@@ -157,15 +164,49 @@ def _write_state(path: Path, state: dict, deadline: float | None = None) -> bool
         return False
 
 
+def _drain(outbox, events: Path | None, deadline: float) -> list:
+    """Write a left-over `outbox` to the event log, in order; the events not written (the
+    log's lock busy past the wait, say) come back, to be written by a later hook."""
+    if not isinstance(outbox, list):
+        return []
+    left: list = []
+    for entry in outbox:
+        if not isinstance(entry, dict):
+            continue
+        if left:  # keep the order: after one is not written, the rest wait too
+            left.append(entry)
+            continue
+        try:
+            ev.append(entry, events, wait=min(ev.LOCK_WAIT, _left(deadline)))
+        except Exception as err:  # noqa: BLE001 - kept in the outbox for the next hook
+            _say(f"event log: {err}")
+            left.append(entry)
+    return left
+
+
+def _left_over(path: Path, events: Path | None, deadline: float) -> list:
+    """Under the conversation's lock: write the `outbox` a hook of this conversation left
+    in its state file; the events still not written."""
+    try:
+        state = gates.read_json(path, STATE_LIMIT)
+    except (OSError, gates.Unreadable):
+        return []
+    if not isinstance(state, dict) or not state.get("outbox"):
+        return []
+    return _drain(state["outbox"], events, deadline)
+
+
 def prompt_submit(
     payload: dict,
     *,
     state_home: Path | None = None,
     trust: Path | None = None,
     budget: float = UPS_BUDGET,
+    events: Path | None = None,
 ) -> str:
     """UserPromptSubmit: keep where the instruction starts. Prints nothing. Past `budget`
-    seconds the start is dropped: the instruction goes unchecked."""
+    seconds the start is dropped: the instruction goes unchecked. Events a Stop left in
+    the state's `outbox` are written to `events` first."""
     deadline = time.monotonic() + budget
     session, prompt = payload.get("session_id"), payload.get("prompt_id")
     cwd = payload.get("cwd")
@@ -173,16 +214,21 @@ def prompt_submit(
         return ""
     path = state_path(session, state_home)
     found = _gate_file_above(Path(cwd))
-    if found is None or not isinstance(prompt, str) or not prompt:
-        _drop(path)  # no gates here, or nothing to tell this instruction by
-        return ""
-    root = fp.toplevel(Path(cwd), deadline)
-    if root is None or root.resolve() != found:
-        _drop(path)
-        return ""
+    root = None
+    if found is not None and isinstance(prompt, str) and prompt:
+        root = fp.toplevel(Path(cwd), deadline)
+        if root is not None and root.resolve() != found:
+            root = None
+    if root is None and not path.is_file():
+        return ""  # no gates here, or nothing to tell this instruction by; nothing kept
     try:
         with _session_lock(session, state_home, deadline):
-            state = _start(payload, root, trust, deadline)
+            left = _left_over(path, events, deadline)
+            state = None if root is None else _start(payload, root, trust, deadline)
+            if state is None and left:  # no instruction to check, but events to write
+                state = {"v": 1, "session_id": session, "prompt_id": None}
+            if state is not None and left:
+                state["outbox"] = left
             if state is None or not _write_state(path, state, deadline):
                 _drop(path)
     except ev.LockBusy:
@@ -314,17 +360,12 @@ def _on_record(found: dict, key: str, sig: str, intent: str, since: str) -> str 
 
 
 class _Writer:
-    """The events of one Stop, numbered in the order they happen (`event_seq`), held
-    until `flush`: the Stop writes them once its state is saved, so a state that could
-    not be saved leaves no event a later Stop would repeat. Each waits for the event
-    log's lock no longer than LOCK_WAIT or what is left before `deadline`; an event that
-    cannot be written is left out (the judgment stands)."""
+    """The events of one Stop, complete (`event_id`, `stop_seq`, `event_seq` in the order
+    they happen), held until `take`: the Stop saves them in its state's `outbox` before
+    any reaches the event log, so a state that could not be saved leaves no event a later
+    Stop would repeat, and a Stop that ends after the save loses none."""
 
-    def __init__(
-        self, path: Path | None, payload: dict, state: dict, deadline: float | None = None
-    ):
-        self.path = path
-        self.deadline = deadline
+    def __init__(self, payload: dict, state: dict):
         self.base = {
             **ev.session_fields(payload),
             "session_id": state["session_id"],
@@ -343,15 +384,9 @@ class _Writer:
             )
         )
 
-    def flush(self) -> None:
+    def take(self) -> list[dict]:
         held, self.held = self.held, []
-        for entry in held:
-            limit = self.deadline
-            wait = ev.LOCK_WAIT if limit is None else min(ev.LOCK_WAIT, _left(limit))
-            try:
-                ev.append(entry, self.path, wait=wait)
-            except Exception as err:  # noqa: BLE001 - a record that cannot be kept changes nothing
-                _say(f"event log: {err}")
+        return held
 
 
 def _block_text(blocks: int, failures: list, changed: list, record: dict, state: dict) -> str:
@@ -480,13 +515,19 @@ def _stop(
         return ""  # no start to judge from: unchecked
     if not isinstance(state, dict) or state.get("v") != 1:
         return ""
+    if state.get("outbox"):  # a Stop ended between its two saves: its events first
+        left = _drain(state.pop("outbox"), events, deadline)
+        if left:
+            state["outbox"] = left
+        # if this save fails, the outbox stays on disk and is written again (the log drops repeats)
+        _write_state(path, state, deadline)
     if state.get("prompt_id") != payload["prompt_id"]:
         return ""
     if overlapped(started, state.get("stop_done")):
         return ""  # another Stop of this conversation ran meanwhile: it has answered
     root = Path(state["root"])
     state["stop_seq"] = int(state.get("stop_seq", 0)) + 1
-    write = _Writer(events, payload, state, deadline)
+    write = _Writer(payload, state)
     mine = [ev.path_of(events), path]  # faildex's own files, kept out of a failure state
     failed: dict = state.setdefault("failed", {})
     changed: dict = state.setdefault("changed", {})
@@ -497,14 +538,24 @@ def _stop(
         return _write_state(path, state, deadline)
 
     def finish() -> bool:
-        """Save the state; only then write this Stop's events; then mark its end and save
-        again (a Stop that began before the mark overlapped this one). False, with no
-        event written, when the state could not be saved."""
+        """Save the state with this Stop's events in `outbox` and a provisional end mark
+        (a Stop that began before the mark overlapped this one); only then write the
+        events; then set the end mark and save again without them. False, with no event
+        written, when the first save fails. A failed second save leaves the outbox and
+        the provisional mark on disk: the next hook writes the events again (the log
+        drops repeats), and the mark still covers a Stop that began before it."""
+        outbox = state.pop("outbox", []) + write.take()
+        if outbox:
+            state["outbox"] = outbox
+        state["stop_done"] = list(clock())
         if not save():
             return False
-        write.flush()
+        left = _drain(state.pop("outbox", []), events, deadline)
+        if left:
+            state["outbox"] = left
         state["stop_done"] = list(clock())
-        save()
+        if not save():
+            _say("state: the end of this Stop could not be saved; the next hook finishes it")
         return True
 
     def release(escaped: list, released: list) -> str:
@@ -741,7 +792,7 @@ def respond(
             return ""
         name = payload.get("hook_event_name")
         if name == UPS:
-            return prompt_submit(payload, state_home=state_home, trust=trust)
+            return prompt_submit(payload, state_home=state_home, trust=trust, events=events)
         if name == STOP:
             return stop(
                 payload,

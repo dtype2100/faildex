@@ -567,18 +567,20 @@ def test_past_the_deadline_nothing_waits_for_a_lock(repo, tmp_path):
 
     log = tmp_path / "events.jsonl"
     state = {"session_id": "s", "prompt_id": "p", "stop_seq": 1, "project": "x" * 12}
-    write = gatehook._Writer(log, {}, state, deadline=time.monotonic() - 1)
+    write = gatehook._Writer({}, state)
     lock = tmp_path / "state.lock"
     with held(ev.lock_beside(log)), held(lock):
         started = time.monotonic()
         write("gate_failed", "readme", None)
-        write.flush()
+        outbox = write.take()
+        left = gatehook._drain(outbox, log, time.monotonic() - 1)
         kept = failstate.record_failure(
             repo, failstate.failure_ref("s", "p", "g"), "2026-12-06T00:00:00Z",
             lock=lock, deadline=time.monotonic() - 1,
         )
         assert time.monotonic() - started < 1
     assert kept["ref"] is None and not log.exists()
+    assert left == outbox  # not written: kept for the next hook, which writes it
 
 
 COUNTING_FAIL = """# gate: fails the same way every time, counting its runs in argv[1]; the
@@ -1122,6 +1124,79 @@ def test_events_are_written_only_once_the_state_is_saved(session, repo, monkeypa
 
 
 # Review round 3 ------------------------------------------------------------------------------
+
+
+class Died(BaseException):
+    """The hook process ending at that very point (killed, or the user stopped it)."""
+
+
+def _unique(name):
+    return len({e["event_id"] for e in events() if e["event"] == name})
+
+
+def _after_a_block_cut_short(session, repo, monkeypatch, where):
+    """Block once with the Stop cut short at `where`; then return a clock mark from
+    before that Stop (an overlapping Stop would carry it)."""
+    from faildex import events as ev
+
+    session.prompt()
+    session.readme("BAD\n")
+    before = _clock()
+    real_write, real_append = gatehook._write_state, ev.append
+    saves = []
+
+    def write_state(*args, **kwargs):
+        saves.append(1)
+        if where == "second save fails" and len(saves) == 2:
+            return False
+        if where == "dies before the second save" and len(saves) == 2:
+            raise Died
+        return real_write(*args, **kwargs)
+
+    def append(*args, **kwargs):
+        if where == "dies before the events":
+            raise Died
+        return real_append(*args, **kwargs)
+
+    monkeypatch.setattr(gatehook, "_write_state", write_state)
+    monkeypatch.setattr(ev, "append", append)
+    try:
+        out = gatehook.stop(payload("Stop", repo))
+        assert json.loads(out)["decision"] == "block"
+    except Died:
+        pass
+    monkeypatch.setattr(gatehook, "_write_state", real_write)
+    monkeypatch.setattr(ev, "append", real_append)
+    return before
+
+
+@pytest.mark.parametrize(
+    "where", ["second save fails", "dies before the events", "dies before the second save"]
+)
+def test_a_stop_cut_short_loses_no_event_and_counts_none_twice(session, repo, monkeypatch, where):
+    before = _after_a_block_cut_short(session, repo, monkeypatch, where)
+    # a Stop that overlapped the cut-short one: steps back, writes nothing
+    assert gatehook.stop(payload("Stop", repo), started=before) == ""
+    assert _unique("gate_escaped") == 0
+    # the next Stop, nothing changed: lets go as escaped
+    assert "left as escaped (unchanged)" in session.stop()["systemMessage"]
+    assert _unique("gate_failed") == 1 and _unique("gate_escaped") == 1
+    seen = {}
+    for e in events():
+        if "stop_seq" in e:
+            seen[e["event_id"]] = (e["event"], e["stop_seq"], e["event_seq"])
+    assert sorted(seen.values(), key=lambda t: (t[1], t[2])) == [
+        ("gate_failed", 1, 1), ("gate_escaped", 2, 1)
+    ]
+    state = json.loads(gatehook.state_path("sess-gate").read_text(encoding="utf-8"))
+    assert not state.get("outbox")
+
+
+def test_the_next_instruction_writes_what_a_cut_short_stop_left(session, repo, monkeypatch):
+    _after_a_block_cut_short(session, repo, monkeypatch, "dies before the events")
+    assert _unique("gate_failed") == 0
+    session.prompt("prompt-2")
+    assert _unique("gate_failed") == 1
 
 
 MARKS_THEN_CHECKS = """# gate: leaves a mark outside the project, then checks README.md
