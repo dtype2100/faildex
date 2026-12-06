@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import json
+import os
 import re
 import unicodedata
 from collections import defaultdict
@@ -111,25 +113,61 @@ def transcript_folder(folder: Path) -> Path:
     return Path.home() / ".claude" / "projects" / name
 
 
-def _folders(cwd: Path) -> list[Path]:
-    found = []
+def _places(cwd: Path) -> list[tuple[Path, Path]]:
+    """(working folder, its transcript folder) for this folder, its real path and its
+    repository's top folder."""
+    found: list[tuple[Path, Path]] = []
     for folder in (cwd, cwd.resolve(), fp.toplevel(cwd)):
         if folder is None:
             continue
-        where = transcript_folder(folder)
+        place = (Path(folder).resolve(), transcript_folder(folder))
+        if place not in found:
+            found.append(place)
+    return found
+
+
+def _folders(cwd: Path) -> list[Path]:
+    found: list[Path] = []
+    for _, where in _places(cwd):
         if where not in found:
             found.append(where)
     return found
 
 
+def held_in(path: Path) -> Path | None:
+    """The working folder a transcript's conversation was held in: the `cwd` Claude Code
+    writes on its message lines (the first one found), as a real path."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                folder = row.get("cwd") if isinstance(row, dict) else None
+                if isinstance(folder, str) and folder:
+                    return Path(folder).resolve()
+    except OSError:
+        return None
+    return None
+
+
+def _same(a: Path | None, b: Path) -> bool:
+    return a is not None and os.path.normcase(str(a)) == os.path.normcase(str(b))
+
+
 def newest_transcript(cwd: Path) -> Path | None:
-    """The newest top-level transcript (by modification time) of this folder's project."""
+    """The newest top-level transcript (by modification time) of a conversation held in
+    this folder (or its repository's top folder). Two folders can share a transcript
+    folder (`project.a` and `project_a` both become `project-a`), so a transcript counts
+    only when the working folder written in it is the folder it was looked up for."""
     files = []
-    for folder in _folders(cwd):
+    for folder, where in _places(cwd):
         try:
-            files += [p for p in folder.glob("*.jsonl") if p.is_file()]
+            found = [p for p in where.glob("*.jsonl") if p.is_file()]
         except OSError:
             continue
+        files += [p for p in found if p not in files and _same(held_in(p), folder)]
     if not files:
         return None
     return max(files, key=lambda p: (p.stat().st_mtime, str(p)))
@@ -348,16 +386,17 @@ def finding_text(events: list[dict], key: str, first: str | None = None) -> str 
 
 def _project_gates(root: Path | None):
     """(project hash, {gate id: Gate} of this project's gate file, the trust record), or
-    None outside a repository or without a readable gate file."""
+    None outside a repository. A gate file that is gone or not valid defines no gate: the
+    project is still known, so its adopted gates show as changed, not as unchecked."""
     if root is None:
         return None
     from faildex import gate as gates
 
     try:
-        defined = gates.load(root)
-    except (OSError, gates.GateFileError):
-        return None
-    return fp.project_hash(root), {gate.id: gate for gate in defined}, gates.read_trust()
+        defined = {gate.id: gate for gate in gates.load(root)}
+    except (OSError, ValueError):
+        defined = {}
+    return fp.project_hash(root), defined, gates.read_trust()
 
 
 def _proposed(root: Path | None, here) -> dict[str, list[str]]:

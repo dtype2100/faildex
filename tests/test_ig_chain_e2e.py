@@ -139,9 +139,17 @@ def test_a_finding_said_twice_becomes_an_adopted_gate_that_blocks_the_third_time
         assert code == 0, out
         return out
 
+    def held_here(path):
+        """Claude Code writes the working folder (`cwd`) on each message line."""
+        rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x]
+        for row in rows:
+            if row.get("type") in ("user", "assistant"):
+                row["cwd"] = str(root)
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
     # Instructions 1 and 2: no gate yet, so the hooks say nothing; the person corrects both.
     lines = [prompt("update the readme", "p1", ts="2026-12-01T09:00:00.000Z"), bash("ls")]
-    claude(logs / f"{SESSION}.jsonl", SESSION, lines)
+    held_here(claude(logs / f"{SESSION}.jsonl", SESSION, lines))
     assert run.send("UserPromptSubmit", "p1") is None
     run.readme("BAD\n")
     assert run.send("Stop", "p1") is None
@@ -150,7 +158,7 @@ def test_a_finding_said_twice_becomes_an_adopted_gate_that_blocks_the_third_time
     run.readme("fixed\n")
 
     lines += [prompt("now the intro", "p2", ts="2026-12-02T09:00:00.000Z"), bash("ls")]
-    claude(logs / f"{SESSION}.jsonl", SESSION, lines)
+    held_here(claude(logs / f"{SESSION}.jsonl", SESSION, lines))
     assert run.send("UserPromptSubmit", "p2") is None
     run.readme("BAD once more\n")
     assert run.send("Stop", "p2") is None

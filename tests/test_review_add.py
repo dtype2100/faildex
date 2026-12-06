@@ -192,6 +192,17 @@ def transcripts_for(folder: Path) -> Path:
     return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(folder))
 
 
+def with_cwd(path: Path, folder: Path) -> Path:
+    """Give every message line of a synthetic transcript the working folder Claude Code
+    writes on it (`cwd`)."""
+    rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x]
+    for row in rows:
+        if row.get("type") in ("user", "assistant"):
+            row["cwd"] = str(folder)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return path
+
+
 def two_sessions(folder: Path) -> None:
     where = transcripts_for(folder)
     old = claude(
@@ -208,6 +219,8 @@ def two_sessions(folder: Path) -> None:
             prompt("that is wrong again", "p2", ts="2026-12-02T09:00:00.000Z"),
         ],
     )
+    with_cwd(old, folder)
+    with_cwd(new, folder)
     os.utime(old, (1_000_000, 1_000_000))
     os.utime(new, (2_000_000, 2_000_000))
 
@@ -412,3 +425,32 @@ def test_finding_refs_past_200_lose_only_the_oldest_and_failures_stay(tmp_path, 
 
 def finding_ref_of(event: dict) -> str:
     return f"refs/faildex/findings/{event['findings'][0]['key']}/{event['state_commit'][:12]}"
+
+
+# Q4: a conversation counts only for the folder it was held in ------------------------------
+
+
+def test_current_skips_a_conversation_of_another_folder_with_the_same_transcript_name(
+    tmp_path, monkeypatch, capsys
+):
+    dotted, underscored, dashed = (tmp_path / n for n in ("project.a", "project_a", "project-a"))
+    for folder in (dotted, underscored, dashed):
+        folder.mkdir()
+    where = transcripts_for(dotted.resolve())
+    assert where == transcripts_for(underscored.resolve()) == transcripts_for(dashed.resolve())
+    mine = with_cwd(claude(where / "mine.jsonl", "mine", [prompt("in the dotted one", "d1")]),
+                    dotted.resolve())
+    theirs = with_cwd(claude(where / "theirs.jsonl", "theirs", [prompt("elsewhere", "u1")]),
+                      underscored.resolve())
+    os.utime(mine, (1_000_000, 1_000_000))
+    os.utime(theirs, (2_000_000, 2_000_000))  # the newest file is the other folder's
+    monkeypatch.chdir(dotted)
+    assert add(capsys, "--human", "--current", "--finding", "x")[0] == 0
+    assert lines()[-1]["intent"] == "claude-code:mine:d1"
+    monkeypatch.chdir(underscored)
+    assert add(capsys, "--human", "--current", "--finding", "x")[0] == 0
+    assert lines()[-1]["intent"] == "claude-code:theirs:u1"
+    monkeypatch.chdir(dashed)  # no conversation was held here
+    count = len(lines())
+    code, out = add(capsys, "--human", "--current", "--finding", "x")
+    assert code == 1 and "--intent" in out and len(lines()) == count

@@ -222,3 +222,24 @@ def test_gate_adopt_shows_the_same_words_as_findings(tmp_path, capsys, monkeypat
     monkeypatch.chdir(root)
     main(["gate", "adopt", "example", "--events", str(log)])
     assert f"from finding {KEY}: Early words" in capsys.readouterr().out
+
+
+# Q3: in its own repository, a gate file that is gone or broken means no gate runs ---------
+
+
+@pytest.mark.parametrize("damage", ["deleted", "broken"])
+def test_an_adopted_gate_whose_gate_file_is_gone_or_broken_is_changed(
+    tmp_path, capsys, monkeypatch, damage
+):
+    from faildex import gate as gates
+
+    root, log, store = adopted_repo(tmp_path, monkeypatch, capsys)
+    target = root / gates.GATES_FILE
+    if damage == "deleted":
+        target.unlink()
+    else:
+        target.write_text("{not json", encoding="utf-8")
+    row = as_json(capsys, store, log)[KEY]
+    assert row["gate"]["state"] == "changed" and row["gate"]["checked"] is True
+    assert row["candidate"] and not row["gap"]
+    assert "changed since adoption" in findings(capsys, store, log)[1]
