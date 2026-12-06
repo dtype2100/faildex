@@ -977,6 +977,10 @@ def _check_intent_options(args: argparse.Namespace, parser: argparse.ArgumentPar
         parser.error(t("err.intent_events", action=args.action))
     if args.action != "recent" and args.claude is not None:
         parser.error(t("err.intent_claude", action=args.action))
+    if args.action == "show" and args.top is not None:
+        parser.error(t("err.intent_option", option="--top", action=args.action))
+    if args.action == "recent" and args.store is not None:
+        parser.error(t("err.intent_option", option="--store", action=args.action))
 
 
 def _say(text: str) -> None:
@@ -1022,12 +1026,12 @@ def _intent(args: argparse.Namespace) -> int:
         folder = args.claude or intents.project_folder()
         path = intents.latest_log(folder)  # only a log that ran in this folder
         if path is None:
-            print(t("err.prefix", message=t("intent.no_log", path=_display_store_path(folder))))
+            _say(t("err.prefix", message=t("intent.no_log", path=_display_store_path(folder))))
             return 1
         _say(intents.render_recent(path, intents.recent(path, args.top or 5)))
         return 0
     if args.events is not None and not args.events.is_file():
-        print(t("err.prefix", message=t("err.not_found", paths=args.events)))
+        _say(t("err.prefix", message=t("err.not_found", paths=args.events)))
         return 1
     db = _open(args)
     if db is None:
@@ -1040,9 +1044,9 @@ def _intent(args: argparse.Namespace) -> int:
         found = intents.chain(db, args.id)
         if found is None:
             if not intents.has_intents(db):
-                print(t("intent.none_recorded"))
+                _say(t("intent.none_recorded"))
                 return 0
-            print(t("err.prefix", message=t("intent.no_such", id=args.id)))
+            _say(t("err.prefix", message=t("intent.no_such", id=args.id)))
             return 1
     finally:
         db.close()

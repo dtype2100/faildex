@@ -27,12 +27,24 @@ import re
 from pathlib import Path
 
 from faildex.insight import RECOVERY_HOPS
+from faildex.normalize import EQUALS_PATTERN, EQUALS_SIG, NOMATCH_PATTERN, NOMATCH_SIG
 
 STYLES = ("in", "on", "out", "unknown")
+NOMATCH_RE = NOMATCH_PATTERN
+EQUALS_RE = EQUALS_PATTERN
+_SHELL = {"nomatch": NOMATCH_RE, "equals": EQUALS_RE}
 STATUSES = ("caught", "escaped", "pending")
 
 # One query for the whole chain: each step is collected before the next starts, so the
 # steps never multiply each other's rows.
+#
+# A failed call's other sessions are counted as the notice after a failed call counts
+# them (`hook._precedent`, from `insight.failures`): the same failure key of the same
+# command, or of any command for an error of the shell itself (`normalize.shell_sig`,
+# older signatures included) or a call with no command; every session but the call's own
+# and its subagents. One got past it when a later call of that failed call's command, within
+# RECOVERY_HOPS calls, succeeded, neither line compound and the success not dated before
+# the failure (parallel calls: a result may come back before an earlier call's).
 CHAIN = f"""
 MATCH (i:Intent {{id: $id}})
 OPTIONAL MATCH (i)-[:WORKED_IN]->(l:LoopStyle)
@@ -41,10 +53,18 @@ OPTIONAL MATCH (c:Call)-[:DURING]->(i)
 OPTIONAL MATCH (s:Session)-[:HAS_CALL]->(c)
 OPTIONAL MATCH (c)-[:RAN]->(k:Command)
 OPTIONAL MATCH (c)-[:FAILED_WITH]->(e:ErrorSig)
-OPTIONAL MATCH (os:Session)-[:HAS_CALL]->(oc:Call)-[:FAILED_WITH]->(e)
-WHERE os.id <> s.id AND (oc)-[:RAN]->(k) AND coalesce(oc.compound, false) = false
-OPTIONAL MATCH (oc)-[:NEXT*1..{RECOVERY_HOPS}]->(g:Call {{ok: true}})-[:RAN]->(k)
-WHERE coalesce(g.compound, false) = false
+WITH i, loop, c, s, k, e,
+     CASE WHEN e.sig =~ $nomatch THEN 'nomatch' WHEN e.sig =~ $equals THEN 'equals' END AS shell
+OPTIONAL MATCH (oe:ErrorSig)
+WHERE oe.sig = e.sig OR (shell = 'nomatch' AND oe.sig =~ $nomatch)
+   OR (shell = 'equals' AND oe.sig =~ $equals)
+OPTIONAL MATCH (os:Session)-[:HAS_CALL]->(oc:Call)-[:FAILED_WITH]->(oe)
+WHERE os.id <> s.id AND NOT os.id STARTS WITH (s.id + '/agent-')
+  AND (shell IS NOT NULL OR k IS NULL OR (oc)-[:RAN]->(k))
+OPTIONAL MATCH (oc)-[:RAN]->(ok:Command)
+OPTIONAL MATCH (oc)-[:NEXT*1..{RECOVERY_HOPS}]->(g:Call {{ok: true}})-[:RAN]->(ok)
+WHERE coalesce(oc.compound, false) = false AND coalesce(g.compound, false) = false
+  AND (oc.ts IS NULL OR g.ts IS NULL OR g.ts >= oc.ts)
 WITH i, loop, c, k, e, count(DISTINCT os) AS others,
      count(DISTINCT CASE WHEN g IS NULL THEN NULL ELSE os.id END) AS recovered
 WITH i, loop, collect({{id: c.id, ts: c.ts, tool: c.tool, command: k.template, sig: e.sig,
@@ -99,12 +119,16 @@ ORDER BY ts DESC, id DESC
 _ANY = "MATCH (i:Intent) RETURN count(i) AS n"
 
 # Repeats (plan S12): a command failure is counted per session, a gate failure and a
-# finding per instruction; seen = how many, repeats = those after the first.
+# finding per instruction; seen = how many, repeats = those after the first. An error of
+# the shell itself is one failure whatever the command, told as zsh's, as the notice
+# after a failed call and `faildex check` tell it.
 _COMMAND_REPEATS = """
 MATCH (s:Session)-[:HAS_CALL]->(c:Call)-[:FAILED_WITH]->(e:ErrorSig)
 OPTIONAL MATCH (c)-[:RAN]->(k:Command)
-WITH coalesce(k.template, c.tool) AS command, e.sig AS sig,
-     count(DISTINCT s) AS seen, min(c.ts) AS first
+WITH s, c, k, e.sig AS raw,
+     CASE WHEN e.sig =~ $nomatch THEN $nomatch_sig WHEN e.sig =~ $equals THEN $equals_sig END AS shell
+WITH CASE WHEN shell IS NULL THEN coalesce(k.template, c.tool) ELSE 'zsh' END AS command,
+     coalesce(shell, raw) AS sig, count(DISTINCT s) AS seen, min(c.ts) AS first
 RETURN command, sig, seen, first
 """
 
@@ -116,7 +140,8 @@ WITH g, e.sig AS sig, count(DISTINCT i) AS seen, min(i.ts) AS first,
      sum(CASE WHEN gf.status = 'caught' THEN 1 ELSE 0 END) AS caught,
      sum(CASE WHEN gf.status = 'escaped' THEN 1 ELSE 0 END) AS escaped,
      sum(CASE WHEN gf.status = 'pending' THEN 1 ELSE 0 END) AS pending
-RETURN g.id AS gate_key, g.name AS gate, sig, seen, first, caught, escaped, pending
+RETURN g.id AS gate_key, g.name AS gate, g.project AS project, sig, seen, first, caught,
+       escaped, pending
 """
 
 _FINDING_REPEATS = """
@@ -129,8 +154,10 @@ RETURN f.id AS key, f.first_seen AS first, seen, human,
        collect({key: g.id, name: g.name, project: g.project}) AS adopted
 """
 
+# The calls `faildex report` counts: dated ones (it tells the undated apart).
 _LOOP_CALLS = """
-MATCH (c:Call)
+MATCH (:Session)-[:HAS_CALL]->(c:Call)
+WHERE c.ts IS NOT NULL
 RETURN coalesce(c.loop, 'unknown') AS loop, count(c) AS calls,
        sum(CASE WHEN c.ok THEN 0 ELSE 1 END) AS failed
 """
@@ -182,7 +209,7 @@ def gate_labels(gates: list[dict]) -> dict[str, str]:
 def chain(db, intent_id: str) -> dict | None:
     """The chain of one failed instruction, from one query; None when the store has no
     instruction of that id."""
-    rows = list(db.execute(CHAIN, {"id": intent_id}))
+    rows = list(db.execute(CHAIN, {"id": intent_id, **_SHELL}))
     if not rows:
         return None
     row = rows[0]
@@ -240,14 +267,19 @@ def repeats(db) -> list[dict]:
     """One row per failure key: kind, unit, key, first (day), seen, repeats, and the
     counts of its kind. Sorted by repeats, most first."""
     rows = []
-    for row in db.execute(_COMMAND_REPEATS):
+    shell = {**_SHELL, "nomatch_sig": NOMATCH_SIG, "equals_sig": EQUALS_SIG}
+    for row in db.execute(_COMMAND_REPEATS, shell):
         rows.append(
             {"kind": "command", "unit": "session", "key": f"{row['command']}: {row['sig']}",
              "first": (row["first"] or "")[:10], "seen": row["seen"]}
         )
-    for row in db.execute(_GATE_REPEATS):
+    gate_rows = list(db.execute(_GATE_REPEATS))
+    gates = {r["gate_key"]: {"key": r["gate_key"], "name": r["gate"], "project": r["project"]}
+             for r in gate_rows}
+    labels = gate_labels(list(gates.values()))
+    for row in gate_rows:
         rows.append(
-            {"kind": "gate", "unit": "instruction", "key": f"{row['gate']}: {row['sig']}",
+            {"kind": "gate", "unit": "instruction", "key": f"{labels[row['gate_key']]}: {row['sig']}",
              "gate_key": row["gate_key"], "first": (row["first"] or "")[:10], "seen": row["seen"],
              "caught": row["caught"], "escaped": row["escaped"], "pending": row["pending"]}
         )
@@ -264,7 +296,8 @@ def repeats(db) -> list[dict]:
     order = {"gate": 0, "finding": 1, "command": 2}
     for row in rows:
         row["repeats"] = max(row["seen"] - 1, 0)
-    rows.sort(key=lambda r: (-r["repeats"], order[r["kind"]], r["first"], r["key"]))
+    rows.sort(key=lambda r: (-r["repeats"], order[r["kind"]], r["first"], r["key"],
+                             r.get("gate_key") or ""))
     return rows
 
 
@@ -292,8 +325,19 @@ def project_folder(cwd: str | Path | None = None) -> Path:
     return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
-def _same_folder(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+def same_folder(a: str | Path, b: str | Path) -> bool:
+    """Whether two paths name one folder: the same file on disk when both exist (a
+    folder named in another case on macOS, a link), else the same resolved path. A path
+    that cannot be one (a NUL in it) is no folder."""
+    try:
+        if os.path.exists(a) and os.path.exists(b):
+            return os.path.samefile(a, b)
+    except (OSError, ValueError):
+        pass
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except (OSError, ValueError):
+        return False
 
 
 def ran_in(path: Path, folder: str | Path) -> bool:
@@ -309,8 +353,8 @@ def ran_in(path: Path, folder: str | Path) -> bool:
                 except (ValueError, RecursionError, AttributeError):
                     continue
                 if isinstance(cwd, str) and cwd:
-                    return _same_folder(cwd, str(folder))
-    except OSError:
+                    return same_folder(cwd, str(folder))
+    except (OSError, ValueError):
         return False
     return False
 

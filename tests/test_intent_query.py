@@ -800,6 +800,230 @@ def test_the_mcp_help_names_the_intent_tool():
         assert "intent" in CATALOG[lang]["cmd.mcp"] and "intent" in CATALOG[lang]["about.mcp"]
 
 
+# --- review round 2 ----------------------------------------------------------------
+
+CAT_ERR = "cat: missing.txt: No such file or directory"
+GLOB_ERR = "(eval):1: no matches found: *.md"
+
+
+def _other_sessions(out: str) -> list[tuple[int, int]]:
+    """(failed in, got past it in) of each failed call `intent show` printed, in order."""
+    found = re.findall(r"other sessions: failed in (\d+), got past it in (\d+)|other sessions: no record", out)
+    return [(int(a), int(b)) if a else (0, 0) for a, b in found]
+
+
+def _count_store(tmp_path: Path) -> Path:
+    """p1 failed `cat missing.txt` and hit a glob that matched nothing; other sessions:
+    - `a` failed `cat` and then ran it fine (a recovery),
+    - `b` failed `cat`, and a later call of `cat` whose result came back first succeeded
+      (parallel calls: no recovery, its result is dated before the failure),
+    - `c` failed `cat` inside a compound line (a failure, but it proves no recovery),
+    - `d` hit the same glob error with another command and then ran it fine (a shell
+      error is one failure whatever the command),
+    - the current session's own subagent failed `cat` too (not another session)."""
+    logs = tmp_path / "logs"
+    claude(logs / f"{SESSION}.jsonl", SESSION,
+           [prompt("go", "p1"), bash("cat missing.txt", CAT_ERR), bash("ls *.md", GLOB_ERR)],
+           day="2026-12-06")
+    claude(logs / SESSION / "subagents" / "agent-x1.jsonl", SESSION, [bash("cat missing.txt", CAT_ERR)],
+           agent_id="x1", day="2026-12-06")
+    claude(logs / "a.jsonl", "a", [bash("cat missing.txt", CAT_ERR), bash("cat missing.txt")], day="2026-12-01")
+    claude(logs / "b.jsonl", "b",
+           [bash("cat missing.txt", CAT_ERR, ts="2026-12-02T09:02:00.000Z"),
+            bash("cat missing.txt", ts="2026-12-02T09:01:00.000Z")], day="2026-12-02")
+    claude(logs / "c.jsonl", "c", [bash("cat missing.txt && ls", CAT_ERR), bash("cat missing.txt")],
+           day="2026-12-03")
+    claude(logs / "d.jsonl", "d", [bash("rm *.md", GLOB_ERR), bash("rm -f x")], day="2026-12-04")
+    store = tmp_path / "store"
+    _ingest("--claude", logs, "--store", store)
+    return store
+
+
+def test_a_success_whose_result_came_back_first_is_no_recovery(tmp_path, capsys):
+    logs = tmp_path / "logs"
+    claude(logs / f"{SESSION}.jsonl", SESSION, [prompt("go", "p1"), bash("cat missing.txt", CAT_ERR)],
+           day="2026-12-06")
+    claude(logs / "b.jsonl", "b",
+           [bash("cat missing.txt", CAT_ERR, ts="2026-12-02T09:02:00.000Z"),
+            bash("cat missing.txt", ts="2026-12-02T09:01:00.000Z")], day="2026-12-02")
+    store = tmp_path / "store"
+    _ingest("--claude", logs, "--store", store)
+    code, out = _run(capsys, "intent", "show", intent("p1"), "--store", store)
+    assert code == 0 and _other_sessions(out) == [(1, 0)]
+
+
+def test_intent_show_and_repeats_count_as_the_notice_does(tmp_path, capsys):
+    """The same store, the same failure keys: `intent show` and `report --repeats` give the
+    numbers the notice after a failed call (`hook._precedent`, from `insight.failures`)
+    gives. Where the definitions differ on purpose:
+    - "other sessions" are every session but the instruction's own and its subagents,
+      later ones too; the notice, built when the call failed, knew only earlier ones;
+    - "got past it" counts sessions; the notice's recovered counts failed calls;
+    - `report --repeats` counts every session, the instruction's own included."""
+    from faildex.adapters.claude_code import failed_call
+    from faildex.hook import _precedent
+    from faildex.insight import failures
+    from faildex.normalize import NOMATCH_SIG
+    from faildex.store import open_store
+
+    store = _count_store(tmp_path)
+    code, out = _run(capsys, "intent", "show", intent("p1"), "--store", store)
+    assert code == 0
+    db = open_store(store)
+    try:
+        want = []
+        for line in ("cat missing.txt", "ls *.md"):
+            record = failed_call(line, "Exit code 1\n" + (CAT_ERR if line.startswith("cat") else GLOB_ERR),
+                                 SESSION)
+            item = _precedent(db, record, 1)
+            own = lambda key: key == SESSION or key.startswith(f"{SESSION}/agent-")
+            want.append((len(item.sessions), len({s for s in item.session_fixes if not own(s)})))
+        cat_sig = failed_call("cat missing.txt", "Exit code 1\n" + CAT_ERR).error_sig
+        every = {"cat": failures(db, "cat")[cat_sig], "zsh": failures(db)[NOMATCH_SIG]}
+    finally:
+        db.close()
+    # a, b and c failed cat and a got past it; d hit the glob and got past it with rm.
+    assert want == [(3, 1), (1, 1)]
+    assert _other_sessions(out) == want
+    code, out = _run(capsys, "report", "--repeats", "--all", "--store", store)
+    rows = {line.split("  ")[-1].split("  [")[0].strip(): line.split() for line in out.splitlines()[1:-1]}
+    assert rows[f"cat: {cat_sig}"][3] == str(len(every["cat"].sessions))  # every session
+    assert rows[f"zsh: {NOMATCH_SIG}"][3] == str(len(every["zsh"].sessions))
+
+
+def test_by_loop_counts_the_calls_report_counts(tmp_path):
+    """`report` counts dated calls only (an undated one is told apart); `--by-loop`, the
+    same calls, so its sample adds up to the report's."""
+    from faildex.report import agents
+    from faildex.store import open_store
+
+    logs = tmp_path / "logs"
+    path = claude(logs / f"{SESSION}.jsonl", SESSION,
+                  [prompt("go", "p1"), bash("cat missing.txt", CAT_ERR), bash("ls"), bash("pwd", "boom")],
+                  day="2026-12-06")
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for line in lines[-2:]:  # the last call (its use and its result) has no time
+        line.pop("timestamp", None)
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    store = tmp_path / "store"
+    _ingest("--claude", logs, "--store", store)
+    db = open_store(store)
+    try:
+        undated = next(iter(db.execute("MATCH (c:Call) WHERE c.ts IS NULL RETURN count(c) AS n")))["n"]
+        reported = [sum(v[n] for v in agents(db).values()) for n in (1, 2)]
+        looped = intents.by_loop(db)
+    finally:
+        db.close()
+    assert undated == 1
+    assert [sum(r[k] for r in looped.values()) for k in ("calls", "failed")] == reported
+
+
+def test_earlier_gate_failures_are_the_index_s_earlier_records(tmp_path, capsys):
+    """`intent show`'s earlier instructions with the same gate failure are the records the
+    Stop hook's index keeps for that gate and signature, before the instruction (the index
+    keeps the latest GATE_RECORDS of them; here fewer)."""
+    from faildex.index import gate_records
+    from faildex.store import open_store
+
+    events = [failed(1, ts(1), "pa", 1, 1), failed(2, ts(1), "pb", 1, 1), failed(3, ts(2), "pc", 1, 1),
+              {**failed(4, ts(1), "pz", 1, 1), "project": OTHER_PROJECT}]
+    store = tmp_path / "store"
+    _ingest("--events", write(tmp_path / "e.jsonl", events), "--store", store)
+    db = open_store(store)
+    try:
+        records = gate_records(db)["a1b2c3d4e5f6:readme-ko"][SIG]
+    finally:
+        db.close()
+    for prompt_id in ("pa", "pb", "pc"):
+        mine = next(r for r in records if r["intent"] == intent(prompt_id))
+        earlier = [r for r in records if (r["ts"], r["intent"]) < (mine["ts"], mine["intent"])]
+        _, out = _run(capsys, "intent", "show", intent(prompt_id), "--store", store)
+        assert f"earlier instructions with the same failure: {len(earlier)}" in out, prompt_id
+
+
+@pytest.mark.parametrize(
+    "sig",
+    ["no matches found: <glob>", "(eval):1: no matches found: *.py", "zsh:<n>: no matches found: <path>*",
+     "ZSH:3: No Matches Found: x", "=<word> not found", "(eval):1: ==== not found", "zsh: =x not found",
+     "no matches found", "cat: x: no such file", "(eval):1: ==== not found extra"],
+)
+def test_the_graph_s_shell_error_patterns_agree_with_python_s(tmp_path, sig):
+    import relate
+
+    from faildex.normalize import is_equals_sig, is_nomatch_sig
+
+    db = relate.connect(str(tmp_path / "re"))
+    try:
+        row = next(iter(db.execute(
+            "RETURN $sig =~ $nomatch AS nomatch, $sig =~ $equals AS equals",
+            {"sig": sig, "nomatch": intents.NOMATCH_RE, "equals": intents.EQUALS_RE},
+        )))
+    finally:
+        db.close()
+    assert (row["nomatch"], row["equals"]) == (is_nomatch_sig(sig), is_equals_sig(sig))
+
+
+def test_a_folder_named_in_another_case_is_the_same_folder(tmp_path, capsys, monkeypatch):
+    real = tmp_path / "CaseDir"
+    real.mkdir()
+    if not (tmp_path / "casedir").exists():
+        pytest.skip("this file system tells case apart")
+    shared = tmp_path / "logs"
+    _log_in(shared / "a.jsonl", "case-session", [prompt("x", "k1"), bash("ls")], tmp_path / "casedir",
+            "2026-12-06")
+    monkeypatch.chdir(real)
+    assert intents.same_folder(str(tmp_path / "casedir"), str(real))
+    code, out = _run(capsys, "intent", "recent", "--claude", shared)
+    assert code == 0 and "claude-code:case-session:k1" in out
+
+
+def test_a_log_whose_folder_cannot_be_a_path_is_skipped(tmp_path, capsys, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    shared = tmp_path / "logs"
+    good = _log_in(shared / "a.jsonl", "good-session", [prompt("x", "g1"), bash("ls")], work, "2026-12-05")
+    bad = _log_in(shared / "b.jsonl", "bad-session", [prompt("y", "b1"), bash("ls")], work, "2026-12-06")
+    bad.write_text(bad.read_text(encoding="utf-8").replace(json.dumps(str(work)), json.dumps(f"{work}\x00x")),
+                   encoding="utf-8")
+    os.utime(good, (1_000_000, 1_000_000))
+    os.utime(bad, (2_000_000, 2_000_000))
+    monkeypatch.chdir(work)
+    assert intents.ran_in(bad, work) is False
+    assert intents.same_folder(f"{work}\x00x", str(work)) is False
+    code, out = _run(capsys, "intent", "recent", "--claude", shared)
+    assert code == 0 and "claude-code:good-session:g1" in out
+
+
+def test_gate_failures_of_one_name_in_two_projects_are_two_rows(tmp_path, capsys):
+    other = {"project": OTHER_PROJECT}
+    events = [
+        failed(1, ts(1), "p1", 1, 1), {**failed(2, ts(1, 1), "q1", 1, 1), **other},
+        failed(3, ts(2), "p2", 1, 1), {**failed(4, ts(2, 1), "q2", 1, 1), **other},
+    ]
+    store = tmp_path / "store"
+    _ingest("--events", write(tmp_path / "e.jsonl", events), "--store", store)
+    code, out = _run(capsys, "report", "--repeats", "--store", store)
+    assert code == 0
+    gates = [line for line in out.splitlines() if SIG in line]
+    assert len(gates) == 2
+    # In gate key order, the project hash first in the key.
+    assert f"readme-ko ({OTHER_PROJECT}): {SIG}" in gates[0]
+    assert f"readme-ko (a1b2c3d4e5f6): {SIG}" in gates[1]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["intent", "show", "claude-code:a:b", "--top", "3", "--store", "s"],
+        ["intent", "recent", "--store", "s"],
+    ],
+)
+def test_an_option_the_action_does_not_use_is_a_usage_error(argv):
+    with pytest.raises(SystemExit) as done:
+        main(argv)
+    assert done.value.code == 2
+
+
 def test_the_chain_query_in_the_schema_doc_runs(tmp_path):
     store, _ = _chain_store(tmp_path)
     doc = (REPO / "docs" / "schema.md").read_text(encoding="utf-8")

@@ -207,6 +207,10 @@ _LEGACY_NOMATCH = re.compile(
 # NOMATCH it happens in the shell before any program runs, whatever the program is.
 EQUALS_SIG = "=<word> not found"
 _EQUALS = re.compile(r"^(?:\(eval\)|zsh):(?:<n>:|\d+:)?\s*=\S* not found$", re.IGNORECASE)
+# The same two tests as regular expressions for a graph query (`=~`), so a query pools
+# shell errors as `shell_sig` does, older signatures included (`intents`).
+NOMATCH_PATTERN = f"^{NOMATCH_SIG}$|(?i:{_LEGACY_NOMATCH.pattern}.*)"
+EQUALS_PATTERN = f"^{EQUALS_SIG}$|(?i:{_EQUALS.pattern})"
 # "<file>:<line>:" opens a compiler message or a line of search output; only the
 # first is a failure, and it says so right after the position.
 _LOCATED = re.compile(r"^(?:\S+?\.\w{1,6}[:\-])?\d+[:\-](?:\d+[:\-])?\s*(.*)$")
