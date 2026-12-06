@@ -115,17 +115,31 @@ def _file_path(root: Path, path: str, gate_id: str) -> str:
         or ".." in PurePosixPath(path).parts
     ):
         raise GateFileError(f"{where} must be a normalized path inside the project")
-    top = Path(root).resolve()
-    real = (top / path).resolve()
+    try:
+        top = Path(root).resolve()
+        real = (top / path).resolve()
+        folder = real.is_dir()
+    except (OSError, RuntimeError, ValueError) as err:  # a link loop, among others
+        raise GateFileError(f"{where} cannot be resolved ({err})") from err
     if real != top and top not in real.parents:
         raise GateFileError(f"{where} leads outside the project")
-    if real.is_dir():
+    if folder:
         raise GateFileError(f"{where} is a folder")
     return path
 
 
 def parse(data: object, root: Path) -> list[Gate]:
-    """The gates of a gate file's parsed JSON; GateFileError if anything is wrong."""
+    """The gates of a gate file's parsed JSON; GateFileError if anything is wrong,
+    whatever it is (the Stop hook takes a gate file it cannot read as a changed one)."""
+    try:
+        return _parse(data, root)
+    except GateFileError:
+        raise
+    except Exception as err:
+        raise GateFileError(f"cannot be read ({type(err).__name__}: {err})") from err
+
+
+def _parse(data: object, root: Path) -> list[Gate]:
     if not isinstance(data, dict):
         raise GateFileError("the file must hold a JSON object")
     unknown = set(data) - _FILE_KEYS
@@ -141,7 +155,7 @@ def parse(data: object, root: Path) -> list[Gate]:
         if not isinstance(entry, dict):
             raise GateFileError(f"gate {number} must be an object")
         gate_id = entry.get("id")
-        if not isinstance(gate_id, str) or not _ID.match(gate_id):
+        if not isinstance(gate_id, str) or not _ID.fullmatch(gate_id):
             raise GateFileError(f"gate {number}: id must match {_ID.pattern}")
         if gate_id in seen:
             raise GateFileError(f"gate `{gate_id}` is defined twice")
@@ -166,7 +180,7 @@ def parse(data: object, root: Path) -> list[Gate]:
             if finding is not None:
                 raise GateFileError(f'gate `{gate_id}`: finding goes with origin "finding" only')
         elif origin == "finding":
-            if not isinstance(finding, str) or not _FINDING.match(finding):
+            if not isinstance(finding, str) or not _FINDING.fullmatch(finding):
                 raise GateFileError(f'gate `{gate_id}`: origin "finding" needs a finding key')
         else:
             raise GateFileError(f'gate `{gate_id}`: origin must be "project" or "finding"')
@@ -176,12 +190,19 @@ def parse(data: object, root: Path) -> list[Gate]:
 
 def load(root: Path) -> list[Gate]:
     """The gates of `<root>/faildex-gates.json`. FileNotFoundError when there is none,
-    GateFileError when it is not valid."""
+    GateFileError when it cannot be read or is not valid, whatever the reason."""
     path = Path(root) / GATES_FILE
-    text = path.read_text(encoding="utf-8")
     try:
-        data = json.loads(text)
-    except ValueError as err:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raise
+    except (OSError, RuntimeError, ValueError) as err:
+        raise GateFileError(f"cannot be read ({err})") from err
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as err:
+        raise GateFileError("not UTF-8 text") from err
+    except (ValueError, RecursionError) as err:
         raise GateFileError(f"not valid JSON: {err}") from err
     return parse(data, root)
 
@@ -197,14 +218,17 @@ def spec_hash(gate: Gate) -> str:
     return hashlib.sha256(_canonical(gate.spec())).hexdigest()
 
 
-def trust_hash(gate: Gate, root: Path) -> str:
-    """sha256 of the definition and of each file `files` lists (`missing` when absent)."""
+def trust_hash(gate: Gate, root: Path, deadline: float | None = None) -> str:
+    """sha256 of the definition and of each file `files` lists (`missing` when absent or
+    unreadable). Past `deadline` (time.monotonic): fingerprint.FingerprintError."""
     text = spec_hash(gate)
+    meter = fp.Meter(deadline)
     for path in sorted(gate.files):
+        meter.check()
         target = Path(root) / path
         try:
-            digest = fp.sha256_file(target) if target.is_file() else "missing"
-        except OSError:
+            digest = fp.sha256_file(target, meter) if target.is_file() else "missing"
+        except (OSError, RuntimeError, ValueError):
             digest = "missing"
         text += f"\n{path}\0{digest}"
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -255,6 +279,7 @@ def write_trust(
     path: Path | None = None,
     replay: str | None = None,
     at: str | None = None,
+    wait: float | None = None,
 ) -> dict:
     """Record `trust_sha256` as trusted for (project, gate): no terminal check. `faildex gate
     trust` checks the terminal first; a bench or a test sets up a temporary home with this.
@@ -268,18 +293,21 @@ def write_trust(
         "finding": gate.finding,
         "replay": replay,
     }
-    from faildex.events import lock_beside, locked
+    from faildex.events import LOCK_WAIT, lock_beside, locked
 
-    with locked(lock_beside(target)):
+    with locked(lock_beside(target), LOCK_WAIT if wait is None else wait):
         record = read_trust(target)
         record["version"] = 1
-        record["projects"].setdefault(project, {})[gate.id] = entry
+        if not isinstance(record["projects"].get(project), dict):
+            record["projects"][project] = {}  # damaged: this project's part starts again
+        record["projects"][project][gate.id] = entry
         replace_json(target, record)
     return entry
 
 
 def replace_json(target: Path, data: dict) -> None:
-    """Write `data` to a file beside `target`, then rename it over `target`."""
+    """Write `data` to a file beside `target`, then rename it over `target`. The file is
+    the owner's only (mkstemp makes it 0o600)."""
     import tempfile
 
     handle, tmp = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
