@@ -159,3 +159,55 @@ def test_a_merge_in_progress_cannot_be_fingerprinted(repo):
 
 def test_outside_a_repository(tmp_path):
     assert fp.toplevel(tmp_path) is None
+
+
+# Review round 1 -------------------------------------------------------------------------
+
+
+def test_hashing_stops_once_the_bytes_read_pass_the_cap(tmp_path):
+    path = tmp_path / "big.bin"
+    path.write_bytes(b"x" * (3 << 20))
+    with pytest.raises(fp.FingerprintError, match="MB to hash"):
+        fp.sha256_file(path, fp.Meter(limit=1 << 20))
+
+
+def test_hashing_stops_past_the_deadline(tmp_path):
+    import time
+
+    path = tmp_path / "f.txt"
+    path.write_bytes(b"x")
+    with pytest.raises(fp.FingerprintError, match="too slow"):
+        fp.sha256_file(path, fp.Meter(deadline=time.monotonic() - 1))
+
+
+def test_a_deadline_already_past_gives_no_fingerprint_at_once(repo):
+    import time
+
+    started = time.monotonic()
+    with pytest.raises(fp.FingerprintError, match="too slow"):
+        fp.fingerprint(repo, time.monotonic() - 1)
+    assert time.monotonic() - started < 1
+
+
+def test_more_than_15_seconds_gives_no_fingerprint(repo, monkeypatch):
+    monkeypatch.setattr(fp, "TIMEOUT", 0.0)
+    with pytest.raises(fp.FingerprintError, match="too slow"):
+        fp.fingerprint(repo)
+
+
+def test_the_cap_message_names_the_largest_paths_first(repo, monkeypatch):
+    monkeypatch.setattr(fp, "MAX_BYTES", 10)
+    for name, size in (("a.txt", 20), ("b.txt", 50), ("c.txt", 30), ("d.txt", 40)):
+        (repo / name).write_bytes(b"x" * size)
+    with pytest.raises(fp.FingerprintError) as found:
+        fp.fingerprint(repo)
+    assert found.value.paths == ["b.txt", "d.txt", "c.txt"]
+
+
+@windows
+def test_a_special_file_gives_no_fingerprint(repo):
+    # git lists no untracked FIFO (it is no change); one in a tracked file's place is
+    (repo / "keep.txt").unlink()
+    os.mkfifo(repo / "keep.txt")
+    with pytest.raises(fp.FingerprintError, match="special file"):
+        fp.fingerprint(repo)

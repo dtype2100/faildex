@@ -136,17 +136,43 @@ def _merging(root: Path, deadline: float | None) -> bool:
     return (path if path.is_absolute() else Path(root) / path).exists()
 
 
-def sha256_file(path: Path) -> str:
+class Meter:
+    """What hashing may still spend: time until `deadline` (time.monotonic) and `limit`
+    bytes in all. Checked at every block read, so a file that grows while it is read
+    still stops at the limit."""
+
+    def __init__(self, deadline: float | None = None, limit: int | None = None):
+        self.deadline = deadline
+        self.left = limit
+
+    def check(self) -> None:
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise FingerprintError("too slow")
+
+    def take(self, size: int) -> None:
+        self.check()
+        if self.left is not None:
+            self.left -= size
+            if self.left < 0:
+                raise FingerprintError(f"more than {MAX_BYTES // (1024 * 1024)} MB to hash")
+
+
+def sha256_file(path: Path, meter: Meter | None = None) -> str:
+    """sha256 of a file's bytes; with `meter`, FingerprintError once it runs out."""
     digest = hashlib.sha256()
     with open(path, "rb") as source:
+        if meter is not None:
+            meter.check()
         for block in iter(lambda: source.read(1 << 20), b""):
+            if meter is not None:
+                meter.take(len(block))
             digest.update(block)
     return digest.hexdigest()
 
 
-def mark(path: Path) -> str:
+def mark(path: Path, meter: Meter | None = None) -> str:
     """What is at `path` now (see the module docstring); the link itself, not its target.
-    Raises FingerprintError for a folder or a special file."""
+    Raises FingerprintError for a folder or a special file, or when `meter` runs out."""
     try:
         info = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
@@ -158,7 +184,7 @@ def mark(path: Path) -> str:
     if not stat.S_ISREG(info.st_mode):
         raise FingerprintError("a special file")
     run = "x" if os.name != "nt" and info.st_mode & stat.S_IXUSR else "-"
-    return f"file:{run}:{sha256_file(path)}"
+    return f"file:{run}:{sha256_file(path, meter)}"
 
 
 def _status(root: Path, deadline: float | None) -> list[str]:
@@ -193,7 +219,7 @@ def fingerprint(root: Path, deadline: float | None = None) -> dict:
     if _merging(root, deadline):
         raise FingerprintError("a merge is in progress")
     paths = _status(root, deadline)
-    sizes, problems = 0, {}
+    sizes, problems = {}, {}
     for path in paths:
         try:
             info = os.lstat(root / path)
@@ -204,17 +230,18 @@ def fingerprint(root: Path, deadline: float | None = None) -> dict:
         elif not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
             problems.setdefault("a special file", []).append(path)
         elif stat.S_ISREG(info.st_mode):
-            sizes += info.st_size
+            sizes[path] = info.st_size
     for reason, found in problems.items():
         raise FingerprintError(reason, sorted(found))
-    if sizes > MAX_BYTES:
-        raise FingerprintError(f"more than {MAX_BYTES // (1024 * 1024)} MB to hash", paths[:3])
+    if sum(sizes.values()) > MAX_BYTES:
+        largest = sorted(sizes, key=lambda path: (-sizes[path], path))
+        raise FingerprintError(f"more than {MAX_BYTES // (1024 * 1024)} MB to hash", largest[:3])
+    meter = Meter(deadline, MAX_BYTES)  # the sizes above may grow while they are read
     dirty = {}
     for path in paths:
-        if time.monotonic() > deadline:
-            raise FingerprintError("too slow")
+        meter.check()
         try:
-            dirty[path] = mark(root / path)
+            dirty[path] = mark(root / path, meter)
         except FingerprintError as err:
             raise FingerprintError(err.reason, [path]) from err
         except OSError as err:
