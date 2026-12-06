@@ -560,3 +560,65 @@ def test_the_demo_summary_and_step_10_say_the_scenario_has_a_cache(capsys, lang,
 
     assert words in t("cmd.demo", lang)
     assert "cache" in t("help.gates.10.change", lang) or "캐시" in t("help.gates.10.change", lang)
+
+
+def test_the_readmes_repeat_bench_sentence_is_the_committed_runs():
+    """Review F-7: every number of the README's repeat-bench sentence, in both languages,
+    is counted from the committed runs (and the pilot that chose the tasks)."""
+    import importlib.util
+    import json
+    import statistics
+
+    spec = importlib.util.spec_from_file_location(
+        "repeat_run", ROOT / "bench" / "repeat" / "run.py"
+    )
+    bench = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bench)
+    results = ROOT / "bench" / "repeat" / "results"
+
+    def read(name):
+        return [json.loads(line) for line in
+                (results / name).read_text(encoding="utf-8").splitlines()]
+
+    rows, pilot = read("runs.jsonl"), read("pilot.jsonl")
+    counted = bench.counted(rows)
+    off = [r for r in counted if r["condition"] == "off"]
+    on = [r for r in counted if r["condition"] == "on"]
+    candidates = len({r["task"] for r in pilot})
+    kept = len(bench.selected(pilot, bench.tasks_sha256()))
+    assert {r["task"] for r in counted} == set(bench.selected(pilot, bench.tasks_sha256()))
+    reps = {len([r for r in off if r["task"] == task]) for task in {r["task"] for r in off}}
+    assert len(reps) == 1
+    n = reps.pop()
+    escaped = [sum(r["escaped"] for r in group) for group in (off, on)]
+    assert all(r["blocks"] == 1 for r in on) and all(r["success"] for r in counted)
+    seconds = [statistics.median(r["seconds"] for r in group) for group in (on, off)]
+    words = {
+        "candidates": candidates, "kept": kept, "bar": bench.ESCAPE_BAR,
+        "pilot": bench.PILOT_REPS, "n": n, "off": escaped[0], "on": escaped[1],
+        "runs": len(off), "total": len(counted),
+        "slow": f"{seconds[0]:.0f}", "fast": f"{seconds[1]:.0f}",
+    }
+    en = _flat((ROOT / "README.md").read_text(encoding="utf-8"))
+    ko = _flat((ROOT / "README.ko.md").read_text(encoding="utf-8"))
+    for sentence in (
+        ("Out of {candidates} candidate tasks, {kept} were kept whose mistake reached the report "
+         "in at least {bar} of {pilot} runs without the hooks"),
+        ("run {n} times each with the gate hooks off and on, the mistake reached the report in "
+         "{off} of {runs} runs off and {on} of {runs} on"),
+        "The task was done in all {total} runs",
+        "the Stop hook blocked once in every run, and the median run took {slow} s against {fast} s",
+    ):
+        assert sentence.format(**words) in en, sentence
+    for sentence in (
+        "후보 작업 {candidates}개 중 훅 없이 {pilot}번에 {bar}번 이상 실수가 보고까지 간 {kept}개를 골라",
+        ("게이트 훅을 끄고 켜서 각각 {n}번 돌렸더니 실수가 보고까지 간 것은 끈 쪽 {runs}회 중 {off}회, "
+         "켠 쪽 {runs}회 중 {on}회였습니다"),
+        "작업은 {total}회 모두 끝났고",
+        "Stop 훅이 매번 한 번 막았으며 중앙 시간은 {slow}초 대 {fast}초였습니다",
+    ):
+        assert sentence.format(**words) in ko, sentence
+    for text in (en, ko):
+        assert "docs/evaluation.md#repeat-bench" in text
+    doc = _flat((ROOT / "docs" / "evaluation.md").read_text(encoding="utf-8"))
+    assert "({slow} s against {fast} s over each condition's {runs} runs)".format(**words) in doc

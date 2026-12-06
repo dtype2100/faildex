@@ -345,7 +345,8 @@ What the runs show:
   each run's events are `gate_failed` then `gate_caught`.
 - **The task was done in all 60 runs,** in both conditions.
 - **Cost.** The median run took longer with the hooks on: 24 s against 18 s, 26 s
-  against 15 s, and 20 s against 12 s, per task as in the table; the median number of
+  against 15 s, and 20 s against 12 s, per task as in the table (24 s against 16 s over
+  each condition's 30 runs); the median number of
   turns was 11 against 7. 60 runs, 19 minutes of agent time. No run ended in an error
   or was unsettled (flaky, error or invalid).
 

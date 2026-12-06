@@ -744,6 +744,12 @@ about git failures that cannot happen there
 ([bench](docs/evaluation.md#controlled-bench)). These results are why faildex now
 warns before no command and speaks only right after a failure.
 
+A second bench asks whether a mistake on record reaches the report in the next instruction once a gate for it exists.
+Out of 20 candidate tasks, 3 were kept whose mistake reached the report in at least 5 of 10 runs without the hooks;
+run 10 times each with the gate hooks off and on, the mistake reached the report in 29 of 30 runs off and 0 of 30 on.
+The task was done in all 60 runs; with the hooks on, the Stop hook blocked once in every run, and the median run took 24 s against 16 s.
+Each gate was written for its task's mistake, so this says nothing about mistakes outside these three tasks ([repeat bench](docs/evaluation.md#repeat-bench)).
+
 ## Across agents, on real logs
 
 The public datasets cannot show the cross-agent case: one is PowerShell on
