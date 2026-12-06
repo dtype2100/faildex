@@ -91,6 +91,8 @@ def _check_options(args) -> None:
         wrong.append("ID")
     if args.all and args.ids:
         wrong.append("--all ID")
+    if args.events is not None and args.action != "trust":
+        wrong.append("--events")
     if wrong:
         parser.error(t("gate.err.option", options=", ".join(wrong), action=args.action))
 
@@ -181,8 +183,6 @@ def hook_command(where: str) -> str:
         return "faildex hook --agent claude"
     import shutil
 
-    from faildex.agent_hooks import find_faildex
-
     found = find_faildex(sys.argv[0], shutil.which("faildex")) or "faildex"
     if os.name == "nt":
         shown = f'"{found}"' if any(ch.isspace() or ch in "&|<>^()" for ch in found) else found
@@ -191,6 +191,20 @@ def hook_command(where: str) -> str:
 
         shown = shlex.quote(found)
     return f"{shown} hook --agent claude"
+
+
+def find_faildex(argv0: str, on_path: str | None) -> str | None:
+    """The path of the faildex running now (`argv0`), else of the one on PATH (`on_path`),
+    made absolute: `faildex`, or `faildex.exe` on Windows (any case). agent_hooks has its
+    own for `faildex link`, which stays as it is."""
+    for candidate in (argv0, on_path):
+        if candidate:
+            path = os.path.abspath(candidate)
+            if os.path.basename(path).lower() in ("faildex", "faildex.exe") and os.path.isfile(
+                path
+            ):
+                return path
+    return None
 
 
 def hooks_json(command: str) -> dict:
@@ -227,40 +241,89 @@ def merge_hooks(settings: dict, command: str) -> bool:
     return added
 
 
+def inside(root: Path, target: Path) -> Path | None:
+    """Where writing `target` really lands, links followed (its own and its folders'),
+    when that is inside the project `root`; None when it leaves it or cannot be told."""
+    try:
+        top = Path(root).resolve()
+        real = Path(target).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return real if real == top or top in real.parents else None
+
+
+def _write(path: Path, text: str) -> None:
+    """Write `text` to `path` whole: aside first, then renamed over it."""
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as out:
+            out.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def _init(root: Path, hooks: str) -> int:
+    """Write the starter gate and (with --hooks project|local) the hook settings. Every
+    target is checked before anything is written: one whose real path (links followed)
+    leaves the project stops it all, with nothing written."""
     gate_file = root / gates.GATES_FILE
+    script = root / STARTER_SCRIPT
+    settings_path = None
+    if hooks != "print":
+        name = "settings.json" if hooks == "project" else "settings.local.json"
+        settings_path = root / ".claude" / name
+    plan: dict[str, Path] = {}
+    for key, target in (("gates", gate_file), ("script", script), ("settings", settings_path)):
+        if target is None:
+            continue
+        real = inside(root, target)
+        if real is None:
+            print(t("err.prefix", message=t("gate.init.outside", path=target)))
+            return 1
+        plan[key] = real
+    writes: list[tuple[Path, str, str]] = []  # (where, text, what to say)
     if gate_file.exists():
         print(t("gate.init.kept", path=gate_file))
     else:
-        script = root / STARTER_SCRIPT
         if not script.exists():
-            script.parent.mkdir(parents=True, exist_ok=True)
-            script.write_text(STARTER, encoding="utf-8")
-            print(t("gate.init.wrote", path=script))
-        gate_file.write_text(json.dumps(_starter(), indent=2) + "\n", encoding="utf-8")
-        print(t("gate.init.made", path=gate_file, id=STARTER_ID))
+            writes.append((plan["script"], STARTER, t("gate.init.wrote", path=script)))
+        text = json.dumps(_starter(), indent=2) + "\n"
+        writes.append((plan["gates"], text, t("gate.init.made", path=gate_file, id=STARTER_ID)))
     command = hook_command(hooks)
-    if hooks == "print":
-        print()
-        print(t("gate.init.print"))
-        print(json.dumps(hooks_json(command), indent=2))
-    else:
-        name = "settings.json" if hooks == "project" else "settings.local.json"
-        path = root / ".claude" / name
+    hooks_said = None
+    if settings_path is not None:
         try:
-            settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            real = plan["settings"]
+            settings = json.loads(real.read_text(encoding="utf-8")) if real.exists() else {}
             if not isinstance(settings, dict):
                 raise TypeError("not a JSON object")
             added = merge_hooks(settings, command)
         except (ValueError, TypeError, OSError) as err:
-            print(t("err.prefix", message=t("gate.init.broken", path=path, error=err)))
+            print(t("err.prefix", message=t("gate.init.broken", path=settings_path, error=err)))
             return 1
         if added:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-            print(t("gate.init.hooks", path=path))
+            text = json.dumps(settings, indent=2) + "\n"
+            writes.append((real, text, t("gate.init.hooks", path=settings_path)))
         else:
-            print(t("gate.init.hooks_there", path=path))
+            hooks_said = t("gate.init.hooks_there", path=settings_path)
+    for where, text, said in writes:
+        try:
+            _write(where, text)
+        except OSError as err:
+            print(t("err.prefix", message=t("gate.init.failed", path=where, error=err)))
+            return 1
+        print(said)
+    if hooks == "print":
+        print()
+        print(t("gate.init.print"))
+        print(json.dumps(hooks_json(command), indent=2))
+    elif hooks_said:
+        print(hooks_said)
     print()
     print(t("gate.init.next"))
     return 0

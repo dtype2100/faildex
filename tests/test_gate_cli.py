@@ -221,3 +221,84 @@ class _Tty:
 def test_readme_repo_helper_is_trusted(tmp_path):
     root = readme_repo(tmp_path)
     assert gates.is_trusted(gates.read_trust(), project_hash(root), gates.load(root)[0], root)
+
+
+# Review round 1 -------------------------------------------------------------------------
+
+posix_links = pytest.mark.skipif(os.name == "nt", reason="symbolic links")
+
+
+def _snapshot(folder):
+    return {
+        path.relative_to(folder).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+@posix_links
+@pytest.mark.parametrize("link", [".claude", ".claude/settings.json", "gates", gates.GATES_FILE])
+def test_init_writes_nothing_through_a_link_that_leaves_the_project(tmp_path, monkeypatch,
+                                                                    capsys, link):
+    root = init_repo(tmp_path / "repo")
+    monkeypatch.chdir(root)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "settings.json").write_text('{"model": "mine"}\n', encoding="utf-8")
+    (outside / "no_conflict_markers.py").write_text("# theirs\n", encoding="utf-8")
+    if link == ".claude":
+        (root / ".claude").symlink_to(outside)
+    elif link == ".claude/settings.json":
+        (root / ".claude").mkdir()
+        (root / ".claude" / "settings.json").symlink_to(outside / "settings.json")
+    elif link == "gates":
+        (root / "gates").symlink_to(outside)
+    else:
+        (root / gates.GATES_FILE).symlink_to(outside / "gates.json")
+    before = _snapshot(outside)
+    inside = _snapshot(root)
+    code, out = _run(capsys, "init", "--hooks", "project")
+    assert code == 1 and "error:" in out and "outside" in out
+    assert _snapshot(outside) == before and not (outside / "gates.json").exists()
+    assert _snapshot(root) == inside  # nothing half written inside either
+
+
+@posix_links
+def test_init_writes_through_a_link_that_stays_inside(repo, capsys):
+    (repo / "conf" / "claude").mkdir(parents=True)
+    (repo / ".claude").symlink_to(repo / "conf" / "claude")
+    assert _run(capsys, "init", "--hooks", "project")[0] == 0
+    assert (repo / ".claude").is_symlink()
+    assert json.loads((repo / "conf" / "claude" / "settings.json").read_text(encoding="utf-8"))[
+        "hooks"]["Stop"]
+
+
+def test_init_reports_a_write_that_fails(repo, capsys, monkeypatch):
+    from pathlib import Path
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "write_text", refuse)
+    monkeypatch.setattr(gatecli, "_write", lambda path, text: refuse(path))
+    code, out = _run(capsys, "init")
+    assert code == 1 and "error:" in out and "Traceback" not in out
+
+
+def test_events_goes_with_trust_only(repo, capsys):
+    write_gates(repo, [gate_entry("ok", "gates/ok.py")], {"gates/ok.py": PASS})
+    with pytest.raises(SystemExit) as done:
+        main(["gate", "list", "--events", "x.jsonl"])
+    assert done.value.code == 2
+
+
+def test_init_hooks_local_finds_faildex_exe(tmp_path, monkeypatch, capsys):
+    program = tmp_path / "tools" / "FAILDEX.EXE"
+    program.parent.mkdir()
+    program.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(program), "gate"])
+    root = init_repo(tmp_path / "repo")
+    monkeypatch.chdir(root)
+    assert _run(capsys, "init", "--hooks", "local")[0] == 0
+    command = _settings(root, "settings.local.json")["hooks"]["Stop"][0]["hooks"][0]["command"]
+    assert str(program) in command and command.endswith(" hook --agent claude")
