@@ -183,10 +183,15 @@ def events(path: Path | None = None) -> list[dict]:
     return [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines() if line]
 
 
+def ordered(found: list[dict]) -> list[dict]:
+    """Stop events in the order they happened: by (stop_seq, event_seq), never by line or
+    event_id (contract section 5). The one place tests put events in order."""
+    return sorted(found, key=lambda e: (e["stop_seq"], e["event_seq"]))
+
+
 def gate_events(path: Path | None = None) -> list[tuple]:
     """(event, stop_seq, event_seq) of the Stop events, in their order."""
-    found = [e for e in events(path) if "stop_seq" in e]
-    found.sort(key=lambda e: (e["stop_seq"], e["event_seq"]))
+    found = ordered([e for e in events(path) if "stop_seq" in e])
     return [(e["event"], e["stop_seq"], e["event_seq"]) for e in found]
 
 

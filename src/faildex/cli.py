@@ -2,7 +2,12 @@
 
 import argparse
 import base64
+import time
 from pathlib import Path
+
+# When the current command began (set by main): the Stop gate tells a Stop hook that
+# overlapped another one of the same conversation by it (gatehook.py).
+STARTED = time.time()
 
 from faildex import __version__
 from faildex.i18n import t
@@ -645,7 +650,7 @@ def _gate_hook(args: argparse.Namespace, payload: dict) -> str:
             store = _hook_store(args)  # where the record of earlier instructions is
         except Exception:  # noqa: BLE001 - no record: the gate still runs
             store = None
-    return gate_respond(payload, events=args.events, store=store)
+    return gate_respond(payload, events=args.events, store=store, started=STARTED)
 
 
 def _read_stdin(stream, limit: int) -> str:
@@ -1455,6 +1460,8 @@ def _hook_arguments(argv: list[str], parser, hook) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global STARTED
+    STARTED = time.time()
     import sys
 
     from faildex.i18n import resolve, use

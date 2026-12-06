@@ -12,8 +12,16 @@ earlier in this instruction, and confirms a failure by a second run. It blocks w
 `{"decision": "block", "reason": …}` on a confirmed failure, or when a gate's definition
 changed during the instruction and is not trusted. It lets the report go, as escaped,
 after BLOCK_CAP blocks or when nothing changed since it last blocked (the agent asked
-the person something). The state file is written before any block: if it cannot be
-written, nothing is blocked.
+the person something). The block text is made, then the state file is written, before
+any event or block: if either fails, nothing is blocked.
+
+One conversation's hooks take turns under `gate-state/<session id>.lock`. Two Stop hooks
+of one conversation can run at once (the hook registered in both project and local
+settings): the state file keeps `stop_done`, when a Stop last wrote it (Unix time), and a
+Stop that started before that time overlapped it and ends without a word.
+
+Time: UserPromptSubmit keeps within UPS_BUDGET seconds, Stop within BUDGET; every git
+call, hash, gate run, lock wait and event write gets what is left of it.
 
 It never raises: any problem means it says nothing and lets the session go on.
 """
@@ -34,6 +42,7 @@ from faildex import gate as gates
 STATE_DIR = Path("~/.faildex/gate-state")
 BLOCK_CAP = 3
 BUDGET = 540.0
+UPS_BUDGET = 20.0
 UPS = "UserPromptSubmit"
 STOP = "Stop"
 _SESSION = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -49,6 +58,26 @@ def skipped() -> bool:
 
 def state_path(session_id: str, home: Path | None = None) -> Path:
     return (home or STATE_DIR).expanduser() / f"{session_id}.json"
+
+
+def lock_path(session_id: str, home: Path | None = None) -> Path:
+    """The lock one conversation's hooks take turns under."""
+    return (home or STATE_DIR).expanduser() / f"{session_id}.lock"
+
+
+def _left(deadline: float) -> float:
+    return max(0.0, deadline - time.monotonic())
+
+
+def _session_lock(session_id: str, home: Path | None, deadline: float):
+    """Hold the conversation's lock, waiting at most until `deadline`; LockBusy past it."""
+    path = lock_path(session_id, home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return ev.locked(path, _left(deadline))
+
+
+def _valid_session(session) -> bool:
+    return isinstance(session, str) and _SESSION.fullmatch(session) is not None
 
 
 def _gate_file_above(cwd: Path) -> Path | None:
@@ -90,22 +119,41 @@ def _write_state(path: Path, state: dict) -> bool:
 
 
 def prompt_submit(
-    payload: dict, *, state_home: Path | None = None, trust: Path | None = None
+    payload: dict,
+    *,
+    state_home: Path | None = None,
+    trust: Path | None = None,
+    budget: float = UPS_BUDGET,
 ) -> str:
-    """UserPromptSubmit: keep where the instruction starts. Prints nothing."""
+    """UserPromptSubmit: keep where the instruction starts. Prints nothing. Past `budget`
+    seconds the start is dropped: the instruction goes unchecked."""
+    deadline = time.monotonic() + budget
     session, prompt = payload.get("session_id"), payload.get("prompt_id")
     cwd = payload.get("cwd")
-    if not (isinstance(session, str) and _SESSION.match(session) and isinstance(cwd, str)):
+    if not (_valid_session(session) and isinstance(cwd, str) and cwd):
         return ""
     path = state_path(session, state_home)
     found = _gate_file_above(Path(cwd))
     if found is None or not isinstance(prompt, str) or not prompt:
         _drop(path)  # no gates here, or nothing to tell this instruction by
         return ""
-    root = fp.toplevel(Path(cwd))
+    root = fp.toplevel(Path(cwd), deadline)
     if root is None or root.resolve() != found:
         _drop(path)
         return ""
+    try:
+        with _session_lock(session, state_home, deadline):
+            state = _start(payload, root, trust, deadline)
+            if state is None or not _write_state(path, state):
+                _drop(path)
+    except ev.LockBusy:
+        pass  # another hook of this conversation holds it; Stop will not match this prompt
+    return ""
+
+
+def _start(payload: dict, root: Path, trust: Path | None, deadline: float) -> dict | None:
+    """The start state of an instruction, or None when there is nothing to check (no
+    trusted gate) or it cannot be had within the deadline."""
     try:
         defined = gates.load(root)
     except gates.GateFileError as err:
@@ -114,71 +162,91 @@ def prompt_submit(
     except OSError:
         defined = []
     try:
-        project = fp.project_hash(root)
+        project = fp.project_hash(root, deadline)
         record = gates.read_trust(trust)
-        trusted = {
-            gate.id: digest
-            for gate in defined
-            if gates.trusted_hash(record, project, gate.id)
-            == (digest := gates.trust_hash(gate, root))
-        }
+        trusted, origins = {}, {}
+        for gate in defined:
+            digest = gates.trust_hash(gate, root, deadline)
+            if gates.trusted_hash(record, project, gate.id) == digest:
+                trusted[gate.id] = digest
+                origins[gate.id] = gate.origin
         if not trusted:
-            _drop(path)
-            return ""
-        start = fp.fingerprint(root)
+            return None
+        start = fp.fingerprint(root, deadline)
     except (fp.FingerprintError, OSError):
-        _drop(path)
-        return ""
-    state = {
+        return None
+    return {
         "v": 1,
-        "session_id": session,
-        "prompt_id": prompt,
+        "session_id": payload["session_id"],
+        "prompt_id": payload["prompt_id"],
         "root": str(root),
         "project": project,
         "ts": ev.now(),
         "start": start,
         "trusted": trusted,
+        "origins": origins,
         "stop_seq": 0,
         "blocks": 0,
         "last_block": None,
+        "stop_done": None,
         "failed": {},
         "changed": {},
     }
-    if not _write_state(path, state):
-        _drop(path)
-    return ""
 
 
 # The record of earlier instructions, from the hook index (`gates`, built by ingest) -------
 
 
 def _index_gates(store: Path | None) -> dict:
-    """The `gates` part of the store's hook index, or {} (no index, or no such part)."""
+    """The `gates` part of the store's hook index, or {}: no index, no such part, or any
+    problem reading it (a damaged index only drops the "On record" line)."""
     if store is None:
         return {}
-    from faildex import index
+    try:
+        from faildex import index
 
-    for path in (index.beside(store), index.cached(store)):
-        try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and isinstance(data.get("gates"), dict):
-            return data["gates"]
+        for path in (index.beside(store), index.cached(store)):
+            try:
+                data = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                continue
+            if isinstance(data, dict) and isinstance(data.get("gates"), dict):
+                return data["gates"]
+    except Exception:  # noqa: BLE001, S110
+        pass
     return {}
+
+
+def _row_ok(row) -> bool:
+    """Whether an index row is shaped as ingest writes it (others are left out)."""
+    if not isinstance(row, dict):
+        return False
+    runs, paths = row.get("runs_to_pass"), row.get("fixed_paths")
+    return (
+        isinstance(row.get("intent"), str)
+        and isinstance(row.get("ts"), str)
+        and (runs is None or type(runs) is int)
+        and (paths is None or isinstance(paths, list))
+    )
 
 
 def on_record(found: dict, key: str, sig: str, intent: str, since: str) -> str | None:
     """The "On record" line for a gate failing with `sig`: earlier instructions only (not
-    `intent`, none whose time is later than `since`). None when there are none."""
-    rows = found.get(key, {}).get(sig, []) if isinstance(found.get(key), dict) else []
+    `intent`, none whose time is later than `since`). None when there are none, and for
+    any index it cannot read (a damaged index never stops the block)."""
+    try:
+        return _on_record(found, key, sig, intent, since)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _on_record(found: dict, key: str, sig: str, intent: str, since: str) -> str | None:
+    part = found.get(key) if isinstance(found, dict) else None
+    rows = part.get(sig) if isinstance(part, dict) else None
+    if not isinstance(rows, list):
+        return None
     earlier = [
-        row
-        for row in rows
-        if isinstance(row, dict)
-        and row.get("intent") != intent
-        and isinstance(row.get("ts"), str)
-        and row["ts"] <= since
+        row for row in rows if _row_ok(row) and row["intent"] != intent and row["ts"] <= since
     ]
     if not earlier:
         return None
@@ -207,10 +275,15 @@ def on_record(found: dict, key: str, sig: str, intent: str, since: str) -> str |
 
 
 class _Writer:
-    """The events of one Stop, numbered in the order they happen (`event_seq`)."""
+    """The events of one Stop, numbered in the order they happen (`event_seq`). Each
+    waits for the event log's lock no longer than LOCK_WAIT or what is left before
+    `deadline`; an event that cannot be written is left out (the judgment stands)."""
 
-    def __init__(self, path: Path | None, payload: dict, state: dict):
+    def __init__(
+        self, path: Path | None, payload: dict, state: dict, deadline: float | None = None
+    ):
         self.path = path
+        self.deadline = deadline
         self.base = {
             **ev.session_fields(payload),
             "session_id": state["session_id"],
@@ -225,9 +298,10 @@ class _Writer:
         entry = ev.event(
             name, **self.base, gate=gate_id, trust_sha256=trust, event_seq=self.seq, **fields
         )
+        wait = ev.LOCK_WAIT if self.deadline is None else min(ev.LOCK_WAIT, _left(self.deadline))
         try:
-            ev.append(entry, self.path)
-        except OSError as err:
+            ev.append(entry, self.path, wait=wait)
+        except Exception as err:  # noqa: BLE001 - a record that cannot be kept changes nothing
             _say(f"event log: {err}")
 
 
@@ -309,33 +383,80 @@ def stop(
     store: Path | None = None,
     budget: float = BUDGET,
     lock: Path | None = None,
+    started: float | None = None,
 ) -> str:
-    """Stop: run the gates this instruction calls for; the hook's stdout (one JSON line)."""
+    """Stop: run the gates this instruction calls for; the hook's stdout (one JSON line).
+    `started` is when this hook began (Unix time; now when None): a Stop that began
+    before the last Stop of the conversation wrote its state overlapped it."""
+    started = time.time() if started is None else started
     deadline = time.monotonic() + budget
     session, prompt = payload.get("session_id"), payload.get("prompt_id")
-    if not (isinstance(session, str) and _SESSION.match(session)):
+    if not _valid_session(session):
         return ""
     if not (isinstance(prompt, str) and prompt):
         return ""
-    path = state_path(session, state_home)
+    if not state_path(session, state_home).is_file():
+        return ""  # no instruction to check: a project without gates costs this one look
+    try:
+        with _session_lock(session, state_home, deadline):
+            return _stop(
+                payload,
+                state_path(session, state_home),
+                trust=trust,
+                events=events,
+                store=store,
+                deadline=deadline,
+                lock=lock,
+                started=started,
+            )
+    except ev.LockBusy:
+        return ""
+
+
+def _stop(
+    payload: dict,
+    path: Path,
+    *,
+    trust: Path | None,
+    events: Path | None,
+    store: Path | None,
+    deadline: float,
+    lock: Path | None,
+    started: float,
+) -> str:
+    """Stop, under the conversation's lock."""
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
-    if not isinstance(state, dict) or state.get("v") != 1 or state.get("prompt_id") != prompt:
+    if not isinstance(state, dict) or state.get("v") != 1:
         return ""
+    if state.get("prompt_id") != payload["prompt_id"]:
+        return ""
+    done = state.get("stop_done")
+    if isinstance(done, (int, float)) and done >= started:
+        return ""  # another Stop of this conversation ran meanwhile: it has answered
     root = Path(state["root"])
     state["stop_seq"] = int(state.get("stop_seq", 0)) + 1
-    write = _Writer(events, payload, state)
+    write = _Writer(events, payload, state, deadline)
     failed: dict = state.setdefault("failed", {})
     changed: dict = state.setdefault("changed", {})
     trusted: dict = state.setdefault("trusted", {})
     origins: dict = state.setdefault("origins", {})
 
+    def save() -> bool:
+        state["stop_done"] = time.time()
+        return _write_state(path, state)
+
     def release(escaped: list, released: list) -> str:
         state["last_block"] = None
-        _write_state(path, state)
+        save()
         return _release(escaped, released)
+
+    def skip(err: fp.FingerprintError) -> str:
+        state["last_block"] = None
+        save()
+        return _skip_notice(err)
 
     def let_go(reason: str) -> tuple[list, list]:
         escaped, released = [], []
@@ -355,9 +476,7 @@ def stop(
     try:
         now = fp.fingerprint(root, deadline)
     except fp.FingerprintError as err:
-        state["last_block"] = None
-        _write_state(path, state)
-        return _skip_notice(err)
+        return skip(err)
 
     if state.get("last_block") is not None and fp.same_state(state["last_block"], now):
         return release(*let_go("unchanged"))
@@ -365,29 +484,30 @@ def stop(
     try:
         paths = fp.changed_paths(root, state["start"], now, deadline)
     except fp.FingerprintError as err:
-        state["last_block"] = None
-        _write_state(path, state)
-        return _skip_notice(err)
+        return skip(err)
     try:
         defined = {gate.id: gate for gate in gates.load(root)}
-    except (gates.GateFileError, OSError):
+    except Exception:  # noqa: BLE001 - a definition that cannot be read is a changed one
         defined = {}
     record = gates.read_trust(trust)
     usable = {}
-    for gate_id in sorted(trusted):
-        gate = defined.get(gate_id)
-        digest = gates.trust_hash(gate, root) if gate else None
-        if gate is not None:
-            origins[gate_id] = gate.origin
-        if gate and digest == trusted[gate_id]:
-            usable[gate_id] = gate
-            changed.pop(gate_id, None)
-        elif gate and gates.trusted_hash(record, state["project"], gate_id) == digest:
-            trusted[gate_id] = digest  # a person trusted the new definition meanwhile
-            usable[gate_id] = gate
-            changed.pop(gate_id, None)
-        elif gate_id not in changed:
-            changed[gate_id] = "pending"
+    try:
+        for gate_id in sorted(trusted):
+            gate = defined.get(gate_id)
+            digest = gates.trust_hash(gate, root, deadline) if gate else None
+            if gate is not None:
+                origins[gate_id] = gate.origin
+            if gate and digest == trusted[gate_id]:
+                usable[gate_id] = gate
+                changed.pop(gate_id, None)
+            elif gate and gates.trusted_hash(record, state["project"], gate_id) == digest:
+                trusted[gate_id] = digest  # a person trusted the new definition meanwhile
+                usable[gate_id] = gate
+                changed.pop(gate_id, None)
+            elif gate_id not in changed:
+                changed[gate_id] = "pending"
+    except fp.FingerprintError as err:
+        return skip(err)
 
     targets = [
         gate
@@ -399,10 +519,10 @@ def stop(
         digest = trusted[gate.id]
         try:
             result = gates.confirm(gate, root, before=now, deadline=deadline)
+            if result.verdict == "invalid":  # it changed files: the next gate starts from them
+                now = fp.fingerprint(root, deadline)
         except fp.FingerprintError as err:
-            state["last_block"] = None
-            _write_state(path, state)
-            return _skip_notice(err)
+            return skip(err)
         entry = failed.get(gate.id)
         if result.verdict == "pass":
             if entry and entry.get("status") in ("pending", "escaped"):
@@ -413,7 +533,7 @@ def stop(
                 write(
                     "gate_caught",
                     gate.id,
-                    entry.get("trust_sha256", digest),
+                    digest,
                     runs_to_pass=entry["attempts"] + 1,
                     fixed_paths=fixed[:20],
                 )
@@ -426,12 +546,12 @@ def stop(
                     "status": "pending",
                     "attempts": 0,
                     "first_fingerprint": now,
-                    "trust_sha256": digest,
                     **kept,
                 }
             entry.update(
                 attempts=entry["attempts"] + 1,
                 status="pending",
+                trust_sha256=digest,  # the definition this run used
                 sig=run.sig,
                 sig_kind=run.sig_kind,
                 exit_code=run.exit_code,
@@ -452,29 +572,30 @@ def stop(
     pending_changes = [gate_id for gate_id in sorted(changed) if changed[gate_id] == "pending"]
     if not failures and not pending_changes:
         state["last_block"] = None
-        _write_state(path, state)
+        save()
         return ""
     if state.get("blocks", 0) >= BLOCK_CAP:
         for gate_id, _ in failures:
             entry = failed[gate_id]
             write("gate_failed", gate_id, entry["trust_sha256"], blocked=False, **_failed(entry))
         return release(*let_go("cap"))
-    state["blocks"] = state.get("blocks", 0) + 1
+    blocks = state.get("blocks", 0) + 1
+    reason = _block_text(  # first: a text that cannot be made must not be recorded as a block
+        blocks,
+        failures,
+        [(gate_id, origins.get(gate_id)) for gate_id in pending_changes],
+        _index_gates(store),
+        state,
+    )
+    state["blocks"] = blocks
     state["last_block"] = now
-    if not _write_state(path, state):
+    if not save():
         return ""
     for gate_id, _ in failures:
         entry = failed[gate_id]
         write("gate_failed", gate_id, entry["trust_sha256"], blocked=True, **_failed(entry))
     for gate_id in pending_changes:
         write("gate_changed", gate_id, trusted.get(gate_id), blocked=True)
-    reason = _block_text(
-        state["blocks"],
-        failures,
-        [(gate_id, origins.get(gate_id)) for gate_id in pending_changes],
-        _index_gates(store),
-        state,
-    )
     return json.dumps({"decision": "block", "reason": reason})
 
 
@@ -513,8 +634,11 @@ def respond(
     store: Path | None = None,
     state_home: Path | None = None,
     trust: Path | None = None,
+    started: float | None = None,
 ) -> str:
-    """The hook's stdout for a UserPromptSubmit or Stop payload; "" on any problem."""
+    """The hook's stdout for a UserPromptSubmit or Stop payload; "" on any problem.
+    `started`: when the hook process began (Unix time), for telling overlapping Stops."""
+    started = time.time() if started is None else started
     try:
         if skipped():
             return ""
@@ -522,7 +646,14 @@ def respond(
         if name == UPS:
             return prompt_submit(payload, state_home=state_home, trust=trust)
         if name == STOP:
-            return stop(payload, state_home=state_home, trust=trust, events=events, store=store)
+            return stop(
+                payload,
+                state_home=state_home,
+                trust=trust,
+                events=events,
+                store=store,
+                started=started,
+            )
     except Exception:  # noqa: BLE001 - a hook must not break the session it watches
         return ""
     return ""

@@ -7,6 +7,7 @@ git repository and a real gate run with this Python.
 """
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from gatekit import (
     hook,
     init_repo,
     object_count,
+    ordered,
     payload,
     readme_repo,
     trust_all,
@@ -169,8 +171,10 @@ def test_events_order_by_stop_seq_and_event_seq_not_by_line_or_id(session):
     lines.reverse()
     for event in lines:
         event["event_id"] = "0" * 32 if event["event"] == "gate_escaped" else "f" * 32
-    last = max(lines, key=lambda e: (e["stop_seq"], e["event_seq"]))
-    assert last["event"] == "gate_escaped"
+    assert ordered(lines)[-1]["event"] == "gate_escaped"
+    assert [e["event"] for e in ordered(lines)] == [
+        "gate_failed", "gate_failed", "gate_failed", "gate_failed", "gate_escaped"
+    ]
 
 
 # The block text ------------------------------------------------------------------------------
@@ -493,3 +497,282 @@ def test_gate_output_reaches_only_the_agent(tmp_path, monkeypatch, capsys):
         if path.is_file():
             assert marker not in path.read_text(encoding="utf-8", errors="replace"), path
     assert faildex_refs(root) and not any(marker in ref for ref in faildex_refs(root))
+
+
+# Review round 1 ------------------------------------------------------------------------------
+
+
+def _blocked_as_changed(root, out):
+    assert out["decision"] == "block"
+    assert [e["event"] for e in _hook_events()] == ["gate_changed"]
+    assert _hook_events()[0]["blocked"] is True
+    assert faildex_refs(root) == []
+
+
+def test_a_gate_file_turned_to_bytes_mid_instruction_blocks_as_changed(session, repo):
+    session.prompt()
+    session.readme("BAD\n")
+    (repo / gates.GATES_FILE).write_bytes(b"\xff")
+    _blocked_as_changed(repo, session.stop())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links")
+def test_a_gate_files_entry_turned_to_a_link_loop_blocks_as_changed(session, repo):
+    session.prompt()
+    session.readme("BAD\n")
+    script = repo / "gates" / "readme.py"
+    script.unlink()
+    script.symlink_to("loop.py")
+    (repo / "gates" / "loop.py").symlink_to("readme.py")
+    _blocked_as_changed(repo, session.stop())
+
+
+def test_any_failure_reading_the_definitions_blocks_as_changed(session, repo, monkeypatch):
+    session.prompt()
+    session.readme("BAD\n")
+
+    def broken(root):
+        raise RuntimeError("anything at all")
+
+    monkeypatch.setattr(gates, "load", broken)
+    _blocked_as_changed(repo, session.stop())
+
+
+def test_user_prompt_submit_keeps_to_its_budget(repo):
+    path = gatehook.state_path("sess-gate")
+    gatehook.prompt_submit(payload("UserPromptSubmit", repo), budget=0)
+    assert not path.exists()  # out of time: the instruction goes unchecked
+    gatehook.prompt_submit(payload("UserPromptSubmit", repo))
+    assert path.exists()
+    if os.name != "nt":
+        import stat
+
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    gatehook.prompt_submit(payload("UserPromptSubmit", repo, prompt="prompt-2"), budget=0)
+    assert not path.exists()  # the old start is not left for the new instruction
+
+
+def test_past_the_deadline_nothing_waits_for_a_lock(repo, tmp_path):
+    import time
+
+    from faildex import events as ev
+    from faildex import failstate
+    from faildex.locks import held
+
+    log = tmp_path / "events.jsonl"
+    state = {"session_id": "s", "prompt_id": "p", "stop_seq": 1, "project": "x" * 12}
+    write = gatehook._Writer(log, {}, state, deadline=time.monotonic() - 1)
+    lock = tmp_path / "state.lock"
+    with held(ev.lock_beside(log)), held(lock):
+        started = time.monotonic()
+        write("gate_failed", "readme", None)
+        kept = failstate.record_failure(
+            repo, failstate.failure_ref("s", "p", "g"), "2026-12-06T00:00:00Z",
+            lock=lock, deadline=time.monotonic() - 1,
+        )
+        assert time.monotonic() - started < 1
+    assert kept["ref"] is None and not log.exists()
+
+
+COUNTING_FAIL = """# gate: fails the same way every time, counting its runs in argv[1]
+import sys
+from pathlib import Path
+
+count = Path(sys.argv[1])
+count.write_text(str(int(count.read_text()) + 1 if count.exists() else 1))
+print("error: always fails", file=sys.stderr)
+sys.exit(1)
+"""
+
+OVERLAP = """# runs the Stop hook from another process
+import sys
+from faildex.cli import main
+raise SystemExit(main(["hook", "--agent", "claude"]))
+"""
+
+
+def test_two_stops_at_once_run_the_gates_once_and_block_once(tmp_path, monkeypatch, capsys):
+    import subprocess
+    import sys
+
+    count = tmp_path / "count"
+    root = init_repo(tmp_path / "repo")
+    entry = gate_entry("readme", "gates/c.py", args=(str(count),))
+    write_gates(root, [entry], {"gates/c.py": COUNTING_FAIL})
+    commit_all(root)
+    trust_all(root)
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    run.readme("changed\n")
+    script = tmp_path / "stop.py"
+    script.write_text(OVERLAP, encoding="utf-8")
+    data = json.dumps(payload("Stop", root)).encode()
+    both = [
+        subprocess.Popen([sys.executable, str(script)], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, cwd=str(root))
+        for _ in range(2)
+    ]
+    outs = [p.communicate(data, timeout=120)[0].decode().strip() for p in both]
+    assert sorted(bool(out) for out in outs) == [False, True]
+    (said,) = [json.loads(out) for out in outs if out]
+    assert said["decision"] == "block"
+    assert count.read_text() == "2"  # one Stop ran the gate (twice, to confirm)
+    seqs = [(e["stop_seq"], e["event_seq"]) for e in _hook_events()]
+    assert len(seqs) == len(set(seqs)) and [e["event"] for e in _hook_events()] == ["gate_failed"]
+    state = json.loads(gatehook.state_path("sess-gate").read_text(encoding="utf-8"))
+    assert state["blocks"] == 1 and isinstance(state["stop_done"], float)
+
+
+def test_a_failure_after_trusting_a_new_definition_carries_its_hash(session, repo):
+    session.prompt()
+    session.readme("BAD\n")
+    assert session.stop()["decision"] == "block"
+    first = gates.trust_hash(gates.load(repo)[0], repo)
+    (repo / "gates" / "readme.py").write_text(README_CHECK + "# trusted again\n", encoding="utf-8")
+    trust_all(repo)
+    second = gates.trust_hash(gates.load(repo)[0], repo)
+    session.readme("BAD still\n")
+    assert session.stop()["decision"] == "block"
+    assert [e["trust_sha256"] for e in _failed()] == [first, second]
+    session.readme("good\n")
+    assert session.stop() is None
+    assert _failed("gate_caught")[0]["trust_sha256"] == second
+
+
+def _finding_repo(tmp_path):
+    root = init_repo(tmp_path / "repo")
+    entries = [
+        gate_entry("found", "gates/readme.py", origin="finding", finding="0123456789abcdef"),
+        gate_entry("plain", "gates/pass.py", when=["nothing"]),
+    ]
+    write_gates(root, entries, {"gates/readme.py": README_CHECK, "gates/pass.py": PASS})
+    commit_all(root)
+    from faildex.fingerprint import project_hash
+
+    for gate in gates.load(root):
+        gates.write_trust(project_hash(root), gate, gates.trust_hash(gate, root))
+    return root
+
+
+@pytest.mark.parametrize("breakage", ["deleted", "broken", "entry removed"])
+def test_a_finding_gate_lost_mid_instruction_still_points_to_adopt(
+    tmp_path, monkeypatch, capsys, breakage
+):
+    root = _finding_repo(tmp_path)
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    path = root / gates.GATES_FILE
+    if breakage == "deleted":
+        path.unlink()
+    elif breakage == "broken":
+        path.write_text("{ not json", encoding="utf-8")
+    else:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["gates"] = [g for g in data["gates"] if g["id"] != "found"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+    reason = run.stop()["reason"]
+    assert "`faildex gate adopt found`" in reason and "gate trust found" not in reason
+    message = run.stop()["systemMessage"]
+    assert "`faildex gate adopt found`" in message and "gate trust found" not in message
+
+
+BAD_INDEXES = {
+    "null": None,
+    "number": 5,
+    "text": "x",
+    "rows not a list": {README_SIG: 5},
+    "rows of numbers": {README_SIG: [None, 5, "x"]},
+    "paths not a list": {README_SIG: [
+        {"intent": "claude-code:o:1", "ts": "2026-01-01T00:00:00Z", "status": "caught",
+         "runs_to_pass": 2, "fixed_paths": 5}
+    ]},
+    "runs not a number": {README_SIG: [
+        {"intent": "claude-code:o:1", "ts": "2026-01-01T00:00:00Z", "status": "caught",
+         "runs_to_pass": "two", "fixed_paths": []}
+    ]},
+}
+
+
+@pytest.mark.parametrize("kind", list(BAD_INDEXES))
+def test_any_index_still_gives_the_block_text(repo, monkeypatch, capsys, tmp_path, kind):
+    from faildex.fingerprint import project_hash
+
+    store = tmp_path / "store"
+    (tmp_path / "store-index.json").write_text(
+        json.dumps({"version": 4, "gates": {f"{project_hash(repo)}:readme": BAD_INDEXES[kind]}}),
+        encoding="utf-8",
+    )
+    run = Session(repo, monkeypatch, capsys, "--store", str(store))
+    run.prompt()
+    run.readme("BAD\n")
+    reason = run.stop()["reason"]
+    assert "failed with" in reason and "On record" not in reason
+
+
+def test_the_block_text_is_made_before_anything_is_recorded(session, repo, monkeypatch):
+    session.prompt()
+    session.readme("BAD\n")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the text could not be made")
+
+    monkeypatch.setattr(gatehook, "_block_text", broken)
+    assert session.stop() is None
+    assert [e for e in _hook_events() if e.get("blocked")] == []
+    state = json.loads(gatehook.state_path("sess-gate").read_text(encoding="utf-8"))
+    assert state["blocks"] == 0
+
+
+def test_a_gate_that_changes_files_does_not_spoil_the_next_gate(tmp_path, monkeypatch, capsys):
+    from gatekit import WRITES
+
+    root = init_repo(tmp_path / "repo")
+    entries = [gate_entry("a-writes", "gates/w.py"), gate_entry("b-readme", "gates/r.py")]
+    write_gates(root, entries, {"gates/w.py": WRITES, "gates/r.py": README_CHECK})
+    commit_all(root)
+    trust_all(root)
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    run.readme("BAD\n")
+    out = run.stop()
+    assert out["decision"] == "block" and "`b-readme` failed" in out["reason"]
+    assert [(e["event"], e["gate"]) for e in ordered(_hook_events())] == [
+        ("gate_error", "a-writes"), ("gate_failed", "b-readme")
+    ]
+    # nothing changed since the block (the file the gate wrote is still there): let go
+    assert "left as escaped (unchanged)" in run.stop()["systemMessage"]
+
+
+@pytest.mark.parametrize("change", [{"session_id": "sess-gate\n"}, {"cwd": ""}])
+def test_no_state_for_a_session_id_with_a_line_break_or_an_empty_cwd(repo, change):
+    data = {**payload("UserPromptSubmit", repo), **change}
+    assert gatehook.prompt_submit(data) == ""
+    folder = gatehook.state_path("x").parent
+    assert not folder.exists() or [p.name for p in folder.iterdir() if p.suffix == ".json"] == []
+
+
+def test_a_raw_line_beside_the_signature_is_kept_nowhere(tmp_path, monkeypatch, capsys):
+    raw = "RAW-LINE-41c9-not-a-signature"
+    script = (
+        "# prints a raw line and an error line\nimport sys\n"
+        f"print({raw!r})\nprint('error: the widget count is wrong', file=sys.stderr)\n"
+        "sys.exit(1)\n"
+    )
+    root = init_repo(tmp_path / "repo")
+    write_gates(root, [gate_entry("mixed", "gates/m.py")], {"gates/m.py": script})
+    commit_all(root)
+    trust_all(root)
+    run = Session(root, monkeypatch, capsys)
+    run.prompt()
+    run.readme("changed\n")
+    reason = run.stop()["reason"]
+    assert raw in reason and "error: the widget count is wrong" in reason
+    (failed,) = _failed()
+    assert failed["sig"].startswith("error: the widget count is wrong")
+    for path in (Path.home() / ".faildex").rglob("*"):
+        if path.is_file():
+            assert raw not in path.read_text(encoding="utf-8", errors="replace"), path
+    from gatekit import git
+
+    for ref in faildex_refs(root):
+        assert raw not in git(root, "log", "-1", "--format=%B", ref)
