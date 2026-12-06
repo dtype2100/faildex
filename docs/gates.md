@@ -132,7 +132,8 @@ otherwise the Stop runs as usual.
 
 What it writes: one line per event in `~/.faildex/events.jsonl` (`gate_failed`,
 `gate_caught`, `gate_escaped`, `gate_flaky`, `gate_error`, `gate_changed`,
-`gate_trusted`, and `notice` when a notice after a failed shell call went out). Events hold
+`gate_trusted`, `review` from `faildex review add`, and `notice` when a notice after a
+failed shell call went out). Events hold
 ids, hashes, signatures and project-relative paths, never a gate's output, an instruction
 or a report. When a gate's failure is first confirmed in an instruction, the working state
 is kept as a commit under `refs/faildex/failures/<session>/<prompt>/<gate>` (made with a
@@ -158,6 +159,81 @@ same input.
   what changed since HEAD), records nothing, and exits 1 when one does not pass.
 - A gate must not change the working folder: the fingerprint after a run must equal the
   one before, or the result is discarded as invalid.
+
+## Recording reviews and adopting a repeated finding as a gate
+
+A person telling the agent "that is wrong again" is an intent failure that no command
+caught. faildex records it, counts how often it comes back, and turns a repeated one into a
+gate, so that from then on the trigger is a gate failure, not a person noticing.
+
+1. **Record the review.** After a correction, run (or have the agent run)
+   `faildex review add --human --previous --finding "<one line>"`. An agent reviewer's
+   findings are recorded with `--agent <name> --model <model> --round <n>`. The instruction is
+   `--intent claude-code:<session id>:<prompt id>`, or `--current`/`--previous`: the last
+   instruction typed in this folder's newest Claude Code conversation, or the one before it.
+   With several conversations in one folder those can pick the wrong one; `--intent` is the
+   sure way. `--same-as <key>` repeats a finding recorded before, by its key.
+2. **Count.** `faildex ingest`, then `faildex findings`: each finding with how many
+   instructions people raised it in, how many agent reviews did, when it was first and last
+   seen, and its gate. A finding people raised in 2 or more instructions with no adopted gate
+   is a **gate candidate**.
+3. **Write a gate** for it in `faildex-gates.json` with `"origin": "finding"` and
+   `"finding": "<key>"`, like any other gate (it checks the finished files, nothing else).
+4. **Adopt it.** `faildex gate adopt <id>` checks it and prints a preview; nothing is
+   written. Then run the approval line the preview prints,
+   `faildex gate adopt <id> --approve --expect <adoption id>`, in a terminal yourself.
+5. **Watch for gaps.** A finding people raise again after its gate was adopted is a
+   **gate gap**: the gate missed it. Improve the gate (or its `files`); that changes the
+   trust hash, so the gate stops running until it is adopted again.
+
+What `review add` writes: one `review` event in `~/.faildex/events.jsonl` with the
+instruction, its time (from the transcript when found), who reviewed, and each finding's key,
+severity and line. Inside a git repository it also keeps the working state as one commit
+(made with a temporary index, like a gate failure's) with one ref per finding,
+`refs/faildex/findings/<key>/<commit>`; the newest 200 are kept. `--no-snapshot` keeps none.
+A finding with no line at all writes nothing and exits 2. The key is the line made normal
+(Unicode NFKC, case folded, blanks as one space, no `.!?` at the ends), so the same sentence
+written twice is one finding.
+
+**Keep a finding to the mistake, in your own words.** Do not copy commands, output or paths
+into it: the line is kept in your event log, and it is what `findings` and `gate adopt` show.
+The store keeps only the key and the severity, never the line.
+
+### What `gate adopt` checks
+
+1. The gate passes in the working folder, twice.
+2. Every state the finding was recorded in (each commit once) is taken out of its commit
+   into a temporary folder (`git read-tree` and `git checkout-index` with a temporary index;
+   never `git archive`, whose `export-ignore` and `export-subst` would change it), the gate's
+   current `files` are put on top, and the gate runs there. It must fail.
+3. The working folder (tracked files and untracked ones that are not ignored) is copied to a
+   temporary folder the same way, and the gate must pass there.
+
+All of it holds: the preview says **reproduced**, with each state's result and signature and
+an adoption id made from them; the approval records `replay: reproduced`. Anything else is
+refused with the reason: the gate passes on a recorded state (it does not catch the finding
+there), gives a flaky or other unsettled result, fails on the clean copy (it needs something
+outside the repository), or the working folder cannot be copied whole. A state that cannot
+be used is counted as missing: one recorded without a commit or with an incomplete one (a big
+or unsupported untracked file was left out), a commit this repository no longer has, or one
+where a folder on the way to a `files` path is a symbolic link. Putting `files` on top never
+follows a link out of the temporary folder: a link at the file itself is replaced by the
+file, a link on the way makes the state missing. Your index, HEAD, branches, objects and
+files are not touched; the temporary folders are removed afterwards.
+
+**What reproduced means, and what it does not.** It means the gate as it is now fails on the
+recorded state(s) and passes now. Whether it fails for the reason the finding gives is for
+you to read in the preview's signatures.
+
+**`--no-replay`** adopts without steps 2 and 3, recorded as `replay: none`. Use it when no
+recorded state can be used, or for a gate that cannot run in a clean folder (it needs an
+ignored file, an installed tool or a service). Nothing then shows that the gate catches the
+finding; `findings` shows the replay with the gate.
+
+Like `gate trust`, the approval writes only when its standard input is a terminal, and there
+is no option or variable to turn that off: it stops an agent from adopting its own gate by
+accident, and is not a security boundary. Before approval the Stop hook never runs a finding
+gate. Reviews and findings themselves never block anything.
 
 ## Limits
 
