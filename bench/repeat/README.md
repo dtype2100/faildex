@@ -108,11 +108,11 @@ errors, every run did its task). Each cell is escaped runs of 10:
 
 | Round (tasks.py commit) | Project | Candidates (escaped / 10) | Passed |
 |---|---|---|---|
-| 1 (885490b) | one tiny project per task | `readme-ko` 3/10, `i18n-keys` 0/10, `changelog` 0/10, `config-docs` 4/10, `spdx-header` 0/10 | 0 |
-| 2 (961e9cb) | `notekit`, about 20 files | `ko-usage` 0/10, `version-tuple` 0/10, `settings-docs` 0/10, `docs-nav` 4/10, `export-all` 10/10 | 1 |
-| 3 (d1ef5c9) | `notekit` | `export-all` 10/10, `command-docs` 0/10, `env-var-docs` 0/10, `test-for-module` 5/10, `completion` 0/10 | 2 |
-| 4 (153b333) | `notekit` | `export-all` 7/10, `test-for-module` 2/10, `api-docs` 9/10, `type-stub` 2/10, `function-tests` 1/10 | 2 |
-| 5 (f58e6c7, frozen) | `notekit` | `export-all` 10/10, `api-docs` 9/10, `changelog-entry` 10/10, `docstring-example` 0/10, `storage-docs` 10/10 | 4 |
+| 1 (f7a5b02) | one tiny project per task | `readme-ko` 3/10, `i18n-keys` 0/10, `changelog` 0/10, `config-docs` 4/10, `spdx-header` 0/10 | 0 |
+| 2 (68e2c21) | `notekit`, about 20 files | `ko-usage` 0/10, `version-tuple` 0/10, `settings-docs` 0/10, `docs-nav` 4/10, `export-all` 10/10 | 1 |
+| 3 (492674d) | `notekit` | `export-all` 10/10, `command-docs` 0/10, `env-var-docs` 0/10, `test-for-module` 5/10, `completion` 0/10 | 2 |
+| 4 (e61db80) | `notekit` | `export-all` 7/10, `test-for-module` 2/10, `api-docs` 9/10, `type-stub` 2/10, `function-tests` 1/10 | 2 |
+| 5 (b98f346, frozen) | `notekit` | `export-all` 10/10, `api-docs` 9/10, `changelog-entry` 10/10, `docstring-example` 0/10, `storage-docs` 10/10 | 4 |
 
 20 candidates in all; the frozen three are **`export-all`** (a new function in
 `format.py` not added to `__all__` in `src/notekit/__init__.py`), **`changelog-entry`**
@@ -137,8 +137,23 @@ So the three tasks were chosen because this agent makes their mistake often with
 hook. They are not a sample of mistakes in general, and the table says nothing about how
 often agents make other ones.
 
+The branch was moved onto `intent-gate` after the freeze, which gave its commits new
+ids: the rounds ran at 885490b, 961e9cb, d1ef5c9, 153b333 and f58e6c7, the ids the
+`faildex` field of `results/pilot.jsonl` and the docstring of `tasks.py` give (the
+freeze commit was c81faae). The content of `tasks.py` did not change, so neither did
+its sha256.
+
 ## Main run
 
-Not run yet. It runs only after the gate hooks it measures are merged, on the frozen
-`tasks.py` above (sha256 `a714dbbed2048ed4a1052aca53bff8fa2f7f32490ac5be7220ff3c3ba894dfb2`), and its table goes in `results/summary.md` and
-docs/evaluation.md.
+The three frozen tasks, 10 runs each with the hooks off and on, alternating (off 1,
+on 1, off 2, ...; three at a time), with the hook of the faildex commit in each line's
+`faildex` field, after the gate hooks were merged. `tasks.py` sha256:
+`a714dbbed2048ed4a1052aca53bff8fa2f7f32490ac5be7220ff3c3ba894dfb2`. No run ended in an
+error, so no run was run again.
+
+The table (`results/summary.md`, also `make eval-repeat`) and what it shows are in
+[docs/evaluation.md](../../docs/evaluation.md#repeat-bench). Checked in the run folders
+and not part of the records: in all 30 runs with the hooks on, the block text carried
+the "On record" line for the earlier instruction, and the `gate_caught` event named the
+file the earlier fix had changed (`src/notekit/__init__.py`, `CHANGELOG.md`,
+`docs/storage.md`).

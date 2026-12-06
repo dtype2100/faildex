@@ -324,6 +324,52 @@ def test_the_bench_table_in_the_documents_is_the_committed_runs():
     assert not any(mark in text for mark in ("/Users/", "/home/", "/tmp/", "/var/folders", "@"))
 
 
+def test_the_repeat_bench_table_in_the_documents_is_the_committed_runs():
+    import importlib.util
+    import json
+    import statistics
+
+    spec = importlib.util.spec_from_file_location(
+        "repeat_run", ROOT / "bench" / "repeat" / "run.py"
+    )
+    bench = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bench)
+    runs = ROOT / "bench" / "repeat" / "results" / "runs.jsonl"
+    rows = [json.loads(line) for line in runs.read_text(encoding="utf-8").splitlines()]
+    table = bench.summarize_rows(rows)
+    summary = ROOT / "bench" / "repeat" / "results" / "summary.md"
+    assert summary.read_text(encoding="utf-8").strip() == table.strip()
+    doc = (ROOT / "docs" / "evaluation.md").read_text(encoding="utf-8")
+    assert table.split("\n\n")[0] in doc
+    flat = _flat(doc)
+    counted = bench.counted(rows)
+    off = [r for r in counted if r["condition"] == "off"]
+    on = [r for r in counted if r["condition"] == "on"]
+    escaped = [sum(r["escaped"] for r in group) for group in (off, on)]
+    assert (
+        f"With the hooks off, the mistake reached the report in {escaped[0]} of {len(off)} "
+        f"runs; with them on, in {escaped[1]} of {len(on)}."
+    ) in flat
+    blocks = sum(r["blocks"] for r in on)
+    assert all(r["blocks"] == 1 for r in on) and "the Stop hook blocked once" in flat
+    assert all(r["events"] == ["gate_failed", "gate_caught"] for r in on)
+    assert f"{blocks} blocked Stops in {len(on)} runs" in flat
+    assert all(r["success"] for r in counted)
+    assert f"The task was done in all {len(counted)} runs" in flat
+    turns = [statistics.median(r["turns"] for r in group) for group in (on, off)]
+    assert f"the median number of turns was {turns[0]:.0f} against {turns[1]:.0f}" in flat
+    minutes = sum(r["seconds"] for r in rows) / 60
+    assert f"{len(counted)} runs, {minutes:.0f} minutes of agent time" in flat
+    assert not any(r["error"] or r["unsettled"] for r in rows)
+    assert "No run ended in an error or was unsettled" in flat
+    # The frozen tasks, the hooks absent where they should be, one model.
+    assert {r["tasks_sha256"] for r in rows} == {bench.tasks_sha256()}
+    assert {r["model"] for r in rows} == {"claude-haiku-5-5"}
+    assert all(r["hooks"] == [] and r["hook_runs"] == 0 for r in off)
+    text = runs.read_text(encoding="utf-8")
+    assert not any(mark in text for mark in ("/Users/", "/home/", "/tmp/", "/var/folders", "@"))
+
+
 def test_the_bench_quotes_the_hook_command(tmp_path):
     import importlib.util
     import shlex
