@@ -841,3 +841,15 @@ def test_a_gate_that_times_out_in_the_hook_does_not_block(tmp_path, monkeypatch,
     assert run.stop() is None
     (error,) = _hook_events()
     assert (error["event"], error["kind"]) == ("gate_error", "timeout")
+
+
+def test_a_stop_starting_in_the_same_clock_tick_as_the_last_one_ended_still_runs(session, repo):
+    """Windows' clock moves in steps of about 15 ms: a Stop that begins at the very time
+    the last one wrote its state followed it (one that overlapped began well before)."""
+    session.prompt()
+    session.readme("BAD\n")
+    assert session.stop()["decision"] == "block"
+    state = json.loads(gatehook.state_path("sess-gate").read_text(encoding="utf-8"))
+    session.readme("BAD again\n")
+    out = gatehook.stop(payload("Stop", repo), started=state["stop_done"])
+    assert json.loads(out)["decision"] == "block"

@@ -434,7 +434,7 @@ def _stop(
     if state.get("prompt_id") != payload["prompt_id"]:
         return ""
     done = state.get("stop_done")
-    if isinstance(done, (int, float)) and done >= started:
+    if isinstance(done, (int, float)) and done > started:
         return ""  # another Stop of this conversation ran meanwhile: it has answered
     root = Path(state["root"])
     state["stop_seq"] = int(state.get("stop_seq", 0)) + 1
