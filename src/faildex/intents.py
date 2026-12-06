@@ -41,8 +41,9 @@ STATUSES = ("caught", "escaped", "pending")
 # A failed call's other sessions are counted as the notice after a failed call counts
 # them (`hook._precedent`, from `insight.failures`): the same failure key of the same
 # command, or of any command for an error of the shell itself (`normalize.shell_sig`,
-# older signatures included) or a call with no command; every session but the call's own
-# and its subagents. One got past it when a later call of that failed call's command, within
+# older signatures included) or a call with no command; every session but the
+# instruction's own conversation and its subagents (a subagent's call belongs to the
+# instruction that started it, so its parent and siblings are not other sessions). One got past it when a later call of that failed call's command, within
 # RECOVERY_HOPS calls, succeeded, neither line compound and the success not dated before
 # the failure (parallel calls: a result may come back before an earlier call's).
 CHAIN = f"""
@@ -53,13 +54,15 @@ OPTIONAL MATCH (c:Call)-[:DURING]->(i)
 OPTIONAL MATCH (s:Session)-[:HAS_CALL]->(c)
 OPTIONAL MATCH (c)-[:RAN]->(k:Command)
 OPTIONAL MATCH (c)-[:FAILED_WITH]->(e:ErrorSig)
-WITH i, loop, c, s, k, e,
+WITH i, loop, c, k, e,
+     CASE WHEN i.agent IS NOT NULL AND i.session_id IS NOT NULL
+          THEN i.agent + ':' + i.session_id ELSE s.id END AS own,
      CASE WHEN e.sig =~ $nomatch THEN 'nomatch' WHEN e.sig =~ $equals THEN 'equals' END AS shell
 OPTIONAL MATCH (oe:ErrorSig)
 WHERE oe.sig = e.sig OR (shell = 'nomatch' AND oe.sig =~ $nomatch)
    OR (shell = 'equals' AND oe.sig =~ $equals)
 OPTIONAL MATCH (os:Session)-[:HAS_CALL]->(oc:Call)-[:FAILED_WITH]->(oe)
-WHERE os.id <> s.id AND NOT os.id STARTS WITH (s.id + '/agent-')
+WHERE os.id <> own AND NOT os.id STARTS WITH (own + '/agent-')
   AND (shell IS NOT NULL OR k IS NULL OR (oc)-[:RAN]->(k))
 OPTIONAL MATCH (oc)-[:RAN]->(ok:Command)
 OPTIONAL MATCH (oc)-[:NEXT*1..{RECOVERY_HOPS}]->(g:Call {{ok: true}})-[:RAN]->(ok)

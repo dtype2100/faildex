@@ -121,8 +121,8 @@ two projects' gates of one name stay two. A store with no `Intent` (the public o
 shows its command repeats, with one line saying it has no gate failures or findings.
 The numbers agree with the other commands on the same record: a failed call's other
 sessions and those that got past it are counted as the notice after a failed call counts
-them (the same command, or any command for an error of the shell itself; not the call's
-own session or its subagents; a success dated before the failure is no recovery), a shell
+them (the same command, or any command for an error of the shell itself; not the
+instruction's own conversation or its subagents; a success dated before the failure is no recovery), a shell
 error repeats as zsh's whatever the command, and `--by-loop` counts the dated calls
 `faildex report` counts.
 The graph keeps no finding text: `intent show` picks it from the event log

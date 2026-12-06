@@ -971,7 +971,7 @@ def _check_report_options(args: argparse.Namespace, parser: argparse.ArgumentPar
 def _check_intent_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if args.action == "show" and not args.id:
         parser.error(t("err.intent_needs_id"))
-    if args.action != "show" and args.id:
+    if args.action != "show" and args.id is not None:
         parser.error(t("err.intent_no_id"))
     if args.action != "show" and args.events is not None:
         parser.error(t("err.intent_events", action=args.action))

@@ -812,6 +812,36 @@ def _other_sessions(out: str) -> list[tuple[int, int]]:
     return [(int(a), int(b)) if a else (0, 0) for a, b in found]
 
 
+def _others_by_call(out: str) -> list[tuple[str, tuple[int, int]]]:
+    """(command, (failed in, got past it in)) of each failed call `intent show` printed."""
+    found = re.findall(
+        r"^  - (\S+?): .*\n    .*other sessions: (?:failed in (\d+), got past it in (\d+)|no record)",
+        out, re.MULTILINE,
+    )
+    return [(command, (int(a), int(b)) if a else (0, 0)) for command, a, b in found]
+
+
+def test_a_subagent_s_failure_does_not_count_its_own_conversation(tmp_path, capsys):
+    """A subagent's calls belong to the instruction that started it: its parent
+    conversation and its sibling subagents are the instruction's own, not other sessions."""
+    logs = tmp_path / "logs"
+    claude(logs / f"{SESSION}.jsonl", SESSION,
+           [prompt("go", "p1"), bash("cat missing.txt", CAT_ERR), bash("cat missing.txt")], day="2026-12-06")
+    for agent in ("x1", "x2"):
+        claude(logs / SESSION / "subagents" / f"agent-{agent}.jsonl", SESSION,
+               [bash("cat missing.txt", CAT_ERR), bash("cat missing.txt")], agent_id=agent, prompt_id="p1",
+               day="2026-12-06")
+    store = tmp_path / "store"
+    _ingest("--claude", logs, "--store", store)
+    code, out = _run(capsys, "intent", "show", intent("p1"), "--store", store)
+    assert code == 0 and _others_by_call(out) == [("cat", (0, 0))] * 3
+    claude(logs / "z.jsonl", "z", [bash("cat missing.txt", CAT_ERR)], day="2026-12-01")
+    store = tmp_path / "store2"
+    _ingest("--claude", logs, "--store", store)
+    code, out = _run(capsys, "intent", "show", intent("p1"), "--store", store)
+    assert code == 0 and _others_by_call(out) == [("cat", (1, 0))] * 3
+
+
 def _count_store(tmp_path: Path) -> Path:
     """p1 failed `cat missing.txt` and hit a glob that matched nothing; other sessions:
     - `a` failed `cat` and then ran it fine (a recovery),
@@ -820,13 +850,14 @@ def _count_store(tmp_path: Path) -> Path:
     - `c` failed `cat` inside a compound line (a failure, but it proves no recovery),
     - `d` hit the same glob error with another command and then ran it fine (a shell
       error is one failure whatever the command),
-    - the current session's own subagent failed `cat` too (not another session)."""
+    - the instruction's own subagent failed `cat` too (a call of the instruction, and
+      not another session)."""
     logs = tmp_path / "logs"
     claude(logs / f"{SESSION}.jsonl", SESSION,
            [prompt("go", "p1"), bash("cat missing.txt", CAT_ERR), bash("ls *.md", GLOB_ERR)],
            day="2026-12-06")
     claude(logs / SESSION / "subagents" / "agent-x1.jsonl", SESSION, [bash("cat missing.txt", CAT_ERR)],
-           agent_id="x1", day="2026-12-06")
+           agent_id="x1", prompt_id="p1", day="2026-12-06")
     claude(logs / "a.jsonl", "a", [bash("cat missing.txt", CAT_ERR), bash("cat missing.txt")], day="2026-12-01")
     claude(logs / "b.jsonl", "b",
            [bash("cat missing.txt", CAT_ERR, ts="2026-12-02T09:02:00.000Z"),
@@ -876,7 +907,8 @@ def test_intent_show_and_repeats_count_as_the_notice_does(tmp_path, capsys):
             record = failed_call(line, "Exit code 1\n" + (CAT_ERR if line.startswith("cat") else GLOB_ERR),
                                  SESSION)
             item = _precedent(db, record, 1)
-            own = lambda key: key == SESSION or key.startswith(f"{SESSION}/agent-")
+            key = record.session_key  # as the store keys sessions: the agent first
+            own = lambda stored, key=key: stored == key or stored.startswith(f"{key}/agent-")
             want.append((len(item.sessions), len({s for s in item.session_fixes if not own(s)})))
         cat_sig = failed_call("cat missing.txt", "Exit code 1\n" + CAT_ERR).error_sig
         every = {"cat": failures(db, "cat")[cat_sig], "zsh": failures(db)[NOMATCH_SIG]}
@@ -884,7 +916,8 @@ def test_intent_show_and_repeats_count_as_the_notice_does(tmp_path, capsys):
         db.close()
     # a, b and c failed cat and a got past it; d hit the glob and got past it with rm.
     assert want == [(3, 1), (1, 1)]
-    assert _other_sessions(out) == want
+    # The subagent's cat failure is the instruction's too, with the same other sessions.
+    assert sorted(_others_by_call(out)) == [("cat", want[0]), ("cat", want[0]), ("ls", want[1])]
     code, out = _run(capsys, "report", "--repeats", "--all", "--store", store)
     rows = {line.split("  ")[-1].split("  [")[0].strip(): line.split() for line in out.splitlines()[1:-1]}
     assert rows[f"cat: {cat_sig}"][3] == str(len(every["cat"].sessions))  # every session
@@ -1016,6 +1049,8 @@ def test_gate_failures_of_one_name_in_two_projects_are_two_rows(tmp_path, capsys
     [
         ["intent", "show", "claude-code:a:b", "--top", "3", "--store", "s"],
         ["intent", "recent", "--store", "s"],
+        ["intent", "list", ""],  # an id given, even if empty
+        ["intent", "recent", ""],
     ],
 )
 def test_an_option_the_action_does_not_use_is_a_usage_error(argv):
