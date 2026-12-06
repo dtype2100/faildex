@@ -370,11 +370,13 @@ def test_the_frozen_tasks_escaped_often_enough_in_the_pilot():
             if r["task"] == task and r["tasks_sha256"] == bench.tasks_sha256()
         ]  # fmt: skip
         assert len(group) == bench.PILOT_REPS and sum(r["escaped"] for r in group) >= 5
+    # Every candidate of every round is in the README with its count, dropped ones too.
     readme = (BENCH / "README.md").read_text(encoding="utf-8")
-    for task in TASK_IDS:
-        if task not in chosen:
-            mine = [r for r in bench.counted(pilot) if r["task"] == task]
-            assert f"`{task}`" in readme and f"{sum(r['escaped'] for r in mine)}/" in readme
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for row in bench.counted(pilot):
+        groups.setdefault((row["tasks_sha256"], row["task"]), []).append(row)
+    for (_, task), group in groups.items():
+        assert f"`{task}` {sum(r['escaped'] for r in group)}/{len(group)}" in readme
 
 
 def test_the_main_runs_are_the_frozen_tasks_ten_times_each():
