@@ -250,16 +250,16 @@ faildex findings
 
 **9. 반복된 지적에 게이트 채택하기**
 ```bash
-faildex gate adopt ID
+faildex gate adopt GATE_ID
 ```
-바뀌는 것: `"origin": "finding"`으로 쓴 게이트가 지적이 기록된 상태에서 실패하고 지금은 통과하는지(`reproduced`) 확인해 미리보기를 보입니다. 미리보기가 출력한 승인 줄을 터미널에서 실행하면 신뢰합니다.
+바뀌는 것: `"origin": "finding"`으로 쓴 게이트(`GATE_ID`는 `faildex-gates.json`의 그 게이트 `id`)가 지적이 기록된 상태에서 실패하고 지금은 통과하는지(`reproduced`) 확인해 미리보기를 보입니다. 미리보기가 출력한 승인 줄을 터미널에서 실행하면 신뢰합니다.
 
 **10. 실패 지시 하나 따라가기**
 ```bash
 faildex intent list
 faildex intent show ID
 ```
-바뀌는 것: 아무것도 쓰지 않습니다. `intent show`는 지시 하나를 사슬로 보입니다: 작업 방식(기록에서 추정), 명령 실패와 알림, 게이트 실패, 지적, 그 지적에서 채택된 게이트. `--scenario`를 붙이면 합성 예시를 봅니다.
+바뀌는 것: 아무것도 쓰지 않습니다. `intent show`는 지시 하나를 사슬로 보입니다: 작업 방식(기록에서 추정), 명령 실패와 알림, 게이트 실패, 지적, 그 지적에서 채택된 게이트. `--scenario`를 붙이면 합성 예시를 보며, 처음 쓸 때 캐시 폴더에 시나리오 스토어를 만듭니다.
 
 **11. 다시 나온 실패 세기**
 ```bash
@@ -279,6 +279,7 @@ faildex link --remove
 - 이 명령은 faildex 항목(가져오기 줄, 훅)과 faildex 자신의 복사본(스킬, Antigravity 플러그인)만, 그것도 바이트가 faildex가 쓴 것과 같을 때만 지웁니다. 고친 복사본은 `left`로 알리고 남기며, 다른 서버가 든 `mcp_config.json`에서는 faildex 항목만 뺍니다. 설정 파일(`CLAUDE.md`, `settings.json`, `hooks.json`)과 모든 백업은 link가 만든 것이라도 남기고, 무엇이 남았는지 알려 주므로 필요 없으면 직접 지우세요. `~/faildex-rules.md`도 남습니다.
 - `~/.claude/settings.json`의 `PostToolUseFailure`와 `PreToolUse`에서 `faildex link`가 쓴 faildex 훅도 빼고, 다른 훅과 설정은 그대로 둡니다. 직접 쓴 `faildex hook`은 남고(`관리 밖`으로 보여 줌), 프로젝트의 `.claude/settings.json`에 넣은 것도 남습니다.
 - 게이트 훅도 남습니다. 프로젝트의 `.claude/settings.local.json`(또는 `.claude/settings.json`)에서 `faildex hook --agent claude`를 실행하는 `UserPromptSubmit`과 `Stop` 항목을 지우세요. 게이트와 리뷰 기록은 `~/.faildex`(`events.jsonl`, `gate-trust.json`, `gate-state/`)에 있고, 저장소에 남긴 상태는 ref이며 POSIX 셸에서 `git for-each-ref --format='%(refname)' refs/faildex/ | xargs -n 1 git update-ref -d`로 지웁니다.
+- `~/.cache/faildex`(또는 `$XDG_CACHE_HOME/faildex`)를 지우면 demo가 복사한 공개 스토어와 합성 시나리오 스토어가 사라지고, 다음 실행 때 다시 만듭니다.
 - `~/.faildex`를 지우면 개인 스토어와 저장된 언어가 사라지고, `--store` 없이 실행한 명령은 `FAILDEX_STORE`나 `./store`가 없으면 공개 데모 스토어를 씁니다.
 
 ### 출력 언어

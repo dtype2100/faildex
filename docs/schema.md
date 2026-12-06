@@ -30,7 +30,9 @@ The single write path is `faildex.schema.ingest(db, records)`.
 
 These add eight node kinds to the five above, thirteen in all. Neither the committed
 `store/` nor `build-store` holds them; the synthetic scenario that ships with faildex
-has its own store with every one of them (`faildex intent list --scenario`).
+has its own store with `Session`, `Call`, `Command`, `ErrorSig`, `Intent`, `LoopStyle`,
+`Gate`, `GateFailure`, `AgentReview`, `HumanReview`, `Reviewer` and `Finding` (all but
+`Source`: no public dataset; `faildex intent list --scenario`).
 
 `faildex ingest` on your own store also reads the event log that the gate hook and
 `faildex review` write (`~/.faildex/events.jsonl`, or `--events FILE`). It records

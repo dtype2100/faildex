@@ -333,3 +333,29 @@ def test_findings_scenario_json_on_a_console_that_is_not_utf8_keeps_its_mark(mon
     assert raw.isascii()
     data = json.loads(raw.decode("cp1252"))
     assert data["synthetic_scenario"] is True and data["note"].startswith(HEAD)
+
+
+def test_findings_scenario_json_note_is_english_in_any_lang(monkeypatch):
+    """Review F-1: JSON stays in English (README, "Output language"), on a UTF-8 console
+    under --lang ko too."""
+    import io
+    import json
+    import sys
+
+    out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", out)
+    assert main(["--lang", "ko", "findings", "--scenario", "--json"]) == 0
+    out.flush()
+    data = json.loads(out.buffer.getvalue().decode("utf-8"))
+    assert data["note"].startswith(HEAD)
+
+
+def test_the_schema_doc_names_the_kinds_the_scenario_store_holds(scenario_db):
+    """Review F-6: docs/schema.md says which node kinds the scenario's store has."""
+    text = (scenario.DATA.parents[3] / "docs" / "schema.md").read_text(encoding="utf-8")
+    said = re.search(r"has its own store with (.*?) \(all but", text, re.DOTALL)
+    assert said, "docs/schema.md no longer says what the scenario's store holds"
+    named = set(re.findall(r"`(\w+)`", said.group(1)))
+    held = {label for r in scenario_db.execute("MATCH (n) RETURN DISTINCT labels(n) AS l")
+            for label in r["l"]}
+    assert named == held

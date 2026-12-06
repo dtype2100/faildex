@@ -56,7 +56,7 @@ On your own project:
 7. `faildex ingest` reads the event log into your store.
 8. `faildex findings` shows each finding, how often it came back, and its gate; one
    people raised in 2 or more instructions with no gate is a gate candidate.
-9. Write a gate for it with `"origin": "finding"`, then `faildex gate adopt ID` and the
+9. Write a gate for it with `"origin": "finding"`, then `faildex gate adopt GATE_ID` (its `id` in the gate file) and the
    approval line it prints ([what `gate adopt` checks](#what-gate-adopt-checks)).
 10. `faildex intent show ID` follows one failed instruction; `faildex intent list` lists them.
 11. `faildex report --repeats` counts what came back, `--by-loop` per way of working.

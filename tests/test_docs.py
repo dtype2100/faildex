@@ -519,3 +519,44 @@ def test_readme_limits_the_template_wording_to_failures_without_a_recovery():
         for needle in needles:
             assert needle in text, (name, needle)
 
+
+
+# --- review round 2 of PR #78: Undo, the demo's caches, the gate id ----------------------
+
+def _undo(text: str, head: str) -> str:
+    return text.split(head, 1)[1].split("\n### ", 1)[0]
+
+
+@pytest.mark.parametrize(("name", "head"), [("README.md", "### Undo"), ("README.ko.md", "### 되돌리기")])
+def test_readme_undo_covers_the_gates_and_the_caches(name, head):
+    undo = _undo((ROOT / name).read_text(encoding="utf-8"), head)
+    for shown in ("UserPromptSubmit", "gate-trust.json", "refs/faildex/", "~/.cache/faildex",
+                  "XDG_CACHE_HOME"):
+        assert shown in undo, (name, shown)
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_help_undo_covers_what_the_readme_undo_does(lang):
+    from faildex.i18n import t
+
+    out = t("help.undo", lang)
+    for shown in ("UserPromptSubmit", "gate-trust.json", "refs/faildex/", "~/.cache/faildex"):
+        assert shown in out, (lang, shown)
+
+
+def test_gate_adopt_takes_a_gate_id_not_an_instruction_id():
+    from faildex.guide import commands as all_commands
+
+    commands = all_commands()
+    assert "faildex gate adopt GATE_ID" in commands
+    assert not any(c.startswith("faildex gate adopt ID") for c in commands)
+    for name in ("README.md", "README.ko.md"):
+        assert "faildex gate adopt GATE_ID" in (ROOT / name).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("lang", "words"), [("en", "synthetic scenario"), ("ko", "합성 시나리오")])
+def test_the_demo_summary_and_step_10_say_the_scenario_has_a_cache(capsys, lang, words):
+    from faildex.i18n import t
+
+    assert words in t("cmd.demo", lang)
+    assert "cache" in t("help.gates.10.change", lang) or "캐시" in t("help.gates.10.change", lang)

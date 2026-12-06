@@ -61,7 +61,7 @@ PARTS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
             ("faildex review add --human --previous --finding \"The Korean README was not updated\"",),
             ("faildex ingest",),
             ("faildex findings",),
-            ("faildex gate adopt ID",),
+            ("faildex gate adopt GATE_ID",),
             ("faildex intent list", "faildex intent show ID"),
             ("faildex report --repeats", "faildex report --repeats --by-loop"),
         ),

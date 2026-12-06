@@ -252,16 +252,16 @@ What changes: nothing is written. Each finding with the instructions people rais
 
 **9. Adopt a gate for a repeated finding**
 ```bash
-faildex gate adopt ID
+faildex gate adopt GATE_ID
 ```
-What changes: for a gate written with `"origin": "finding"`: checks it fails on the states the finding was recorded in and passes now (`reproduced`) and prints a preview; the approval line it prints, run in a terminal, trusts it.
+What changes: for a gate written with `"origin": "finding"` (`GATE_ID` is its `id` in `faildex-gates.json`): checks it fails on the states the finding was recorded in and passes now (`reproduced`) and prints a preview; the approval line it prints, run in a terminal, trusts it.
 
 **10. Follow one failed instruction**
 ```bash
 faildex intent list
 faildex intent show ID
 ```
-What changes: nothing is written. `intent show` prints one instruction as a chain: how the person worked (estimated from the log), failed commands and notices, gate failures, findings and the gates adopted from them. Add `--scenario` for the synthetic example.
+What changes: nothing is written. `intent show` prints one instruction as a chain: how the person worked (estimated from the log), failed commands and notices, gate failures, findings and the gates adopted from them. Add `--scenario` for the synthetic example; its first use builds the scenario's store in the cache folder.
 
 **11. Count what came back**
 ```bash
@@ -281,6 +281,7 @@ faildex link --remove
 - That command takes out faildex's entries (the import line, the hooks) and faildex's own copies (skills, the Antigravity plugin) only while their bytes are what faildex wrote (a copy you changed stays, listed as `left`; `mcp_config.json` with other servers loses only faildex's entry); settings files (`CLAUDE.md`, `settings.json`, `hooks.json`) and every backup stay, even ones link made, and it lists what is left so you can delete what you do not need. `~/faildex-rules.md` stays.
 - It also takes the faildex hooks `faildex link` wrote out of `PostToolUseFailure` and `PreToolUse` in `~/.claude/settings.json`, keeping every other hook and setting; a `faildex hook` you wrote yourself stays (listed as `not managed`), and so does one in a project's `.claude/settings.json`.
 - The gate hooks stay too: delete the `UserPromptSubmit` and `Stop` entries running `faildex hook --agent claude` from the project's `.claude/settings.local.json` (or `.claude/settings.json`). Gate and review records are in `~/.faildex` (`events.jsonl`, `gate-trust.json`, `gate-state/`); the states kept in a repository are refs, removed in a POSIX shell with `git for-each-ref --format='%(refname)' refs/faildex/ | xargs -n 1 git update-ref -d`.
+- Deleting `~/.cache/faildex` (or `$XDG_CACHE_HOME/faildex`) removes the demo's copy of the public store and the synthetic scenario's store; the next run makes them again.
 - Deleting `~/.faildex` removes your private store and the saved language; commands without `--store` then use the public demo store, unless `FAILDEX_STORE` or `./store` applies.
 
 ### Output language

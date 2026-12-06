@@ -203,7 +203,7 @@ def run_findings(args: argparse.Namespace) -> int:
     if args.json:
         out: dict = {"findings": rows}
         if args.scenario:  # what reads only the JSON must still tell it is invented
-            out = {"synthetic_scenario": True, "note": t("scenario.head"), **out}
+            out = {"synthetic_scenario": True, "note": t("scenario.head", "en"), **out}
         # Words as they are only on UTF-8: elsewhere a character can encode and still come
         # back as another (¥ is the backslash byte in Shift_JIS, 〜 becomes ～ in CP932),
         # so every non-ASCII one is a \u escape, valid in any encoding and the same value.
