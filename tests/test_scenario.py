@@ -215,3 +215,10 @@ def test_demo_keeps_its_first_part_and_ends_with_the_scenario(capsys, public_cop
                   "Gates adopted from these findings (1)", "repeats  failure key",
                   "faildex intent list --scenario", "faildex gate init"):
         assert shown in rest, shown
+
+
+@pytest.mark.parametrize("readme", ["README.md", "README.ko.md"])
+def test_the_readmes_block_example_is_what_the_hook_function_makes(scenario_db, readme):
+    text = (scenario.DATA.parents[3] / readme).read_text(encoding="utf-8")
+    blocks = re.findall(r"^```text\n(\[faildex gate .*?)\n```$", text, re.MULTILINE | re.DOTALL)
+    assert blocks == [scenario.block_example(scenario_db)]
