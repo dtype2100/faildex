@@ -495,7 +495,8 @@ def test_the_export_reads_the_project_objects_through_one_clean_line(tmp_path):
         dest = workspace.checkout(workspace.tree_of("HEAD"), "now")
         data = (dest / ".git" / "objects" / "info" / "alternates").read_bytes()
         assert b"\r" not in data and data.endswith(b"/objects\n")
-        assert (dest / "README.md").read_bytes() == b"hello\n"
+        # exactly the blob (gatekit writes it in text mode, so on Windows it holds \r\n)
+        assert (dest / "README.md").read_bytes() == subprocess_blob(root, "HEAD", "README.md")
     finally:
         workspace.close()
 
