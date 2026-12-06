@@ -85,6 +85,7 @@ def test_a_finding_raised_again_after_adoption_is_a_gap(tmp_path, capsys):
         "gates": ["example"],
         "replay": "reproduced",
         "adopted_at": "2026-12-03T12:00:00Z",
+        "checked": False,  # run outside the gate's project: shown from the record
     }
     assert not row["candidate"] and not row["gap"]
 
@@ -139,3 +140,85 @@ def test_both_languages_print(tmp_path, capsys, lang):
     out = capsys.readouterr().out
     mark = "gate candidate" if lang == "en" else "게이트 후보"
     assert code == 0 and KEY in out and f"[{mark}]" in out and PROJECT not in out
+
+
+# M5: an adopted gate counts only while it is trusted as it is now ------------------------
+
+
+def adopted_repo(tmp_path, monkeypatch, capsys):
+    """A repository whose finding gate for KEY was adopted (library path), two people's
+    findings in the default event log, and a store that holds them all."""
+    from faildex import events as ev
+    from faildex import gate as gates
+    from faildex.gatecli import trust
+
+    root = init_repo(tmp_path / "repo")
+    write_gates(
+        root,
+        [gate_entry("example", "gates/example.py", origin="finding", finding=KEY)],
+        {"gates/example.py": "# gate: always passes\n"},
+    )
+    monkeypatch.chdir(root)
+    log = Path.home() / ".faildex" / "events.jsonl"
+    for event in (human(1, 1), human(2, 2)):
+        ev.append(event, log)
+    trust(root, gates.load(root)[0], replay="reproduced", replayed=1, adoption_id="0badf00d")
+    store = tmp_path / "store"
+    assert main(["ingest", "--events", str(log), "--store", str(store)]) == 0
+    capsys.readouterr()
+    return root, log, store
+
+
+def test_an_adopted_gate_whose_files_changed_is_not_counted_as_adopted(tmp_path, capsys, monkeypatch):
+    root, log, store = adopted_repo(tmp_path, monkeypatch, capsys)
+    row = as_json(capsys, store, log)[KEY]
+    assert row["gate"]["state"] == "adopted" and not row["candidate"]
+    (root / "gates/example.py").write_text("# gate: always passes, edited\n", encoding="utf-8")
+    row = as_json(capsys, store, log)[KEY]
+    assert row["gate"]["state"] == "changed" and row["gate"]["gates"] == ["example"]
+    assert row["candidate"] and not row["gap"]
+    out = findings(capsys, store, log)[1]
+    assert "changed since adoption" in out and "faildex gate adopt example" in out
+
+
+def test_outside_the_project_the_adoption_on_record_is_shown_unchecked(tmp_path, capsys, monkeypatch):
+    _, log, store = adopted_repo(tmp_path, monkeypatch, capsys)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    row = as_json(capsys, store, log)[KEY]
+    assert row["gate"]["state"] == "adopted" and row["gate"]["checked"] is False
+    assert "not checked" in findings(capsys, store, log)[1]
+
+
+# M9: which words are shown ---------------------------------------------------------------
+
+
+def test_the_words_shown_are_the_earliest_reviews_not_the_smallest_id(tmp_path, capsys):
+    early = review("f" * 32, "2026-12-01T10:00:00Z", "p1", "human", "user", [(KEY, "Early words", "correction")])
+    late = review("0" * 32, "2026-12-02T10:00:00Z", "p2", "human", "user", [(KEY, "late words", "correction")])
+    log, store = ingest(tmp_path, capsys, [late, early])
+    assert as_json(capsys, store, log)[KEY]["text"] == "Early words"
+
+
+def test_without_the_first_events_words_the_earliest_remaining_ones_show(tmp_path, capsys):
+    first = review("f" * 32, "2026-12-01T10:00:00Z", "p1", "human", "user", [(KEY, None, "correction")])
+    second = review("e" * 32, "2026-12-02T10:00:00Z", "p2", "human", "user", [(KEY, "Second words", "correction")])
+    third = review("0" * 32, "2026-12-03T10:00:00Z", "p3", "human", "user", [(KEY, "third words", "correction")])
+    log, store = ingest(tmp_path, capsys, [third, second, first])
+    assert as_json(capsys, store, log)[KEY]["text"] == "Second words"
+
+
+def test_gate_adopt_shows_the_same_words_as_findings(tmp_path, capsys, monkeypatch):
+    early = review("f" * 32, "2026-12-01T10:00:00Z", "p1", "human", "user", [(KEY, "Early words", "correction")])
+    late = review("0" * 32, "2026-12-02T10:00:00Z", "p2", "human", "user", [(KEY, "late words", "correction")])
+    log = write(Path.home() / ".faildex" / "events.jsonl", [late, early])
+    root = init_repo(tmp_path / "repo")
+    write_gates(
+        root,
+        [gate_entry("example", "gates/example.py", origin="finding", finding=KEY)],
+        {"gates/example.py": "# gate: always passes\n"},
+    )
+    monkeypatch.chdir(root)
+    main(["gate", "adopt", "example", "--events", str(log)])
+    assert f"from finding {KEY}: Early words" in capsys.readouterr().out

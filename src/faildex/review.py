@@ -135,13 +135,18 @@ def newest_transcript(cwd: Path) -> Path | None:
     return max(files, key=lambda p: (p.stat().st_mtime, str(p)))
 
 
-def _typed(path: Path) -> tuple[str, list]:
-    """(conversation id, the instructions a person typed, in file order) of a transcript."""
+def _prompts(path: Path) -> tuple[str, list]:
+    """(conversation id, every instruction line of a transcript, in file order)."""
     from faildex.adapters.claude_code import read_transcript
 
     _, found = read_transcript(path)
-    prompts = sorted(found.prompts.values(), key=lambda p: p.line)
-    return found.conversation, [p for p in prompts if p.kind == "typed"]
+    return found.conversation, sorted(found.prompts.values(), key=lambda p: p.line)
+
+
+def _typed(path: Path) -> tuple[str, list]:
+    """(conversation id, the instructions a person typed, in file order) of a transcript."""
+    conversation, prompts = _prompts(path)
+    return conversation, [p for p in prompts if p.kind == "typed"]
 
 
 def recent(cwd: Path, back: int) -> Chosen:
@@ -162,7 +167,9 @@ def recent(cwd: Path, back: int) -> Chosen:
 
 
 def given(intent: str, cwd: Path) -> Chosen:
-    """An instruction named by id; its time from its transcript when one is found."""
+    """An instruction named by id; its time from its transcript when one is found. Any
+    instruction line counts here (a system line too), not only typed ones: the id says
+    which."""
     parts = eventlog.split_intent(intent)
     if parts is None:
         raise ReviewError("bad_intent", usage=True)
@@ -175,10 +182,10 @@ def given(intent: str, cwd: Path) -> Chosen:
             continue
         for path in files:
             try:
-                _, typed = _typed(path)
+                _, prompts = _prompts(path)
             except OSError:
                 continue
-            for item in typed:
+            for item in prompts:
                 if item.prompt_id == prompt_id:
                     return Chosen(intent, eventlog.second(item.ts))
     return Chosen(intent, None)
@@ -213,6 +220,21 @@ def keep_state(root: Path, keys: list[str], ts: str) -> dict:
 # Writing a review -------------------------------------------------------------------------
 
 
+def events_inside(root: Path, events: Path) -> bool:
+    """Whether the event log `events` is a file a state of `root` would hold: inside its
+    working folder (not under .git) and not ignored by git. Such a state would carry the
+    findings' words, which belong in the event log only."""
+    path = Path(events).expanduser().resolve()
+    try:
+        rel = path.relative_to(Path(root).resolve())
+    except ValueError:
+        return False
+    if not rel.parts or rel.parts[0] == ".git":
+        return False
+    done = fp.git(root, "check-ignore", "-q", "--", rel.as_posix(), check=False)
+    return done.returncode != 0  # 0: ignored; 1: not; anything else: take it as not
+
+
 def record(
     *,
     kind: str,
@@ -239,6 +261,8 @@ def record(
         state["why"] = "no_repo"
     elif not snapshot:
         state["why"] = "no_snapshot"
+    elif events_inside(root, events or eventlog.default_path()):
+        raise ReviewError("events_inside")
     else:
         state = {**keep_state(root, [f["key"] for f in findings], ts), "why": None}
         if state["state_commit"] is None:
@@ -298,24 +322,103 @@ def _rows(db, query: str) -> list[dict]:
         return []
 
 
-def _proposed(root: Path | None) -> dict[str, list[str]]:
-    """{finding key: ids of the gates in this project's gate file that come from it and
-    are not trusted as they are now}."""
+def earliest_texts(events: list[dict]) -> dict[str, str]:
+    """{finding key: the words of the earliest `review` event that has them}, in log
+    order (eventlog.ordered), never by event id."""
+    texts = eventlog.finding_texts(events)
+    out: dict[str, str] = {}
+    for event in eventlog.ordered(events):
+        for item in event["findings"] if event["event"] == "review" else ():
+            text = texts.get((event["event_id"], item["key"]))
+            if text is not None:
+                out.setdefault(item["key"], text)
+    return out
+
+
+def finding_text(events: list[dict], key: str, first: str | None = None) -> str | None:
+    """The words shown for finding `key` (findings and gate adopt show the same): those
+    of event `first` (the store's first_event) when the log still has them, else the
+    earliest that remain; None when no event has them."""
+    if first is not None:
+        text = eventlog.finding_texts(events).get((first, key))
+        if text is not None:
+            return text
+    return earliest_texts(events).get(key)
+
+
+def _project_gates(root: Path | None):
+    """(project hash, {gate id: Gate} of this project's gate file, the trust record), or
+    None outside a repository or without a readable gate file."""
     if root is None:
-        return {}
+        return None
     from faildex import gate as gates
 
     try:
         defined = gates.load(root)
     except (OSError, gates.GateFileError):
+        return None
+    return fp.project_hash(root), {gate.id: gate for gate in defined}, gates.read_trust()
+
+
+def _proposed(root: Path | None, here) -> dict[str, list[str]]:
+    """{finding key: ids of the gates in this project's gate file that come from it and
+    are not trusted as they are now}."""
+    if here is None:
         return {}
-    project = fp.project_hash(root)
-    record_ = gates.read_trust()
+    from faildex import gate as gates
+
+    project, defined, record_ = here
     found: dict[str, list[str]] = defaultdict(list)
-    for gate in defined:
+    for gate in defined.values():
         if gate.origin == "finding" and not gates.is_trusted(record_, project, gate, root):
             found[gate.finding].append(gate.id)
     return found
+
+
+def _now_trusted(gate_node: dict, root: Path | None, here) -> bool | None:
+    """Whether an adopted Gate of the graph is trusted as it is now: None when that cannot
+    be checked here (outside the repository, or a gate of another project)."""
+    if here is None or gate_node.get("project") != here[0]:
+        return None
+    from faildex import gate as gates
+
+    project, defined, record_ = here
+    gate = defined.get(gate_node.get("name") or "")
+    return gate is not None and gates.is_trusted(record_, project, gate, root)
+
+
+def _gate_state(adopted: list[dict], proposed: list[str], root: Path | None, here) -> dict:
+    """The state of a finding's gate: adopted (trusted as it is now, or on record only
+    when that cannot be checked: `checked` False), changed (adopted, but its definition
+    or files changed since, so it no longer runs), proposed, or none."""
+    on_record = sorted(adopted, key=lambda g: (g.get("trusted_at") or "", g["id"]))
+    trusted, changed = [], []
+    for gate in on_record:
+        now = _now_trusted(gate, root, here)
+        (changed if now is False else trusted).append((gate, now))
+    if trusted:
+        last = trusted[-1][0]
+        return {
+            "state": "adopted",
+            "gates": [g.get("name") or g["id"] for g, _ in trusted],
+            "replay": last.get("replay"),
+            "adopted_at": last["trusted_at"],
+            "checked": all(now for _, now in trusted),
+        }
+    if changed:
+        last = changed[-1][0]
+        return {
+            "state": "changed",
+            "gates": [g.get("name") or g["id"] for g, _ in changed],
+            "replay": last.get("replay"),
+            "adopted_at": last["trusted_at"],
+            "checked": True,
+        }
+    if proposed:
+        return {"state": "proposed", "gates": sorted(proposed), "replay": None,
+                "adopted_at": None, "checked": here is not None}  # fmt: skip
+    return {"state": "none", "gates": [], "replay": None, "adopted_at": None,
+            "checked": here is not None}  # fmt: skip
 
 
 def collect(db, events: list[dict], root: Path | None) -> list[dict]:
@@ -323,10 +426,6 @@ def collect(db, events: list[dict], root: Path | None) -> list[dict]:
     instructions people raised it in, the agent reviews that did, when it was seen, and
     the state of its gate. Sorted: gate gaps, then candidates, then the rest; within each
     the most instructions first, then the latest."""
-    texts = eventlog.finding_texts(events)
-    by_key: dict[str, str] = {}
-    for (_, key), text in sorted(texts.items()):
-        by_key.setdefault(key, text)
     human: dict[str, dict[str, str | None]] = defaultdict(dict)
     for row in _rows(db, _HUMAN):
         human[row["key"]][row["intent"]] = row["ts"]
@@ -338,34 +437,23 @@ def collect(db, events: list[dict], root: Path | None) -> list[dict]:
         gate = row["g"] or {}
         if gate.get("finding") == row["key"] and gate.get("trusted_at"):
             adopted[row["key"]].append(gate)
-    proposed = _proposed(root)
+    texts, earliest = eventlog.finding_texts(events), earliest_texts(events)
+    here = _project_gates(root)
+    proposed = _proposed(root, here)
     rows = []
     for node in _rows(db, _FINDINGS):
         props = node["p"] or {}
         key = props.get("id")
         if not isinstance(key, str):
             continue
-        text = texts.get((props.get("first_event"), key)) or by_key.get(key)
+        text = texts.get((props.get("first_event"), key)) or earliest.get(key)
         times = [t for t in [*human[key].values(), *agent[key].values()] if t]
         if props.get("first_seen"):
             times.append(props["first_seen"])
-        gates_ = sorted(adopted[key], key=lambda g: (g.get("trusted_at") or "", g["id"]))
-        state = {"state": "none", "gates": [], "replay": None, "adopted_at": None}
-        if gates_:
-            last = gates_[-1]
-            state = {
-                "state": "adopted",
-                "gates": [g.get("name") or g["id"] for g in gates_],
-                "replay": last.get("replay"),
-                "adopted_at": last["trusted_at"],
-            }
-        elif proposed.get(key):
-            state = {"state": "proposed", "gates": sorted(proposed[key]), "replay": None,
-                     "adopted_at": None}
+        state = _gate_state(adopted[key], proposed.get(key, []), root, here)
+        working = state["state"] == "adopted"
         people = len(human[key])
-        gap = bool(gates_) and any(
-            (t or "") > state["adopted_at"] for t in human[key].values()
-        )
+        gap = working and any((t or "") > state["adopted_at"] for t in human[key].values())
         rows.append(
             {
                 "key": key,
@@ -376,7 +464,7 @@ def collect(db, events: list[dict], root: Path | None) -> list[dict]:
                 "first_seen": min(times) if times else None,
                 "last_seen": max(times) if times else None,
                 "gate": state,
-                "candidate": people >= CANDIDATE_AT and not gates_,
+                "candidate": people >= CANDIDATE_AT and not working,
                 "gap": gap,
             }
         )

@@ -306,20 +306,109 @@ def test_a_busy_lock_records_no_state(tmp_path, monkeypatch, capsys):
     assert lines()[-1]["state_commit"] is None and faildex_refs(root) == []
 
 
+def blobs(root: Path, commit: str) -> dict[str, bytes]:
+    """{path: bytes} of every file in a commit, read from git itself."""
+    import subprocess
+
+    from faildex.fingerprint import git_env
+
+    names = [n for n in git(root, "ls-tree", "-r", "-z", "--name-only", commit).split("\0") if n]
+    out = {}
+    for name in names:
+        done = subprocess.run(["git", "cat-file", "blob", f"{commit}:{name}"], cwd=str(root),
+                              capture_output=True, env=git_env(), check=True)
+        out[name] = done.stdout
+    return out
+
+
 def test_the_review_text_stays_in_the_event_log_only(tmp_path, monkeypatch, capsys):
     """The finding's words reach the event file and nowhere else: not the store, not the
-    hook index, not the refs."""
+    hook index, not the refs, not a file of the state commit."""
     from eventfix import snapshot
 
     root = init_repo(tmp_path / "repo")
     monkeypatch.chdir(root)
     secret = "Zebra-quartz finding words"
     assert add(capsys, "--human", "--intent", IID, "--finding", secret)[0] == 0
+    assert add(capsys, "--human", "--intent", IID, "--finding", "second")[0] == 0
     store = tmp_path / "store"
     assert main(["ingest", "--events", str(log()), "--store", str(store)]) == 0
     capsys.readouterr()
     assert "Zebra" not in json.dumps(snapshot(store))
-    for path in tmp_path.rglob("*"):  # the store, its hook index, the repository
-        if path.is_file():
+    for path in tmp_path.rglob("*"):  # the store and its hook index
+        if path.is_file() and ".git" not in path.relative_to(tmp_path).parts:
             assert b"Zebra" not in path.read_bytes(), path
     assert "Zebra" not in git(root, "for-each-ref")
+    for event in lines():
+        assert all(b"Zebra" not in data for data in blobs(root, event["state_commit"]).values())
+
+
+# M4: an event log inside the repository -----------------------------------------------------
+
+
+def test_an_event_log_the_state_would_hold_is_refused(tmp_path, monkeypatch, capsys):
+    root = init_repo(tmp_path / "repo")
+    monkeypatch.chdir(root)
+    inside = root / "notes" / "events.jsonl"
+    code, out = add(capsys, "--human", "--intent", IID, "--finding", "first", "--events", str(inside))
+    assert code == 1 and "--no-snapshot" in out and "events.jsonl" in out
+    assert not inside.exists() and faildex_refs(root) == []
+    # Without a state, or with the file ignored, it is fine; no state holds the log.
+    assert add(capsys, "--human", "--intent", IID, "--finding", "first", "--events", str(inside),
+               "--no-snapshot")[0] == 0
+    (root / ".gitignore").write_text("notes/\n", encoding="utf-8")
+    code, _ = add(capsys, "--human", "--intent", IID, "--finding", "second", "--events", str(inside))
+    assert code == 0
+    commit = lines(inside)[-1]["state_commit"]
+    held = blobs(root, commit)
+    assert "notes/events.jsonl" not in held and all(b"first" not in d for d in held.values())
+
+
+# M7: the time of an instruction given by id ---------------------------------------------------
+
+
+def test_an_intent_given_by_id_finds_the_time_of_a_system_line_too(tmp_path, monkeypatch, capsys):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    two_sessions(Path.cwd())
+    code, _ = add(capsys, "--human", "--intent", f"claude-code:{SESSION}:sys1", "--finding", "x")
+    assert code == 0 and lines()[-1]["intent_ts"] == "2026-12-02T08:30:00Z"
+
+
+# M10 -----------------------------------------------------------------------------------------
+
+
+def test_an_agent_review_without_severity_is_p2(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert add(capsys, "--agent", "codex", "--model", "m", "--round", "1", "--intent", IID,
+               "--finding", "x")[0] == 0
+    assert lines()[-1]["findings"][0]["severity"] == "P2"
+
+
+def test_finding_refs_past_200_lose_only_the_oldest_and_failures_stay(tmp_path, monkeypatch, capsys):
+    root = init_repo(tmp_path / "repo")
+    monkeypatch.chdir(root)
+    head = git(root, "rev-parse", "HEAD").strip()
+    old = [f"refs/faildex/findings/{n:016x}/{head[:12]}" for n in range(200)]
+    failure = "refs/faildex/failures/s/p/gate"
+    import subprocess
+
+    from faildex import events as ev
+    from faildex.fingerprint import git_env
+
+    made = "".join(f"create {r} {head}\n" for r in [*old, failure]).encode()
+    subprocess.run(["git", "update-ref", "--stdin"], cwd=str(root), input=made, env=git_env(),
+                   check=True)
+    monkeypatch.setattr(ev, "now", lambda: "2030-01-01T00:00:00Z")  # newer than every old ref
+    (root / "README.md").write_bytes(b"newer\n")
+    assert add(capsys, "--human", "--intent", IID, "--finding", "newest")[0] == 0
+    refs = faildex_refs(root)
+    new = finding_ref_of(lines()[-1])
+    assert new in refs and failure in refs
+    assert len([r for r in refs if r.startswith("refs/faildex/findings/")]) == 200
+    assert len(set(old) - set(refs)) == 1
+
+
+def finding_ref_of(event: dict) -> str:
+    return f"refs/faildex/findings/{event['findings'][0]['key']}/{event['state_commit'][:12]}"

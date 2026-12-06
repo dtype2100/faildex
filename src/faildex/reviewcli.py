@@ -124,6 +124,9 @@ def run_review(args: argparse.Namespace) -> int:
             snapshot=not args.no_snapshot,
             events=args.events,
         )
+    except rv.ReviewError:  # events_inside: nothing written
+        print(t("err.prefix", message=t("review.err.events_inside", file=events)))
+        return 1
     except OSError as err:
         print(t("err.prefix", message=err))
         return 1
@@ -198,6 +201,14 @@ def run_findings(args: argparse.Namespace) -> int:
                 ids=", ".join(gate["gates"]),
                 replay=gate["replay"] or "-",
                 at=gate["adopted_at"],
+            )
+            if not gate.get("checked", True):
+                shown += " " + t("findings.gate.unchecked")
+        elif gate["state"] == "changed":
+            shown = t(
+                "findings.gate.changed",
+                ids=", ".join(gate["gates"]),
+                again=" / ".join(f"faildex gate adopt {g}" for g in gate["gates"]),
             )
         elif gate["state"] == "proposed":
             shown = t("findings.gate.proposed", ids=", ".join(gate["gates"]))

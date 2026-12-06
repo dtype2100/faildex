@@ -552,6 +552,10 @@ def _state_result(state) -> str:
     return t(f"gate.result.{state.verdict}")
 
 
+# Refusals that come before any state is replayed: the states line is not shown.
+_BEFORE_REPLAY = frozenset({"now", "budget", "changed_during", "incomplete", "files", "git"})
+
+
 def _reason(gate, reason: str, values: dict) -> str:
     if reason == "now":
         return t("gate.adopt.why.now", result=_result(values["result"]))
@@ -579,7 +583,8 @@ def _approve_line(args, aid: str) -> str:
 
 def _adopt(root: Path, gate, args) -> int:
     from faildex import adopt
-    from faildex.eventlog import default_path, finding_texts, read_events
+    from faildex import review as rv
+    from faildex.eventlog import default_path, read_events
 
     if gate.origin != "finding":
         print(t("err.prefix", message=t("gate.adopt.project", id=gate.id)))
@@ -592,9 +597,7 @@ def _adopt(root: Path, gate, args) -> int:
         print(t("gate.adopt.already", id=gate.id))
         return 0
     found_events = read_events(args.events or default_path())
-    texts = [text for (_, key), text in sorted(finding_texts(found_events).items())
-             if key == gate.finding]
-    text = texts[0] if texts else t("gate.adopt.no_text")
+    text = rv.finding_text(found_events, gate.finding or "") or t("gate.adopt.no_text")
     try:
         result = adopt.check(gate, root, found_events, replay=not args.no_replay)
     except fp.FingerprintError as err:
@@ -603,7 +606,8 @@ def _adopt(root: Path, gate, args) -> int:
     print(t("gate.adopt.head", id=gate.id, key=gate.finding, text=text))
     print(t("gate.adopt.hash", hash=result.trust[:12]))
     print(t("gate.adopt.now", result=_result(result.now)))
-    if result.refusal and result.refusal[0] == "now":
+    reason = result.refusal[0] if result.refusal else None
+    if reason in _BEFORE_REPLAY:
         pass
     elif args.no_replay:
         print(t("gate.adopt.skipped"))
@@ -628,16 +632,29 @@ def _adopt(root: Path, gate, args) -> int:
         message = t("gate.adopt.expect", aid=result.adoption_id, expect=args.expect)
         print(t("err.prefix", message=message))
         return 1
+    # What is recorded is the hash the check was made with, never one taken again: files
+    # changed since then (by an agent working alongside) would be trusted unseen.
+    if gates.trust_hash(gate, root) != result.trust:
+        print(t("err.prefix", message=t("gate.adopt.changed")))
+        return 1
+    digest = result.trust
     try:
-        digest = trust(
-            root,
-            gate,
-            project=project,
-            events=args.events,
-            replay=result.replay,
-            replayed=len(result.states),
-            missing=result.missing,
-            adoption_id=result.adoption_id,
+        entry = gates.write_trust(project, gate, digest, replay=result.replay)
+        ev.append(
+            ev.event(
+                "gate_trusted",
+                ts=entry["at"],
+                project=project,
+                gate=gate.id,
+                trust_sha256=digest,
+                origin=gate.origin,
+                finding=gate.finding,
+                replay=result.replay,
+                replayed=len(result.states),
+                missing=result.missing,
+                adoption_id=result.adoption_id,
+            ),
+            args.events,
         )
     except OSError as err:
         print(t("err.prefix", message=err))

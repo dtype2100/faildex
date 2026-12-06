@@ -202,24 +202,42 @@ The store keeps only the key and the severity, never the line.
 ### What `gate adopt` checks
 
 1. The gate passes in the working folder, twice.
-2. Every state the finding was recorded in (each commit once) is taken out of its commit
-   into a temporary folder (`git read-tree` and `git checkout-index` with a temporary index;
-   never `git archive`, whose `export-ignore` and `export-subst` would change it), the gate's
-   current `files` are put on top, and the gate runs there. It must fail.
-3. The working folder (tracked files and untracked ones that are not ignored) is copied to a
-   temporary folder the same way, and the gate must pass there.
+2. Every state the finding was recorded in (each commit once, used when at least one of
+   its reviews recorded it whole) gets the gate's current `files` put on top, and the gate
+   runs on it. It must fail.
+3. The working state gets the same treatment, and the gate must pass on it.
+
+Every state goes the same way. Its tree (for the working state: tracked files as they are
+now and untracked ones that are not ignored, taken as a failure state is, with its new git
+objects kept in a temporary folder) gets each `files` path set to the working state's file
+in a temporary git index, never on disk. The result is checked out (`git read-tree` and
+`git checkout-index`, never `git archive`, whose `export-ignore` and `export-subst` would
+change it) into a new temporary repository that reads your objects through its alternates,
+the gate runs there, and the folder is removed at once. The git that does this reads none
+of your global or system configuration and runs no hook, no filesystem monitor and no
+line-ending conversion, so what comes out depends only on the tree and the
+`.gitattributes` in it: a smudge filter or `core.autocrlf` in your configuration does not
+apply. The whole check has a budget of 10 minutes.
 
 All of it holds: the preview says **reproduced**, with each state's result and signature and
-an adoption id made from them; the approval records `replay: reproduced`. Anything else is
-refused with the reason: the gate passes on a recorded state (it does not catch the finding
-there), gives a flaky or other unsettled result, fails on the clean copy (it needs something
-outside the repository), or the working folder cannot be copied whole. A state that cannot
-be used is counted as missing: one recorded without a commit or with an incomplete one (a big
-or unsupported untracked file was left out), a commit this repository no longer has, or one
-where a folder on the way to a `files` path is a symbolic link. Putting `files` on top never
-follows a link out of the temporary folder: a link at the file itself is replaced by the
-file, a link on the way makes the state missing. Your index, HEAD, branches, objects and
-files are not touched; the temporary folders are removed afterwards.
+an adoption id made from them; the approval records `replay: reproduced` and the trust hash
+the check was made with. Anything else is refused with the reason: the gate passes on a
+recorded state (it does not catch the finding there), gives a flaky or other unsettled
+result, fails on the working state in a clean folder (it needs something outside the
+repository), a `files` path is not a regular file now, the working state cannot be kept
+whole (a big untracked file or a nested repository), the gate's definition or files changed
+during the check or between the preview and the approval, or the budget ran out. A recorded
+state that cannot be used is counted as missing: one recorded without a commit, only ever
+recorded incomplete, or a commit this repository no longer has. A link (to a file or to a
+folder) where a `files` path goes in a recorded state is replaced in the index, so that
+state is still used and nothing outside the temporary folder is written. Your index, HEAD,
+branches, objects and files are not touched.
+
+**The committed shape.** States are replayed as git would commit them: content after your
+clean filters (taking the working state runs them, as `git add` does), line endings as the
+tree's attributes say. A gate that reads a file a filter changes (Git LFS, for one), or
+that needs something the repository does not hold, can only be adopted with
+`--no-replay`.
 
 **What reproduced means, and what it does not.** It means the gate as it is now fails on the
 recorded state(s) and passes now. Whether it fails for the reason the finding gives is for

@@ -251,6 +251,7 @@ def test_an_incomplete_state_is_missing(repo, capsys):
         out.truncate(5 * 1024 * 1024 + 1)
     bad_then_fixed(repo, capsys)
     assert events()[-1]["incomplete"] is True
+    (repo / "big.bin").unlink()  # the working state itself must be whole
     code, out = run(capsys, "gate", "adopt", "example")
     assert code == 1 and "no recorded state can be replayed (1 could not be used)" in out
 
@@ -270,11 +271,26 @@ def test_a_state_whose_commit_is_gone_is_missing(repo, capsys, tmp_path):
 # C8: never write outside the temporary folder ---------------------------------------------
 
 
-@pytest.mark.skipif(NO_LINKS, reason="symbolic links need extra rights on Windows")
-def test_a_past_file_link_to_outside_is_replaced_not_followed(repo, capsys, tmp_path):
-    outside = tmp_path / "outside.py"
-    outside.write_text("# outside, must stay\n", encoding="utf-8")
+def outside_file(tmp_path: Path, name: str = "outside.py") -> Path:
+    outside = tmp_path / name
+    outside.write_bytes(b"# outside, must stay\n")
+    os.chmod(outside, 0o600)
     os.utime(outside, (1_000_000, 1_000_000))
+    return outside
+
+
+def unchanged(path: Path) -> bool:
+    info = path.stat()
+    return (
+        path.read_bytes() == b"# outside, must stay\n"
+        and info.st_mtime == 1_000_000
+        and (os.name == "nt" or stat.S_IMODE(info.st_mode) == 0o600)
+    )
+
+
+@pytest.mark.skipif(NO_LINKS, reason="symbolic links need extra rights on Windows")
+def test_a_past_file_link_to_outside_is_replaced_in_the_index(repo, capsys, tmp_path):
+    outside = outside_file(tmp_path)
     script = repo / "gates/example.py"
     script.unlink()
     script.symlink_to(outside)
@@ -284,17 +300,15 @@ def test_a_past_file_link_to_outside_is_replaced_not_followed(repo, capsys, tmp_
     script.write_text(README_CHECK, encoding="utf-8")
     (repo / "README.md").write_text("good\n", encoding="utf-8")
     code, out = run(capsys, "gate", "adopt", "example")
-    assert outside.read_text(encoding="utf-8") == "# outside, must stay\n"
-    assert outside.stat().st_mtime == 1_000_000
+    assert unchanged(outside)
     assert code == 0 and "reproduced" in out and "1 replayed, 0 could not be used" in out
 
 
 @pytest.mark.skipif(NO_LINKS, reason="symbolic links need extra rights on Windows")
-def test_a_past_folder_link_to_outside_makes_the_state_missing(repo, capsys, tmp_path):
+def test_a_past_folder_link_to_outside_is_replaced_in_the_index(repo, capsys, tmp_path):
     away = tmp_path / "away"
     away.mkdir()
-    (away / "example.py").write_text("# outside, must stay\n", encoding="utf-8")
-    os.utime(away / "example.py", (1_000_000, 1_000_000))
+    inside = outside_file(away, "example.py")
     git(repo, "rm", "-q", "-r", "--cached", "gates")
     (repo / "gates/example.py").unlink()
     (repo / "gates").rmdir()
@@ -306,96 +320,184 @@ def test_a_past_folder_link_to_outside_makes_the_state_missing(repo, capsys, tmp
     (repo / "gates/example.py").write_text(README_CHECK, encoding="utf-8")
     (repo / "README.md").write_text("good\n", encoding="utf-8")
     code, out = run(capsys, "gate", "adopt", "example")
-    assert (away / "example.py").read_text(encoding="utf-8") == "# outside, must stay\n"
-    assert (away / "example.py").stat().st_mtime == 1_000_000
-    assert sorted(p.name for p in away.iterdir()) == ["example.py"]
-    assert code == 1 and "1 could not be used" in out
+    assert unchanged(inside) and sorted(p.name for p in away.iterdir()) == ["example.py"]
+    assert code == 0 and "1 replayed, 0 could not be used" in out
 
 
-def test_write_inside_refuses_every_way_out(tmp_path):
-    base = (tmp_path / "base").resolve()
-    base.mkdir()
-    assert adopt.write_inside(base, "a/b/c.txt", b"x", 0o644)
-    assert (base / "a/b/c.txt").read_bytes() == b"x"
-    (base / "file").write_text("x")
-    assert not adopt.write_inside(base, "file/c.txt", b"x", 0o644)  # a file as a folder
-    (base / "dir").mkdir()
-    assert not adopt.write_inside(base, "dir", b"x", 0o644)  # a folder as the target
+@pytest.mark.skipif(
+    NO_LINKS or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="links and read-only folders behave differently here",
+)
+def test_cleaning_up_never_follows_a_link_out(tmp_path):
+    """A temporary folder that will not go (a read-only folder holding a link to a file
+    outside) is cleaned up without changing the file the link points at."""
+    outside = outside_file(tmp_path)
+    work = tmp_path / "work"
+    (work / "locked").mkdir(parents=True)
+    os.symlink(outside, work / "locked" / "link")
+    os.chmod(work / "locked", 0o500)
+    adopt._remove(work)
+    assert unchanged(outside) and not work.exists()
 
 
 # C9: what an export holds ----------------------------------------------------------------
 
 
 def faithful_repo(root: Path) -> str:
-    """A commit with export attributes, a Korean path, a runnable file and a link."""
-    (root / ".gitattributes").write_text("kept.txt export-ignore\nsubst.txt export-subst\n")
-    (root / "kept.txt").write_text("kept\n")
-    (root / "subst.txt").write_text("$Format:%H$\n")
+    """A commit with export and content attributes, a Korean path, a runnable file and a
+    link."""
+    (root / ".gitattributes").write_bytes(
+        b"kept.txt export-ignore\nsubst.txt export-subst\nident.txt ident\n"
+        b"crlf.txt eol=crlf\nmarked.txt filter=mark\nenc.txt working-tree-encoding=UTF-16\n"
+    )
+    for name, data in (
+        ("kept.txt", b"kept\n"),
+        ("subst.txt", b"$Format:%H$\n"),
+        ("ident.txt", b"$Id$\n"),
+        ("crlf.txt", b"a\nb\n"),
+        ("marked.txt", b"marked\n"),
+        ("enc.txt", "text\n".encode("utf-16")),
+        ("plain.txt", b"a\nb\n"),
+        ("gone.txt", b"tracked, deleted later\n"),
+    ):
+        (root / name).write_bytes(data)
     (root / "한글").mkdir()
-    (root / "한글/파일.txt").write_text("안녕\n", encoding="utf-8")
-    (root / "run.sh").write_text("#!/bin/sh\n")
+    (root / "한글/파일.txt").write_bytes("안녕\n".encode())
+    (root / "run.sh").write_bytes(b"#!/bin/sh\n")
     os.chmod(root / "run.sh", 0o755)
-    (root / "gone.txt").write_text("tracked, deleted later\n")
     if not NO_LINKS:
         os.symlink("kept.txt", root / "link")
     commit_all(root, "faithful")
     return git(root, "rev-parse", "HEAD").strip()
 
 
-def test_a_past_export_is_the_commit_itself(tmp_path):
+def user_config_with_a_smudge_filter(tmp_path: Path) -> Path:
+    """The user's global git config: autocrlf on, and a smudge filter that leaves a mark."""
+    marker = tmp_path / "smudge-ran"
+    script = tmp_path / "smudge.py"
+    script.write_text(
+        "# gate test filter: leaves a mark, passes the content through\n"
+        f"import sys\nopen({str(marker)!r}, 'a').write('x')\n"
+        "sys.stdout.buffer.write(sys.stdin.buffer.read())\n",
+        encoding="utf-8",
+    )
+    exe, path = Path(sys.executable).as_posix(), script.as_posix()
+    (Path.home() / ".gitconfig").write_text(
+        f'[core]\n\tautocrlf = true\n[filter "mark"]\n\tsmudge = "{exe}" "{path}"\n',
+        encoding="utf-8",
+    )
+    return marker
+
+
+def tree_files(folder: Path) -> dict:
+    found = {}
+    for path in sorted(folder.rglob("*")):
+        rel = path.relative_to(folder).as_posix()
+        if rel == ".git" or rel.startswith(".git/"):
+            continue
+        if path.is_symlink():
+            found[rel] = ("link", os.readlink(path))
+        elif path.is_file():
+            found[rel] = ("file", path.read_bytes(), bool(path.stat().st_mode & stat.S_IXUSR))
+    return found
+
+
+def test_a_past_export_follows_the_tree_not_the_users_git_config(tmp_path):
     root = init_repo(tmp_path / "repo")
     commit = faithful_repo(root)
-    dest = (tmp_path / "out").resolve()
-    adopt.export_past(root, commit, dest)
-    listed = git(root, "ls-tree", "-r", "-z", "--name-only", commit).split("\0")
-    for name in filter(None, listed):
-        path = dest / name
-        mode = git(root, "ls-tree", commit, "--", name).split()[0]
-        if mode == "120000":
-            assert os.readlink(path) == git(root, "cat-file", "blob", f"{commit}:{name}")
-            continue
-        blob = git(root, "cat-file", "blob", f"{commit}:{name}")
-        assert path.read_bytes() == blob.encode("utf-8", "surrogateescape"), name
-        if os.name != "nt":
-            assert bool(path.stat().st_mode & stat.S_IXUSR) == (mode == "100755"), name
-    assert (dest / "kept.txt").exists()  # export-ignore does not apply
-    assert (dest / "subst.txt").read_text() == "$Format:%H$\n"  # export-subst neither
+    marker = user_config_with_a_smudge_filter(tmp_path)
+    workspace = adopt.Workspace(root)
+    try:
+        tree = workspace.tree_of(commit)
+        first = tree_files(workspace.checkout(tree, "first"))
+        second = tree_files(workspace.checkout(tree, "second"))
+    finally:
+        workspace.close()
+    assert first == second  # the same tree comes out the same
+    assert not marker.exists()  # no filter command ran
+    for name in ("kept.txt", "subst.txt", "marked.txt", "plain.txt", "gone.txt", "한글/파일.txt"):
+        blob = subprocess_blob(root, commit, name)
+        assert first[name][1] == blob, name  # autocrlf, export-* and the filter: none apply
+    assert first["ident.txt"][1].startswith(b"$Id: ")  # the tree's own attributes do
+    if os.name != "nt":
+        assert first["run.sh"][2] and not first["plain.txt"][2]
+    if not NO_LINKS:
+        assert first["link"] == ("link", "kept.txt")
 
 
-def test_a_current_export_copies_the_working_folder(tmp_path):
+def subprocess_blob(root: Path, commit: str, name: str) -> bytes:
+    import subprocess
+
+    from faildex.fingerprint import git_env
+
+    done = subprocess.run(
+        ["git", "cat-file", "blob", f"{commit}:{name}"], cwd=str(root), capture_output=True,
+        env=git_env(), check=True,
+    )
+    return done.stdout
+
+
+def test_the_current_state_skips_deleted_files_and_keeps_new_ones(tmp_path):
     root = init_repo(tmp_path / "repo")
     faithful_repo(root)
     (root / "gone.txt").unlink()
-    (root / "new.txt").write_text("untracked\n")
-    (root / "kept.txt").write_text("changed\n")
-    dest = (tmp_path / "out").resolve()
-    assert adopt.export_current(root, dest) is None
-    assert not (dest / "gone.txt").exists()
-    assert (dest / "new.txt").read_text() == "untracked\n"
-    assert (dest / "kept.txt").read_text() == "changed\n"
-    assert (dest / "한글/파일.txt").read_text(encoding="utf-8") == "안녕\n"
-    if os.name != "nt":
-        assert (dest / "run.sh").stat().st_mode & stat.S_IXUSR
-    if not NO_LINKS:
-        assert os.readlink(dest / "link") == "kept.txt"
+    (root / "new.txt").write_bytes(b"untracked\n")
+    (root / "kept.txt").write_bytes(b"changed\n")
+    workspace = adopt.Workspace(root)
+    try:
+        tree, incomplete = workspace.current("2026-12-06T00:00:00Z")
+        files = tree_files(workspace.checkout(tree, "now"))
+    finally:
+        workspace.close()
+    assert incomplete is False and "gone.txt" not in files
+    assert files["new.txt"][1] == b"untracked\n" and files["kept.txt"][1] == b"changed\n"
+    assert files["한글/파일.txt"][1] == "안녕\n".encode()
+
+
+def big_file(root: Path) -> None:
+    with open(root / "big.bin", "wb") as out:
+        out.truncate(5 * 1024 * 1024 + 1)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        big_file,
+        lambda root: init_repo(root / "nested"),
+        pytest.param(
+            lambda root: os.mkfifo(root / "pipe"),
+            marks=[
+                pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes"),
+                # git never lists a special file (ls-files -o, status), so the snapshot
+                # cannot see it: reported to the PM against failstate.snapshot (PR-A).
+                pytest.mark.xfail(strict=True, reason="git does not list special files"),
+            ],
+        ),
+    ],
+    ids=["big untracked file", "nested repository", "special file"],
+)
+def test_a_current_state_that_cannot_be_kept_whole_is_incomplete(tmp_path, make):
+    root = init_repo(tmp_path / "repo")
+    make(root)
+    workspace = adopt.Workspace(root)
+    try:
+        assert workspace.current("2026-12-06T00:00:00Z")[1] is True
+    finally:
+        workspace.close()
 
 
 def test_the_export_reads_the_project_objects_through_one_clean_line(tmp_path):
-    """The alternates line ends in a bare newline on every system (a \\r would be read as
+    """Each alternates line ends in a bare newline on every system (a \\r would be read as
     part of the folder name, and the export would find no objects)."""
     root = init_repo(tmp_path / "repo")
-    dest = (tmp_path / "out").resolve()
-    assert adopt.export_current(root, dest) is None
-    data = (dest / ".git" / "objects" / "info" / "alternates").read_bytes()
-    assert data.endswith(b"/objects\n") and b"\r" not in data
-    assert git(dest, "rev-parse", "HEAD").strip() == git(root, "rev-parse", "HEAD").strip()
-
-
-def test_a_current_export_with_a_big_untracked_file_is_incomplete(tmp_path):
-    root = init_repo(tmp_path / "repo")
-    with open(root / "big.bin", "wb") as out:
-        out.truncate(5 * 1024 * 1024 + 1)
-    assert adopt.export_current(root, (tmp_path / "out").resolve()) is not None
+    workspace = adopt.Workspace(root)
+    try:
+        dest = workspace.checkout(workspace.tree_of("HEAD"), "now")
+        data = (dest / ".git" / "objects" / "info" / "alternates").read_bytes()
+        assert b"\r" not in data and data.endswith(b"/objects\n")
+        assert (dest / "README.md").read_bytes() == b"hello\n"
+    finally:
+        workspace.close()
 
 
 def test_adoption_leaves_the_repository_as_it_was(repo, capsys):
@@ -405,6 +507,162 @@ def test_adoption_leaves_the_repository_as_it_was(repo, capsys):
     before = repo_state(repo)
     assert run(capsys, "gate", "adopt", "example")[0] == 0
     assert repo_state(repo) == before  # no object, index, HEAD, branch or file changed
+
+
+def test_a_big_untracked_file_now_refuses_the_replay(repo, capsys):
+    bad_then_fixed(repo, capsys)
+    big_file(repo)
+    code, out = run(capsys, "gate", "adopt", "example")
+    assert code == 1 and "cannot be kept whole" in out and "--no-replay" in out
+
+
+# M3: what is approved is what was checked -------------------------------------------------
+
+
+def test_files_changed_between_check_and_writing_are_refused(repo, capsys, monkeypatch):
+    bad_then_fixed(repo, capsys)
+    aid = re.search(r"Adoption id: (\w+)", run(capsys, "gate", "adopt", "example")[1]).group(1)
+    real = adopt.check
+
+    def then_edit(*args, **kwargs):
+        found = real(*args, **kwargs)
+        (repo / "gates/example.py").write_text(README_CHECK + "# edited meanwhile\n")
+        return found
+
+    monkeypatch.setattr(adopt, "check", then_edit)
+    tty(monkeypatch)
+    code, out = run(capsys, "gate", "adopt", "example", "--approve", "--expect", aid)
+    assert code == 1 and "changed" in out
+    assert trust_record()["projects"] == {} and [e["event"] for e in events()] == ["review"]
+
+
+def test_files_changed_during_the_check_are_refused(repo, capsys, monkeypatch):
+    bad_then_fixed(repo, capsys)
+    real = adopt.Workspace.current
+
+    def then_edit(self, ts):
+        found = real(self, ts)
+        (repo / "gates/example.py").write_text(README_CHECK + "# edited meanwhile\n")
+        return found
+
+    monkeypatch.setattr(adopt.Workspace, "current", then_edit)
+    code, out = run(capsys, "gate", "adopt", "example")
+    assert code == 1 and "changed while" in out and "Adoption id" not in out
+
+
+def test_what_is_recorded_is_the_hash_that_was_checked(repo, capsys, monkeypatch):
+    bad_then_fixed(repo, capsys)
+    out = run(capsys, "gate", "adopt", "example")[1]
+    aid = re.search(r"Adoption id: (\w+)", out).group(1)
+    checked = gates.trust_hash(gates.load(repo)[0], repo)
+    tty(monkeypatch)
+    assert run(capsys, "gate", "adopt", "example", "--approve", "--expect", aid)[0] == 0
+    assert trust_record()["projects"][project_hash(repo)]["example"]["trust_sha256"] == checked
+    assert events()[-1]["trust_sha256"] == checked
+
+
+# M6 and M10 ------------------------------------------------------------------------------
+
+
+def fixed_time(monkeypatch, ts="2026-12-06T01:02:03Z"):
+    from faildex import events as ev
+
+    monkeypatch.setattr(ev, "now", lambda: ts)
+
+
+def test_two_reviews_of_one_state_replay_it_once(repo, capsys, monkeypatch):
+    fixed_time(monkeypatch)
+    (repo / "README.md").write_text("BAD\n", encoding="utf-8")
+    record_review(capsys)
+    record_review(capsys)
+    reviews = events()
+    assert reviews[0]["state_commit"] == reviews[1]["state_commit"]
+    (repo / "README.md").write_text("good\n", encoding="utf-8")
+    code, out = run(capsys, "gate", "adopt", "example")
+    assert code == 0 and "1 replayed, 0 could not be used" in out
+
+
+def test_a_complete_review_of_a_commit_counts_even_after_an_incomplete_one(repo, capsys, monkeypatch):
+    fixed_time(monkeypatch)
+    (repo / "README.md").write_text("BAD\n", encoding="utf-8")
+    with open(repo / "big.bin", "wb") as out:
+        out.truncate(5 * 1024 * 1024 + 1)
+    record_review(capsys)
+    (repo / "big.bin").unlink()
+    record_review(capsys)
+    first, second = events()
+    assert first["state_commit"] == second["state_commit"]
+    assert (first["incomplete"], second["incomplete"]) == (True, False)
+    (repo / "README.md").write_text("good\n", encoding="utf-8")
+    code, out = run(capsys, "gate", "adopt", "example")
+    assert code == 0 and "1 replayed, 0 could not be used" in out
+
+
+INVALID_WHEN_BAD = """# gate: writes into the working folder while README.md says BAD
+from pathlib import Path
+
+if "BAD" in Path("README.md").read_text():
+    Path("made-by-gate.txt").write_text("x")
+"""
+SLOW_WHEN_BAD = """# gate: runs past its time limit while README.md says BAD
+import time
+from pathlib import Path
+
+if "BAD" in Path("README.md").read_text():
+    time.sleep(10)
+"""
+INVALID_ON_A_CLEAN_COPY = """# gate: fails on BAD; where local.cfg (ignored) is missing it writes a file
+import sys
+from pathlib import Path
+
+if "BAD" in Path("README.md").read_text():
+    print("error: README.md says BAD", file=sys.stderr)
+    sys.exit(1)
+if not Path("local.cfg").exists():
+    Path("made-by-gate.txt").write_text("made")
+"""
+
+
+@pytest.mark.parametrize(
+    "script, extra, words",
+    [
+        (INVALID_WHEN_BAD, {}, "invalid"),
+        (SLOW_WHEN_BAD, {"timeout": 2}, "error (timeout)"),
+    ],
+)
+def test_an_unsettled_result_on_a_recorded_state_is_refused(repo, capsys, script, extra, words):
+    bad_then_fixed(repo, capsys)
+    write_gates(repo, [finding_gate(**extra)], {"gates/example.py": script})
+    code, out = run(capsys, "gate", "adopt", "example")
+    assert code == 1 and words in out and "on recorded state" in out
+
+
+def test_an_unsettled_result_on_the_clean_copy_is_refused(repo, capsys):
+    (repo / ".gitignore").write_text("local.cfg\n", encoding="utf-8")
+    (repo / "local.cfg").write_text("x\n", encoding="utf-8")
+    write_gates(repo, [finding_gate()], {"gates/example.py": INVALID_ON_A_CLEAN_COPY})
+    commit_all(repo)
+    bad_then_fixed(repo, capsys)
+    code, out = run(capsys, "gate", "adopt", "example")
+    assert code == 1 and "clean copy" in out and "invalid" in out
+
+
+def test_a_files_entry_that_is_not_a_regular_file_now_is_refused(repo, capsys):
+    bad_then_fixed(repo, capsys)
+    entry = finding_gate()
+    entry["files"] = ["gates/example.py", "gates/helper.py"]  # helper.py is not there
+    write_gates(repo, [entry], {"gates/example.py": README_CHECK})
+    code, out = run(capsys, "gate", "adopt", "example")
+    assert code == 1 and "gates/helper.py" in out and "not a regular file" in out
+
+
+def test_an_old_adoption_id_after_the_files_changed_is_refused(repo, capsys, monkeypatch):
+    bad_then_fixed(repo, capsys)
+    aid = re.search(r"Adoption id: (\w+)", run(capsys, "gate", "adopt", "example")[1]).group(1)
+    (repo / "gates/example.py").write_text(README_CHECK + "# changed after the preview\n")
+    tty(monkeypatch)
+    code, out = run(capsys, "gate", "adopt", "example", "--approve", "--expect", aid)
+    assert code == 1 and aid in out and trust_record()["projects"] == {}
 
 
 # The Stop hook runs a finding gate only once it is adopted --------------------------------
