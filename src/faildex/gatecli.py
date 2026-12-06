@@ -116,8 +116,14 @@ def run(args) -> int:
     chosen = _chosen(defined, args.ids)
     if chosen is None:
         return 1
-    if args.action == "list":
-        return _list(root, defined, args.json)
+    try:
+        if args.action == "list":
+            return _list(root, defined, args.json)
+        if args.action == "trust":
+            return _trust(root, chosen, explicit=bool(args.ids), events=args.events)
+    except fp.FingerprintError as err:  # git could not read the repository
+        print(t("err.prefix", message=t("gate.err.fingerprint", reason=err.describe())))
+        return 1
     if args.action == "check":
         return _check(root, chosen)
     if args.action == "run":
@@ -129,7 +135,7 @@ def run(args) -> int:
                 print(t("gate.run.none"))
                 return 0
         return _run(root, chosen)
-    return _trust(root, chosen, explicit=bool(args.ids), events=args.events)
+    return 1  # not reached: argparse allows only the actions above
 
 
 def _chosen(defined: list, ids: list[str]) -> list | None:

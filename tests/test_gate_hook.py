@@ -889,3 +889,22 @@ def test_an_ignored_event_log_inside_the_project_stays_out_of_the_failure_state(
     assert failed["state_commit"]
     files = git(repo, "ls-tree", "-r", "--name-only", failed["state_commit"]).splitlines()
     assert "README.md" in files and not any(f.startswith("notes/") for f in files)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
+def test_an_index_that_is_a_fifo_only_drops_the_record_line(repo, monkeypatch, capsys, tmp_path):
+    os.mkfifo(tmp_path / "store-index.json")
+    run = Session(repo, monkeypatch, capsys, "--store", str(tmp_path / "store"))
+    run.prompt()
+    run.readme("BAD\n")
+    reason = run.stop()["reason"]
+    assert "failed with" in reason and "On record" not in reason
+
+
+@pytest.mark.parametrize("text", ["{ not json", '{"v": 2, "prompt_id": "prompt-1"}', "[" * 100000])
+def test_a_broken_state_file_leaves_the_stop_unchecked(session, repo, text):
+    session.prompt()
+    gatehook.state_path("sess-gate").write_text(text, encoding="utf-8")
+    session.readme("BAD\n")
+    assert session.stop() is None
+    assert _hook_events() == []

@@ -316,3 +316,30 @@ def test_trust_takes_the_values_of_an_adoption(repo, tmp_path):
     assert (trusted["replay"], trusted["replayed"], trusted["missing"], trusted["adoption_id"]) == (
         "refs/faildex/findings/k/1", 3, 1, "a1"
     )
+
+
+@pytest.mark.parametrize("action", ["list", "trust"])
+def test_a_repository_git_cannot_read_is_one_error_line(repo, capsys, monkeypatch, action):
+    from faildex import fingerprint as fp
+
+    write_gates(repo, [gate_entry("ok", "gates/ok.py")], {"gates/ok.py": PASS})
+    monkeypatch.setattr(sys, "stdin", _Tty())
+
+    def broken(*args, **kwargs):
+        raise fp.FingerprintError("git rev-parse failed (broken)")
+
+    monkeypatch.setattr(fp, "project_hash", broken)
+    code, out = _run(capsys, action)
+    assert code == 1 and out.startswith("error:") and len(out.strip().splitlines()) == 1
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="POSIX permissions, not as root")
+def test_init_in_a_folder_it_cannot_write_is_one_error_line(repo, capsys):
+    repo.chmod(0o555)
+    try:
+        code, out = _run(capsys, "init")
+    finally:
+        repo.chmod(0o755)
+    assert code == 1 and "error:" in out and "Traceback" not in out
+    assert not (repo / gates.GATES_FILE).exists()

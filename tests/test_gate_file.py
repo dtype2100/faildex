@@ -253,3 +253,64 @@ def test_a_gate_file_over_1_mib_is_not_read(root):
     (root / gates.GATES_FILE).write_bytes(b" " * (gates.MAX_FILE + 1))
     with pytest.raises(gates.GateFileError, match="MiB"):
         gates.load(root)
+
+
+# Review round 2: one way to read faildex's small JSON files --------------------------------
+
+
+def _returns_soon(call, seconds=3.0):
+    import threading
+
+    box = []
+    thread = threading.Thread(target=lambda: box.append(call()), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert box, "still waiting"
+    return box[0]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
+def test_a_trust_record_that_is_a_fifo_reads_as_empty(tmp_path):
+    path = tmp_path / "trust.json"
+    os.mkfifo(path)
+    assert _returns_soon(lambda: gates.read_trust(path)) == {"version": 1, "projects": {}}
+
+
+def test_a_trust_record_nested_too_deep_reads_as_empty(tmp_path):
+    path = tmp_path / "trust.json"
+    path.write_text("[" * 100000, encoding="utf-8")
+    assert gates.read_trust(path) == {"version": 1, "projects": {}}
+
+
+def test_read_json_has_one_error_for_everything_but_a_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        gates.read_json(tmp_path / "none.json")
+    for name, data in (("bytes", b"\xff"), ("deep", b"[" * 100000), ("big", b" " * 20)):
+        (tmp_path / name).write_bytes(data)
+        with pytest.raises(gates.Unreadable):
+            gates.read_json(tmp_path / name, limit=10 if name == "big" else gates.MAX_FILE)
+    with pytest.raises(gates.Unreadable):
+        gates.read_json(tmp_path)  # a folder
+
+
+def test_replacing_a_file_retries_no_longer_than_the_deadline(tmp_path, monkeypatch):
+    import time
+
+    def busy(*args):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(os, "replace", busy)
+    started = time.monotonic()
+    with pytest.raises(PermissionError):
+        gates.replace_json(tmp_path / "x.json", {}, deadline=time.monotonic() - 1)
+    assert time.monotonic() - started < 0.5
+    assert [p.name for p in tmp_path.iterdir()] == []
+
+
+def test_cleanup_waits_keep_to_the_deadline():
+    import time
+
+    assert gates.cleanup_wait(None, 5) == 5
+    assert gates.cleanup_wait(time.monotonic() + 100, 5) == 5
+    assert gates.cleanup_wait(time.monotonic() + 2, 30) <= 2
+    assert gates.cleanup_wait(time.monotonic() - 10, 30) == gates.CLEANUP_FLOOR

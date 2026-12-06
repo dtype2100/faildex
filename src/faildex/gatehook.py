@@ -43,6 +43,9 @@ STATE_DIR = Path("~/.faildex/gate-state")
 BLOCK_CAP = 3
 BUDGET = 540.0
 UPS_BUDGET = 20.0
+# The largest state file and hook index read, in bytes.
+STATE_LIMIT = 64 * 1024 * 1024
+INDEX_LIMIT = 256 * 1024 * 1024
 UPS = "UserPromptSubmit"
 STOP = "Stop"
 _SESSION = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -109,10 +112,10 @@ def _say(text: str) -> None:
         pass
 
 
-def _write_state(path: Path, state: dict) -> bool:
+def _write_state(path: Path, state: dict, deadline: float | None = None) -> bool:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        gates.replace_json(path, state)
+        gates.replace_json(path, state, deadline)
         return True
     except OSError:
         return False
@@ -207,8 +210,8 @@ def _index_gates(store: Path | None) -> dict:
 
         for path in (index.beside(store), index.cached(store)):
             try:
-                data = json.loads(Path(path).read_text(encoding="utf-8"))
-            except (OSError, ValueError, RecursionError):
+                data = gates.read_json(Path(path), INDEX_LIMIT)
+            except (OSError, gates.Unreadable):
                 continue
             if isinstance(data, dict) and isinstance(data.get("gates"), dict):
                 return data["gates"]
@@ -426,9 +429,9 @@ def _stop(
 ) -> str:
     """Stop, under the conversation's lock."""
     try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
+        state = gates.read_json(path, STATE_LIMIT)
+    except (OSError, gates.Unreadable):
+        return ""  # no start to judge from: unchecked
     if not isinstance(state, dict) or state.get("v") != 1:
         return ""
     if state.get("prompt_id") != payload["prompt_id"]:
@@ -447,7 +450,7 @@ def _stop(
 
     def save() -> bool:
         state["stop_done"] = time.time()
-        return _write_state(path, state)
+        return _write_state(path, state, deadline)
 
     def release(escaped: list, released: list) -> str:
         state["last_block"] = None

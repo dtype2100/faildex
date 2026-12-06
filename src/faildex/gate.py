@@ -44,6 +44,10 @@ DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
 # The largest gate file read, in bytes.
 MAX_FILE = 1024 * 1024
+# The largest trust record read, in bytes.
+TRUST_LIMIT = 16 * 1024 * 1024
+# The least time a cleanup after a timeout gets, even past the deadline (seconds).
+CLEANUP_FLOOR = 1.0
 _WINDOWS = os.name == "nt"
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 _FINDING = re.compile(r"^[0-9a-f]{16}$")
@@ -66,6 +70,54 @@ TAIL_CHARS = 2000
 
 class GateFileError(ValueError):
     """The gate file is not valid; the message says where."""
+
+
+class Unreadable(ValueError):
+    """A small JSON file faildex reads (gate file, trust record, state, hook index) could
+    not be read or parsed, whatever the reason; the message says why."""
+
+
+def _size(limit: int) -> str:
+    return f"{limit // (1024 * 1024)} MiB" if limit >= 1024 * 1024 else f"{limit} bytes"
+
+
+def read_json(path: Path, limit: int = MAX_FILE):
+    """The parsed JSON of a regular file of at most `limit` bytes. FileNotFoundError when
+    it is not there; Unreadable for anything else (not a regular file, too large, not
+    UTF-8, not JSON, nested too deep). Opened without blocking first, so a FIFO put in
+    its place makes no reader wait."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise
+    except (OSError, ValueError) as err:
+        raise Unreadable(f"cannot be read ({err})") from err
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Unreadable("not a regular file")
+        if info.st_size > limit:
+            raise Unreadable(f"larger than {_size(limit)}")
+        chunks, size = [], 0
+        while size <= limit:
+            block = os.read(fd, min(1 << 20, limit + 1 - size))
+            if not block:
+                break
+            chunks.append(block)
+            size += len(block)
+    except OSError as err:
+        raise Unreadable(f"cannot be read ({err})") from err
+    finally:
+        os.close(fd)
+    if size > limit:
+        raise Unreadable(f"larger than {_size(limit)}")
+    try:
+        return json.loads(b"".join(chunks).decode("utf-8"))
+    except UnicodeDecodeError as err:
+        raise Unreadable("not UTF-8 text") from err
+    except (ValueError, RecursionError) as err:
+        raise Unreadable(f"not valid JSON: {err}") from err
 
 
 @dataclass(frozen=True)
@@ -200,27 +252,11 @@ def load(root: Path) -> list[Gate]:
     GateFileError when it cannot be read or is not valid, whatever the reason."""
     path = Path(root) / GATES_FILE
     try:
-        info = os.stat(path)
-        if not stat.S_ISREG(info.st_mode):  # a FIFO would make the read wait forever
-            raise GateFileError("not a regular file")
-        if info.st_size > MAX_FILE:
-            raise GateFileError(f"larger than {MAX_FILE // (1024 * 1024)} MiB")
-        with open(path, "rb") as source:
-            raw = source.read(MAX_FILE + 1)
+        data = read_json(path, MAX_FILE)
     except FileNotFoundError:
         raise
-    except (OSError, RuntimeError, ValueError) as err:
-        if isinstance(err, GateFileError):
-            raise
-        raise GateFileError(f"cannot be read ({err})") from err
-    if len(raw) > MAX_FILE:
-        raise GateFileError(f"larger than {MAX_FILE // (1024 * 1024)} MiB")
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except UnicodeDecodeError as err:
-        raise GateFileError("not UTF-8 text") from err
-    except (ValueError, RecursionError) as err:
-        raise GateFileError(f"not valid JSON: {err}") from err
+    except Unreadable as err:
+        raise GateFileError(str(err)) from err
     return parse(data, root)
 
 
@@ -269,8 +305,8 @@ def trust_path(path: Path | None = None) -> Path:
 def read_trust(path: Path | None = None) -> dict:
     """The trust record (`{"version": 1, "projects": {...}}`); empty when missing or damaged."""
     try:
-        data = json.loads(trust_path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = read_json(trust_path(path), TRUST_LIMIT)
+    except (OSError, Unreadable):
         return {"version": 1, "projects": {}}
     if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
         return {"version": 1, "projects": {}}
@@ -322,7 +358,7 @@ def write_trust(
     return entry
 
 
-def replace_json(target: Path, data: dict) -> None:
+def replace_json(target: Path, data: dict, deadline: float | None = None) -> None:
     """Write `data` to a file beside `target`, then rename it over `target`. The file is
     the owner's only (mkstemp makes it 0o600)."""
     import tempfile
@@ -337,7 +373,8 @@ def replace_json(target: Path, data: dict) -> None:
                 os.replace(tmp, target)
                 return
             except PermissionError:  # Windows: a reader has it open for a moment
-                if attempt == 19:
+                late = deadline is not None and time.monotonic() >= deadline
+                if attempt == 19 or late:
                     raise
                 time.sleep(0.05)
     finally:
@@ -412,7 +449,15 @@ def signature(gate_id: str, output: str, code: int) -> tuple[str, str]:
     return f"{gate_id} exited {code}", "exit"
 
 
-def _kill(process: subprocess.Popen, job=None) -> None:
+def cleanup_wait(deadline: float | None, most: float) -> float:
+    """How long a cleanup after a timeout may wait: `most`, or what is left before the
+    deadline, but at least CLEANUP_FLOOR (ending the gate matters more than the budget)."""
+    if deadline is None:
+        return most
+    return max(CLEANUP_FLOOR, min(most, deadline - time.monotonic()))
+
+
+def _kill(process: subprocess.Popen, job=None, wait: float = 30) -> None:
     """End the gate and everything it started: its own process group on POSIX, its job
     object on Windows (which holds what it started even after the gate itself ended)."""
     try:
@@ -424,7 +469,7 @@ def _kill(process: subprocess.Popen, job=None) -> None:
                     ["taskkill", "/T", "/F", "/PID", str(process.pid)],
                     capture_output=True,
                     check=False,
-                    timeout=30,
+                    timeout=wait,
                 )
         else:
             os.killpg(process.pid, signal.SIGKILL)
@@ -572,9 +617,9 @@ def run_once(
         stdout, stderr = process.communicate(timeout=gate.timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-        _kill(process, job)
+        _kill(process, job, cleanup_wait(deadline, 30))
         try:
-            process.communicate(timeout=5)
+            process.communicate(timeout=cleanup_wait(deadline, 5))
         except (subprocess.TimeoutExpired, OSError, ValueError):
             pass
     finally:
