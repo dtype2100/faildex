@@ -976,6 +976,7 @@ def test_a_stop_that_began_while_the_last_one_wrote_its_events_steps_back(
             assert time.monotonic() < end and first.poll() is None
             time.sleep(0.02)
         second_began = _clock()
+        time.sleep(0.1)  # longer than a clock step (about 15 ms on Windows' monotonic clock)
     said = first.stdout.read().decode()
     assert first.wait(timeout=60) == 0 and json.loads(said)["decision"] == "block"
     assert gatehook.stop(payload("Stop", repo), started=second_began) == ""
