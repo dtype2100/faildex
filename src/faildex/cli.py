@@ -959,9 +959,85 @@ def _export_web(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_report_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Usage errors of `faildex report` (exit code 2), before anything is read."""
+    if (args.by_loop or args.all) and not args.repeats:
+        parser.error(t("err.repeats_alone"))
+    if args.repeats and (args.split or args.key or args.hook_log is not None):
+        parser.error(t("err.repeat_options"))
+
+
+def _check_intent_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    if args.action == "show" and not args.id:
+        parser.error(t("err.intent_needs_id"))
+    if args.action != "show" and args.id:
+        parser.error(t("err.intent_no_id"))
+
+
+def _repeats(args: argparse.Namespace) -> int:
+    """`report --repeats [--by-loop] [--all]`: counts per failure key from the graph."""
+    from faildex import intents
+
+    db = _open(args)
+    if db is None:
+        return 1
+    try:
+        _note_if_public(db, args.store)
+        if not intents.has_intents(db):
+            print(t("intent.none_recorded"))
+            return 0
+        print(intents.render_repeats(intents.repeats(db), args.all))
+        if args.by_loop:
+            print()
+            print(intents.render_by_loop(intents.by_loop(db)))
+    finally:
+        db.close()
+    return 0
+
+
+def _intent(args: argparse.Namespace) -> int:
+    """`faildex intent list|show ID|recent` (contract section 13)."""
+    from faildex import eventlog, intents
+
+    if args.action == "recent":
+        folder = args.claude or intents.project_folder()
+        path = intents.latest_log(folder)
+        if path is None:
+            print(t("err.prefix", message=t("intent.no_log", path=_display_store_path(folder))))
+            return 1
+        print(intents.render_recent(path, intents.recent(path, args.top or 5)))
+        return 0
+    if args.events is not None and not args.events.is_file():
+        print(t("err.prefix", message=t("err.not_found", paths=args.events)))
+        return 1
+    db = _open(args)
+    if db is None:
+        return 1
+    try:
+        if args.action == "list":
+            rows = intents.listing(db, args.top or 10)
+            print(intents.render_list(rows) if rows else t("intent.none_recorded"))
+            return 0
+        found = intents.chain(db, args.id)
+        if found is None:
+            if not intents.has_intents(db):
+                print(t("intent.none_recorded"))
+                return 0
+            print(t("err.prefix", message=t("intent.no_such", id=args.id)))
+            return 1
+    finally:
+        db.close()
+    has_findings = any(review["findings"] for review in found["reviews"])
+    texts = intents.finding_texts(args.events or eventlog.default_path()) if has_findings else {}
+    print(intents.render_show(found, texts))
+    return 0
+
+
 def _report(args: argparse.Namespace) -> int:
     from faildex.report import render
 
+    if args.repeats:
+        return _repeats(args)
     if args.hook_log is not None and not args.hook_log.is_file():
         print(t("err.prefix", message=t("err.no_hook_log", path=args.hook_log)))
         return 1
@@ -1337,7 +1413,26 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     report.add_argument("--split", metavar="YYYY-MM-DD", type=_day, help=t("opt.report.split"))
     report.add_argument("--key", help=t("opt.report.key"))
     report.add_argument("--hook-log", type=_path, default=None, help=t("opt.report.hook_log"))
+    report.add_argument("--repeats", action="store_true", help=t("opt.report.repeats"))
+    report.add_argument("--by-loop", action="store_true", help=t("opt.report.by_loop"))
+    report.add_argument("--all", action="store_true", help=t("opt.report.all"))
     report.set_defaults(run=_report)
+
+    intent = add("intent")
+    intent.add_argument(
+        "action", choices=("list", "show", "recent"), metavar="{list,show,recent}",
+        help=t("opt.intent.action"),
+    )
+    intent.add_argument("id", nargs="?", metavar="ID", help=t("opt.intent.id"))
+    intent.add_argument("--top", type=_positive, default=None, help=t("opt.intent.top"))
+    intent.add_argument("--store", type=_path, default=None, help=t("opt.store"))
+    intent.add_argument(
+        "--events", type=_path, default=None, metavar="FILE", help=t("opt.intent.events")
+    )
+    intent.add_argument(
+        "--claude", type=_path, default=None, metavar="DIR", help=t("opt.intent.claude")
+    )
+    intent.set_defaults(run=_intent)
 
     mcp = add("mcp")
     mcp.add_argument("--store", type=_path, default=None, help=t("opt.store"))
@@ -1487,6 +1582,10 @@ def main(argv: list[str] | None = None) -> int:
         _check_rules_options(args, commands["rules"])
     if args.command == "link":
         _check_link_options(args, commands["link"])
+    if args.command == "report":
+        _check_report_options(args, commands["report"])
+    if args.command == "intent":
+        _check_intent_options(args, commands["intent"])
     from faildex.store import CacheUnwritable
 
     try:
@@ -1501,7 +1600,8 @@ def _run_command(args: argparse.Namespace, option: str | None) -> int:
     """Pick the store a command reads when none is named, then run the command."""
     args.lang_option = option
     args.store_given = getattr(args, "store", None) is not None
-    if getattr(args, "store", "set") is None and args.command != "hook":
+    reads_store = not (args.command == "intent" and args.action == "recent")
+    if getattr(args, "store", "set") is None and args.command != "hook" and reads_store:
         import os
 
         from faildex.store import PRIVATE_STORE, default_store
@@ -1510,7 +1610,7 @@ def _run_command(args: argparse.Namespace, option: str | None) -> int:
         if args.command == "ingest":
             args.store = private
         elif (
-            args.command == "report"
+            args.command in ("report", "intent")
             and not os.environ.get("FAILDEX_STORE")
             and (private / "manifest.json").is_file()
         ):

@@ -68,6 +68,7 @@ PATH_OPTIONS = {
     "check": {"store"},
     "hook": {"rules", "encoded_rules", "log", "store", "events"},
     "report": {"store", "hook_log"},
+    "intent": {"store", "events", "claude"},
     "mcp": {"store"},
     "ingest": {"claude", "codex", "codex_sessions", "cursor", "antigravity", "events", "store"},
     "export-web": {"out", "store"},

@@ -86,6 +86,8 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         "faildex report",
         'faildex report --split 2026-11-17 --key "not found"',
         "faildex report --split 2026-11-17 --hook-log ~/.faildex/hook.jsonl",
+        "faildex report --repeats",
+        "faildex report --repeats --by-loop",
     ),
     "mcp": ("faildex mcp", "faildex mcp --store ~/.faildex/store"),
     "ingest": ("faildex ingest", "faildex ingest --claude ~/.claude/projects --store ./my-store"),
@@ -104,6 +106,12 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         "faildex gate check",
         "faildex gate run --all",
         "faildex gate trust readme-ko",
+    ),
+    "intent": (
+        "faildex intent list",
+        "faildex intent show claude-code:c0ffee00-0000-4000-8000-000000000001:p-0001",
+        "faildex intent recent",
+        "faildex intent list --top 5",
     ),
 }
 

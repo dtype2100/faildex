@@ -91,6 +91,32 @@ id that does not split back into the same agent, conversation and prompt id (a `
 prompt id, or no conversation id left). A damaged `gate_caught` line can leave a caught
 `GateFailure` without `runs_to_pass`.
 
+`faildex intent show ID` reads one instruction's chain with one query
+(`faildex.intents.CHAIN`); each step is collected before the next, so the steps never
+multiply each other's rows. A shortened form of it, for the failed commands and the gate
+failures of one instruction:
+
+```cypher
+MATCH (i:Intent {id: $id})
+OPTIONAL MATCH (i)-[:WORKED_IN]->(l:LoopStyle)
+WITH i, l.id AS loop
+OPTIONAL MATCH (c:Call)-[:DURING]->(i)
+OPTIONAL MATCH (c)-[:RAN]->(k:Command)
+OPTIONAL MATCH (c)-[:FAILED_WITH]->(e:ErrorSig)
+WITH i, loop, collect({command: k.template, sig: e.sig, noticed: c.noticed}) AS calls
+OPTIONAL MATCH (gf:GateFailure)-[:FOR]->(i)
+OPTIONAL MATCH (gf)-[:OF]->(g:Gate)
+RETURN i.ts AS ts, loop, calls,
+       collect({gate: g.name, status: gf.status, attempts: gf.attempts}) AS gates
+```
+
+With the id `claude-code:c0ffee00-0000-4000-8000-000000000001:p1` of a synthetic store
+it gives one row: the instruction's time, `in`, its failed `cat` call with
+`noticed: true`, and gate `readme-ko` caught after one failed attempt. `--events`-only
+instructions have no `WORKED_IN`, so `loop` is null there and is shown as `unknown`.
+`faildex report --repeats` counts with queries too: a command failure per session, a gate
+failure and a finding per instruction, and a repeat is one seen after the first.
+
 The new labels' key constraints are made only on this private ingest path; `build-store`
 and the committed `store/` never hold them.
 
