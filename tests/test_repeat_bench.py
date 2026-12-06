@@ -625,15 +625,12 @@ def test_a_timed_out_agent_is_ended_with_everything_it_started(tmp_path):
 
 
 def test_versions_ignore_the_callers_git_variables(monkeypatch, tmp_path):
-    monkeypatch.setenv("GIT_DIR", str(tmp_path / "not-a-repository"))
-    monkeypatch.setenv("PATH", str(tmp_path))  # no claude here
     import shutil as sh
 
-    git = sh.which(
-        "git", path=os.defpath + os.pathsep + "/usr/bin:/usr/local/bin:/opt/homebrew/bin"
-    )
-    if git:
-        monkeypatch.setenv("PATH", f"{Path(git).parent}{os.pathsep}{tmp_path}")
+    git = sh.which("git")  # where git is on this machine (Windows: not in os.defpath)
+    assert git, "git is needed for this test"
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "not-a-repository"))
+    monkeypatch.setenv("PATH", f"{Path(git).parent}{os.pathsep}{tmp_path}")  # no claude here
     found = bench.versions(str(BENCH / "run.py"))
     assert found["claude"] is None
     assert found["faildex"] and len(found["faildex"]) >= 7
