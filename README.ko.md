@@ -310,7 +310,7 @@ faildex는 이것을 다음 도구로 바꿉니다.
 |---|---|
 | `faildex rules` | 세션을 넘어 되풀이된 실패에 대한 규칙 제안. 각 제안에는 기록된 복구 방법과 로그 위치가 붙습니다. 승인한 것만 규칙 파일에 기록됩니다. `--auto`는 faildex가 정확한 교정을 쓸 수 있는 것을 골라, 명령 한 번으로 전부 승인하게 합니다. |
 | `faildex hook` | Claude Code `PostToolUseFailure` 훅. 셸 명령이 실패한 직후, 다른 세션에서 같은 명령이 같은 실패를 겪었으면 세션에 한 줄 알림을 띄우고 Claude에게 그 선례와 그 세션들이 어떻게 넘어갔는지를 전달합니다. 그 밖에는 아무것도 출력하지 않습니다. Codex와 Cursor에는 세션이 시작될 때 승인한 규칙을 불러오고, Antigravity는 `faildex link`가 설치하는 플러그인으로 규칙과 faildex의 MCP 서버를 받습니다. |
-| `faildex mcp` | MCP 도구 `preflight`, `evidence`, `recurring`. 어떤 MCP 에이전트든 실행 전에 물어볼 수 있습니다. |
+| `faildex mcp` | MCP 도구 `preflight`, `evidence`, `recurring`, `intent`. 어떤 MCP 에이전트든 실행 전에 물어볼 수 있습니다. |
 | `faildex eval` | 위 수치를 저장소의 스토어로 다시 계산합니다. 공개 데이터셋이 없는 내 스토어(`--store ~/.faildex/store`)에서는 같은 분할을 에이전트별로 합니다. |
 | `faildex ingest` | 내 Claude Code, Codex CLI, Cursor, Antigravity 기록을 내 컴퓨터의 개인 스토어(`~/.faildex/store`)에 적재합니다. 위의 모든 명령이 이 스토어를 씁니다. |
 | `faildex report` | 내 스토어에서 날짜 전후의 건수를 셉니다: 호출, 실패, 고른 실패 하나, 훅이 보낸 알림. |
@@ -605,7 +605,7 @@ e<n>; take a new snapshot.`). 교정은 오류 문장에서 나옵니다: 그 �
 파일이 없는 경로, 폴더, UTF-8 텍스트가 아닌 파일은 빈 목록이 아니라 오류(종료 코드 1)입니다.
 
 `--store`가 없으면 명령은 `FAILDEX_STORE` 환경 변수가 가리키는 스토어를, 없으면 `./store`(저장소 안),
-`~/.faildex/store`, 공개 데모 스토어 순으로 씁니다. `report`는 `./store`보다 `~/.faildex/store`를 먼저 찾고,
+`~/.faildex/store`, 공개 데모 스토어 순으로 씁니다. `report`, `intent`, `findings`는 `./store`보다 `~/.faildex/store`를 먼저 찾고,
 `ingest`는 언제나 `~/.faildex/store`에 쓰며, `export-web`은 `./store`나 공개 데모 스토어를 읽되 그 스토어에 내 기록이 있으면 쓰지 않고 멈추며, 다른 스토어는 `--store`로 넘길 때만 내보냅니다.
 
 옵션 없이 실행하면 `~/.claude/projects`, `~/.codex/sessions`, `~/.cursor/chats`,
@@ -707,10 +707,8 @@ Claude Code로 일곱 작업을 그 이전 훅을 끄고 켠 채 각각 10번 �
 경고하지 않고 실패 직후에만 말합니다.
 
 두 번째 벤치는 기록된 실수에 게이트가 있을 때 그 실수가 다음 지시에서 보고까지 가는지 봅니다.
-후보 작업 20개 중 훅 없이 10번에 5번 이상 실수가 보고까지 간 3개를 골라,
-게이트 훅을 끄고 켜서 각각 10번 돌렸더니 실수가 보고까지 간 것은 끈 쪽 30회 중 29회, 켠 쪽 30회 중 0회였습니다.
-작업은 60회 모두 끝났고, 켠 쪽에서는 Stop 훅이 매번 한 번 막았으며 중앙 시간은 24초 대 16초였습니다.
-게이트는 각 작업의 실수를 겨냥해 쓴 것이라, 이 세 작업 밖의 실수에 대해서는 말하지 않습니다([반복 벤치](docs/evaluation.md#repeat-bench)).
+후보 작업 20개 중 마지막 선별 회차에서 훅 없이 10번에 5번 이상 실수가 보고까지 간 4개 가운데 가장 많이 간 3개를 골라, 게이트 훅을 끄고 켜서 각각 10번 돌렸더니 실수가 보고까지 간 것은 끈 쪽 30회 중 29회, 켠 쪽 30회 중 0회였습니다.
+작업은 60회 모두 끝났고, 켠 쪽에서는 Stop 훅이 매번 한 번 막았으며 중앙 시간은 24초 대 16초였습니다. 게이트는 각 작업의 실수를 겨냥해 쓴 것이라, 이 세 작업 밖의 실수에 대해서는 말하지 않습니다([반복 벤치](docs/evaluation.md#repeat-bench)).
 
 ## 여러 에이전트에 걸쳐, 실제 기록에서
 

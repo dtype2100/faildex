@@ -313,7 +313,7 @@ faildex turns it into three things:
 |---|---|
 | `faildex rules` | Rule proposals for failures that recurred across sessions, each with the recovery on record and pointers to the log lines. Only the ones you approve are written to a rules file. `--auto` picks the ones faildex can write an exact fix for, so one command approves them all. |
 | `faildex hook` | A Claude Code `PostToolUseFailure` hook. Right after a shell command fails, when other sessions had the same failure of the same command, it shows a one-line notice in the session and gives Claude the precedent and how those sessions got past it; otherwise it prints nothing. For Codex and Cursor it loads the approved rules when a session starts; Antigravity gets them, with faildex's MCP server, through the plugin `faildex link` installs. |
-| `faildex mcp` | MCP tools `preflight`, `evidence` and `recurring`, so any MCP agent can ask before it acts. |
+| `faildex mcp` | MCP tools `preflight`, `evidence`, `recurring` and `intent`, so any MCP agent can ask before it acts. |
 | `faildex eval` | The numbers above, recomputed from the committed store. On your own store (`--store ~/.faildex/store`), which has no public datasets, the same split runs per agent. |
 | `faildex ingest` | Your own Claude Code, Codex CLI, Cursor and Antigravity logs in a private store on your machine (`~/.faildex/store`), which every command above then uses. |
 | `faildex report` | Counts before and after a date on your own store: calls, failures, one failure of your choice, and notices the hook gave. |
@@ -635,8 +635,8 @@ an empty list.
 
 Without `--store`, commands read the store named by the `FAILDEX_STORE`
 environment variable when it is set, then `./store` (inside a checkout), then
-`~/.faildex/store`, then the public demo store. `report` tries `~/.faildex/store`
-before `./store`; `ingest` always writes `~/.faildex/store`; `export-web` reads
+`~/.faildex/store`, then the public demo store. `report`, `intent` and `findings` try
+`~/.faildex/store` before `./store`; `ingest` always writes `~/.faildex/store`; `export-web` reads
 `./store` or the public demo store, stops without writing when that store holds your
 own logs, and exports any other store only when you pass it with `--store`.
 
@@ -745,10 +745,8 @@ about git failures that cannot happen there
 warns before no command and speaks only right after a failure.
 
 A second bench asks whether a mistake on record reaches the report in the next instruction once a gate for it exists.
-Out of 20 candidate tasks, 3 were kept whose mistake reached the report in at least 5 of 10 runs without the hooks;
-run 10 times each with the gate hooks off and on, the mistake reached the report in 29 of 30 runs off and 0 of 30 on.
-The task was done in all 60 runs; with the hooks on, the Stop hook blocked once in every run, and the median run took 24 s against 16 s.
-Each gate was written for its task's mistake, so this says nothing about mistakes outside these three tasks ([repeat bench](docs/evaluation.md#repeat-bench)).
+Out of 20 candidate tasks, 4 had their mistake reach the report in at least 5 of 10 runs without the hooks in the last selection round, and the 3 with the most were kept; run 10 times each with the gate hooks off and on, the mistake reached the report in 29 of 30 runs off and 0 of 30 on.
+The task was done in all 60 runs; with the hooks on, the Stop hook blocked once in every run, and the median run took 24 s against 16 s. Each gate was written for its task's mistake, so this says nothing about mistakes outside these three tasks ([repeat bench](docs/evaluation.md#repeat-bench)).
 
 ## Across agents, on real logs
 

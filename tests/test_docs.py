@@ -586,6 +586,16 @@ def test_the_readmes_repeat_bench_sentence_is_the_committed_runs():
     on = [r for r in counted if r["condition"] == "on"]
     candidates = len({r["task"] for r in pilot})
     kept = len(bench.selected(pilot, bench.tasks_sha256()))
+    # Review G-1: how many passed the bar in the round the tasks were frozen in (the bar is
+    # what selected() applies; it keeps the FROZEN with the most of those).
+    frozen = [r for r in bench.counted(pilot)
+              if r["tasks_sha256"] == bench.tasks_sha256() and r["condition"] == "off"]
+    passed = sum(
+        1 for task in {r["task"] for r in frozen}
+        if len([r for r in frozen if r["task"] == task]) == bench.PILOT_REPS
+        and sum(r["escaped"] for r in frozen if r["task"] == task) >= bench.ESCAPE_BAR
+    )
+    assert passed >= kept == bench.FROZEN
     assert {r["task"] for r in counted} == set(bench.selected(pilot, bench.tasks_sha256()))
     reps = {len([r for r in off if r["task"] == task]) for task in {r["task"] for r in off}}
     assert len(reps) == 1
@@ -594,7 +604,7 @@ def test_the_readmes_repeat_bench_sentence_is_the_committed_runs():
     assert all(r["blocks"] == 1 for r in on) and all(r["success"] for r in counted)
     seconds = [statistics.median(r["seconds"] for r in group) for group in (on, off)]
     words = {
-        "candidates": candidates, "kept": kept, "bar": bench.ESCAPE_BAR,
+        "candidates": candidates, "kept": kept, "passed": passed, "bar": bench.ESCAPE_BAR,
         "pilot": bench.PILOT_REPS, "n": n, "off": escaped[0], "on": escaped[1],
         "runs": len(off), "total": len(counted),
         "slow": f"{seconds[0]:.0f}", "fast": f"{seconds[1]:.0f}",
@@ -602,8 +612,9 @@ def test_the_readmes_repeat_bench_sentence_is_the_committed_runs():
     en = _flat((ROOT / "README.md").read_text(encoding="utf-8"))
     ko = _flat((ROOT / "README.ko.md").read_text(encoding="utf-8"))
     for sentence in (
-        ("Out of {candidates} candidate tasks, {kept} were kept whose mistake reached the report "
-         "in at least {bar} of {pilot} runs without the hooks"),
+        ("Out of {candidates} candidate tasks, {passed} had their mistake reach the report in at "
+         "least {bar} of {pilot} runs without the hooks in the last selection round, and the "
+         "{kept} with the most were kept"),
         ("run {n} times each with the gate hooks off and on, the mistake reached the report in "
          "{off} of {runs} runs off and {on} of {runs} on"),
         "The task was done in all {total} runs",
@@ -611,7 +622,8 @@ def test_the_readmes_repeat_bench_sentence_is_the_committed_runs():
     ):
         assert sentence.format(**words) in en, sentence
     for sentence in (
-        "후보 작업 {candidates}개 중 훅 없이 {pilot}번에 {bar}번 이상 실수가 보고까지 간 {kept}개를 골라",
+        ("후보 작업 {candidates}개 중 마지막 선별 회차에서 훅 없이 {pilot}번에 {bar}번 이상 실수가 "
+         "보고까지 간 {passed}개 가운데 가장 많이 간 {kept}개를 골라"),
         ("게이트 훅을 끄고 켜서 각각 {n}번 돌렸더니 실수가 보고까지 간 것은 끈 쪽 {runs}회 중 {off}회, "
          "켠 쪽 {runs}회 중 {on}회였습니다"),
         "작업은 {total}회 모두 끝났고",
@@ -622,3 +634,31 @@ def test_the_readmes_repeat_bench_sentence_is_the_committed_runs():
         assert "docs/evaluation.md#repeat-bench" in text
     doc = _flat((ROOT / "docs" / "evaluation.md").read_text(encoding="utf-8"))
     assert "({slow} s against {fast} s over each condition's {runs} runs)".format(**words) in doc
+
+
+def test_the_readmes_say_which_commands_read_your_own_store_first():
+    """Review G-2: report, intent and findings try ~/.faildex/store before ./store
+    (cli.main), and the READMEs say so for all three."""
+    import inspect
+
+    from faildex import cli
+
+    assert '("report", "intent", "findings")' in inspect.getsource(cli)
+    en = _flat((ROOT / "README.md").read_text(encoding="utf-8"))
+    ko = _flat((ROOT / "README.ko.md").read_text(encoding="utf-8"))
+    assert "`report`, `intent` and `findings` try `~/.faildex/store` before `./store`" in en
+    assert "`report`, `intent`, `findings`는 `./store`보다 `~/.faildex/store`를 먼저 찾고" in ko
+
+
+def test_the_readmes_mcp_row_lists_every_tool():
+    """Review G-3: the overview's faildex mcp row names every tool the server offers."""
+    import inspect
+
+    from faildex import mcp_server
+
+    tools = set(re.findall(r'@server\.tool\(\s*name="(\w+)"', inspect.getsource(mcp_server)))
+    assert tools == {"preflight", "evidence", "recurring", "intent"}
+    for name in ("README.md", "README.ko.md"):
+        row = next(line for line in (ROOT / name).read_text(encoding="utf-8").splitlines()
+                   if line.startswith("| `faildex mcp` |"))
+        assert set(re.findall(r"`(\w+)`", row)) - {"faildex"} >= tools, name
