@@ -106,6 +106,8 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         "faildex gate check",
         "faildex gate run --all",
         "faildex gate trust readme-ko",
+        "faildex gate adopt example-has-recovery",
+        "faildex gate adopt example-has-recovery --approve --expect 1a2b3c4d",
     ),
     "intent": (
         "faildex intent list",
@@ -113,6 +115,15 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         "faildex intent recent",
         "faildex intent list --top 5",
     ),
+    "review": (
+        'faildex review add --human --previous --finding "The showcased example has no recovery"',
+        (
+            "faildex review add --agent codex --model gpt-5 --round 1 --intent "
+            'claude-code:SESSION:PROMPT --finding "No test covers the empty case" --severity P1'
+        ),
+        "faildex review add --human --current --same-as 0123456789abcdef",
+    ),
+    "findings": ("faildex findings", "faildex findings --json"),
 }
 
 

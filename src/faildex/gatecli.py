@@ -1,9 +1,10 @@
-"""`faildex gate init|list|check|run|trust`: the project's deterministic gates from the
-command line. See gate.py for the gate file and the trust record, docs/gates.md for use.
+"""`faildex gate init|list|check|run|trust|adopt`: the project's deterministic gates from
+the command line. See gate.py for the gate file and the trust record, adopt.py for adopting
+a gate made from a finding, docs/gates.md for use.
 
 Exit codes: 0 when done (check: every gate gave the same result twice; run: every gate
-passed), 1 on an error or a gate that did not pass (run) or was not identical (check),
-2 on wrong options.
+passed; adopt: the gate may be adopted, or was), 1 on an error or a gate that did not pass
+(run), was not identical (check) or may not be adopted (adopt), 2 on wrong options.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from faildex import fingerprint as fp
 from faildex import gate as gates
 from faildex.i18n import t
 
-ACTIONS = ("init", "list", "check", "run", "trust")
+ACTIONS = ("init", "list", "check", "run", "trust", "adopt")
 HOOK_TIMEOUTS = (("UserPromptSubmit", 30), ("Stop", 600))
 STARTER_ID = "no-conflict-markers"
 STARTER_SCRIPT = "gates/no_conflict_markers.py"
@@ -71,6 +72,9 @@ def add_parser(add) -> argparse.ArgumentParser:
     )
     sub.add_argument("--json", action="store_true", help=t("opt.gate.json"))
     sub.add_argument("--all", action="store_true", help=t("opt.gate.all"))
+    sub.add_argument("--no-replay", action="store_true", help=t("opt.gate.no_replay"))
+    sub.add_argument("--approve", action="store_true", help=t("opt.gate.approve"))
+    sub.add_argument("--expect", metavar="AID", default=None, help=t("opt.gate.expect"))
     sub.add_argument(
         "--events", type=_path, default=None, metavar="FILE", help=t("opt.gate.events")
     )
@@ -91,10 +95,22 @@ def _check_options(args) -> None:
         wrong.append("ID")
     if args.all and args.ids:
         wrong.append("--all ID")
-    if args.events is not None and args.action != "trust":
+    if args.events is not None and args.action not in ("trust", "adopt"):
         wrong.append("--events")
+    for flag, given in (
+        ("--no-replay", args.no_replay),
+        ("--approve", args.approve),
+        ("--expect", args.expect is not None),
+    ):
+        if given and args.action != "adopt":
+            wrong.append(flag)
     if wrong:
         parser.error(t("gate.err.option", options=", ".join(wrong), action=args.action))
+    if args.action == "adopt":
+        if len(args.ids) != 1:
+            parser.error(t("gate.adopt.one"))
+        if args.approve != (args.expect is not None):
+            parser.error(t("gate.adopt.needs"))
 
 
 def run(args) -> int:
@@ -135,6 +151,8 @@ def run(args) -> int:
                 print(t("gate.run.none"))
                 return 0
         return _run(root, chosen)
+    if args.action == "adopt":
+        return _adopt(root, chosen[0], args)
     return 1  # not reached: argparse allows only the actions above
 
 
@@ -505,4 +523,125 @@ def _trust(root: Path, chosen: list, *, explicit: bool, events: Path | None) -> 
             print(t("err.prefix", message=err))
             return 1
         print(t("gate.trust.done", id=gate.id, hash=digest[:12], run=" ".join(gate.run)))
+    return 0
+
+
+# adopt ------------------------------------------------------------------------------------
+
+
+def _result(confirmed) -> str:
+    """A confirmed result in a few words: pass, fail with its signature, flaky, ..."""
+    if confirmed is None:
+        return "-"
+    if confirmed.verdict == "pass":
+        return t("gate.result.pass")
+    if confirmed.verdict == "fail":
+        return _fail_text(confirmed.last)
+    if confirmed.verdict == "error":
+        return t("gate.result.error", kind=confirmed.kind)
+    return t(f"gate.result.{confirmed.verdict}")
+
+
+def _state_result(state) -> str:
+    if state.verdict == "pass":
+        return t("gate.result.pass")
+    if state.verdict == "fail":
+        return t("gate.result.fail", sig=state.sig, code=state.exit_code)
+    if state.verdict == "error":
+        return t("gate.result.error", kind=state.kind)
+    return t(f"gate.result.{state.verdict}")
+
+
+def _reason(gate, reason: str, values: dict) -> str:
+    if reason == "now":
+        return t("gate.adopt.why.now", result=_result(values["result"]))
+    if reason == "clean":
+        return t("gate.adopt.why.clean", result=_result(values["result"]))
+    if reason == "unsettled":
+        state = values["state"]
+        return t("gate.adopt.why.unsettled", result=_state_result(state), commit=values["commit"])
+    if reason == "no_state":
+        return t("gate.adopt.why.no_state", missing=values["missing"], id=gate.id)
+    return t(f"gate.adopt.why.{reason}", **values)
+
+
+def _approve_line(args, aid: str) -> str:
+    line = f"faildex gate adopt {args.ids[0]} --approve --expect {aid}"
+    if args.no_replay:
+        line += " --no-replay"
+    if args.events is not None:
+        import shlex
+
+        shown = str(args.events)
+        line += " --events " + (f'"{shown}"' if os.name == "nt" else shlex.quote(shown))
+    return line
+
+
+def _adopt(root: Path, gate, args) -> int:
+    from faildex import adopt
+    from faildex.eventlog import default_path, finding_texts, read_events
+
+    if gate.origin != "finding":
+        print(t("err.prefix", message=t("gate.adopt.project", id=gate.id)))
+        return 1
+    if args.approve and not sys.stdin.isatty():
+        print(t("err.prefix", message=t("gate.adopt.tty")))
+        return 1
+    project = fp.project_hash(root)
+    if _state(gates.read_trust(), project, gate, root)[0] == "trusted":
+        print(t("gate.adopt.already", id=gate.id))
+        return 0
+    found_events = read_events(args.events or default_path())
+    texts = [text for (_, key), text in sorted(finding_texts(found_events).items())
+             if key == gate.finding]
+    text = texts[0] if texts else t("gate.adopt.no_text")
+    try:
+        result = adopt.check(gate, root, found_events, replay=not args.no_replay)
+    except fp.FingerprintError as err:
+        print(t("err.prefix", message=t("gate.err.fingerprint", reason=err.describe())))
+        return 1
+    print(t("gate.adopt.head", id=gate.id, key=gate.finding, text=text))
+    print(t("gate.adopt.hash", hash=result.trust[:12]))
+    print(t("gate.adopt.now", result=_result(result.now)))
+    if result.refusal and result.refusal[0] == "now":
+        pass
+    elif args.no_replay:
+        print(t("gate.adopt.skipped"))
+    else:
+        print(t("gate.adopt.states", count=len(result.states), missing=result.missing))
+        for state in result.states:
+            print(t("gate.adopt.state", commit=state.commit[:12], result=_state_result(state)))
+        if result.current is not None:
+            print(t("gate.adopt.clean", result=_result(result.current)))
+    if result.refusal is not None:
+        reason, values = result.refusal
+        print(t("err.prefix", message=t("gate.adopt.refused", reason=_reason(gate, reason, values))))
+        return 1
+    print(t(f"gate.adopt.{result.replay}"))
+    print(t("gate.adopt.id", aid=result.adoption_id))
+    if not args.approve:
+        print()
+        print(t("gate.adopt.approve"))
+        print(f"  {_approve_line(args, result.adoption_id)}")
+        return 0
+    if result.adoption_id != args.expect:
+        message = t("gate.adopt.expect", aid=result.adoption_id, expect=args.expect)
+        print(t("err.prefix", message=message))
+        return 1
+    try:
+        digest = trust(
+            root,
+            gate,
+            project=project,
+            events=args.events,
+            replay=result.replay,
+            replayed=len(result.states),
+            missing=result.missing,
+            adoption_id=result.adoption_id,
+        )
+    except OSError as err:
+        print(t("err.prefix", message=err))
+        return 1
+    print(t("gate.adopt.done", id=gate.id, replay=result.replay, hash=digest[:12],
+            run=" ".join(gate.run)))
     return 0

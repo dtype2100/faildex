@@ -1,0 +1,211 @@
+"""`faildex review add` and `faildex findings` from the command line (review.py does the
+work). Exit codes: 0 done, 1 an error (no transcript, a key the log does not have, a store
+that cannot be read), 2 wrong options or no finding (nothing is written then).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from faildex import eventlog
+from faildex import review as rv
+from faildex.i18n import t
+
+
+def add_parsers(add) -> None:
+    """The `review` and `findings` parsers, made with cli.build_parser's `add`."""
+    from faildex.cli import _path
+
+    sub = add("review")
+    sub.add_argument("action", choices=("add",), metavar="{add}", help=t("opt.review.action"))
+    who = sub.add_mutually_exclusive_group(required=True)
+    who.add_argument("--agent", metavar="NAME", help=t("opt.review.agent"))
+    who.add_argument("--human", action="store_true", help=t("opt.review.human"))
+    sub.add_argument("--model", metavar="MODEL", default=None, help=t("opt.review.model"))
+    sub.add_argument("--round", type=int, metavar="N", default=None, help=t("opt.review.round"))
+    which = sub.add_mutually_exclusive_group(required=True)
+    which.add_argument("--intent", metavar="ID", help=t("opt.review.intent"))
+    which.add_argument("--previous", action="store_true", help=t("opt.review.previous"))
+    which.add_argument("--current", action="store_true", help=t("opt.review.current"))
+    sub.add_argument(
+        "--finding",
+        dest="items",
+        action="append",
+        type=lambda value: ("text", value),
+        metavar="TEXT",
+        help=t("opt.review.finding"),
+    )
+    sub.add_argument(
+        "--same-as",
+        dest="items",
+        action="append",
+        type=lambda value: ("key", value),
+        metavar="KEY",
+        help=t("opt.review.same_as"),
+    )
+    sub.add_argument(
+        "--severity", choices=rv.SEVERITIES, default=None, help=t("opt.review.severity")
+    )
+    sub.add_argument("--source", metavar="FILE:LINE", default=None, help=t("opt.review.source"))
+    sub.add_argument("--recorded-by", metavar="WHO", default=None, help=t("opt.review.recorded_by"))
+    sub.add_argument("--no-snapshot", action="store_true", help=t("opt.review.no_snapshot"))
+    sub.add_argument(
+        "--events", type=_path, default=None, metavar="FILE", help=t("opt.review.events")
+    )
+    sub.set_defaults(run=run_review, review_parser=sub)
+
+    found = add("findings")
+    found.add_argument("--json", action="store_true", help=t("opt.findings.json"))
+    found.add_argument("--store", type=_path, default=None, help=t("opt.store"))
+    found.add_argument(
+        "--events", type=_path, default=None, metavar="FILE", help=t("opt.findings.events")
+    )
+    found.set_defaults(run=run_findings)
+
+
+def _usage(message: str) -> int:
+    print(t("err.prefix", message=message))
+    return 2
+
+
+def run_review(args: argparse.Namespace) -> int:
+    parser = args.review_parser
+    if not args.items:
+        parser.error(t("review.err.none"))
+    agent = args.agent is not None
+    if agent and (args.model is None or args.round is None):
+        return _usage(t("review.err.agent"))
+    if not agent and (args.model is not None or args.round is not None):
+        return _usage(t("review.err.human"))
+    if agent and (args.round < 1 or not args.agent.strip()):
+        return _usage(t("review.err.round"))
+    if not rv.check_source(args.source):
+        return _usage(t("review.err.source", value=args.source))
+    if not rv.check_recorded_by(args.recorded_by):
+        return _usage(t("review.err.recorded_by", value=args.recorded_by))
+    severity = args.severity or ("P2" if agent else "correction")
+    events = args.events or eventlog.default_path()
+    cwd = Path.cwd()
+    try:
+        known = rv.known_keys(eventlog.read_events(events)) if any(
+            kind == "key" for kind, _ in args.items
+        ) else set()
+        findings = rv.findings_of(args.items, severity, known)
+        if args.intent is not None:
+            chosen = rv.given(args.intent, cwd)
+        else:
+            chosen = rv.recent(cwd, 1 if args.previous else 0)
+    except rv.ReviewError as err:
+        reason = str(err)
+        messages = {
+            "empty": t("review.err.empty"),
+            "long": t("review.err.long", limit=rv.MAX_TEXT),
+            "bad_key": t("review.err.bad_key"),
+            "bad_intent": t("review.err.bad_intent", value=args.intent),
+            "no_transcript": t("review.err.no_transcript", folder=rv.transcript_folder(cwd)),
+            "too_few": t("review.err.too_few"),
+        }
+        message = messages.get(reason) or t("review.err.unknown_key", key=reason, file=events)
+        print(t("err.prefix", message=message))
+        return 2 if err.usage else 1
+    try:
+        entry, state = rv.record(
+            kind="agent" if agent else "human",
+            reviewer=args.agent.strip() if agent else rv.HUMAN,
+            chosen=chosen,
+            findings=findings,
+            cwd=cwd,
+            model=args.model,
+            round_=args.round,
+            source=args.source,
+            recorded_by=args.recorded_by,
+            snapshot=not args.no_snapshot,
+            events=args.events,
+        )
+    except OSError as err:
+        print(t("err.prefix", message=err))
+        return 1
+    when = t("review.when.line") if chosen.ts else t("review.when.now")
+    who = t("review.who.agent", name=entry["reviewer"], round=entry.get("round"))
+    if not agent:
+        who = t("review.who.human")
+    print(t("review.done", who=who, intent=entry["intent"], ts=entry["intent_ts"], when=when))
+    for item in findings:
+        text = item.get("text") or t("review.same_as")
+        print(f"  {item['key']}  {item['severity']}  {text}")
+    if state["state_commit"]:
+        print(t("review.state", commit=state["state_commit"][:12], refs=len(state["refs"])))
+        if state["incomplete"]:
+            print(t("review.incomplete"))
+    else:
+        print(t(f"review.no_state.{state['why']}"))
+    return 0
+
+
+def _store_rows(store: Path, events: Path) -> list[dict] | None:
+    from faildex import fingerprint as fp
+    from faildex.store import open_store
+
+    try:
+        db = open_store(store)
+    except FileNotFoundError as err:
+        print(t("err.prefix", message=err))
+        return None
+    try:
+        return rv.collect(db, eventlog.read_events(events), fp.toplevel(Path.cwd()))
+    finally:
+        db.close()
+
+
+def run_findings(args: argparse.Namespace) -> int:
+    events = args.events or eventlog.default_path()
+    rows = _store_rows(args.store, events)
+    if rows is None:
+        return 1
+    if args.json:
+        print(json.dumps({"findings": rows}, ensure_ascii=False, indent=2))
+        return 0
+    if not rows:
+        print(t("findings.none"))
+        return 0
+    for row in rows:
+        marks = []
+        if row["gap"]:
+            marks.append(t("findings.mark.gap"))
+        if row["candidate"]:
+            marks.append(t("findings.mark.candidate"))
+        head = f"{row['key']}  {row['severity'] or '-'}"
+        if marks:
+            head += "  [" + ", ".join(marks) + "]"
+        print(head)
+        print("  " + (row["text"] or t("findings.no_text")))
+        print(
+            "  "
+            + t(
+                "findings.counts",
+                people=row["human_instructions"],
+                agents=row["agent_reviews"],
+                first=row["first_seen"] or "-",
+                last=row["last_seen"] or "-",
+            )
+        )
+        gate = row["gate"]
+        if gate["state"] == "adopted":
+            shown = t(
+                "findings.gate.adopted",
+                ids=", ".join(gate["gates"]),
+                replay=gate["replay"] or "-",
+                at=gate["adopted_at"],
+            )
+        elif gate["state"] == "proposed":
+            shown = t("findings.gate.proposed", ids=", ".join(gate["gates"]))
+        else:
+            shown = t("findings.gate.none")
+        print("  " + shown)
+        if row["gap"]:
+            print("  " + t("findings.hint.gap"))
+        elif row["candidate"]:
+            print("  " + t("findings.hint.candidate", key=row["key"]))
+    return 0

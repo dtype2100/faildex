@@ -1,0 +1,141 @@
+"""`faildex findings`: every Finding in the store with its words (from the event log only),
+how many instructions people raised it in, agent reviews, and its gate (contract section 10).
+Hand-written events in the contract's shape; invented data only."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from eventfix import FINDING as KEY
+from eventfix import GATE, PROJECT, review, snapshot, trusted, write
+from eventfix import OTHER_FINDING as OTHER
+from gatekit import gate_entry, init_repo, write_gates
+
+from faildex.cli import main
+
+WORDS = "Quokka-lantern: the example has no recovery"
+
+
+def ingest(tmp_path, capsys, events: list) -> tuple[Path, Path]:
+    log = write(tmp_path / "events.jsonl", events)
+    store = tmp_path / "store"
+    assert main(["ingest", "--events", str(log), "--store", str(store)]) == 0
+    capsys.readouterr()
+    return log, store
+
+
+def findings(capsys, store: Path, log: Path, *extra: str) -> tuple[int, str]:
+    code = main(["findings", "--store", str(store), "--events", str(log), *extra])
+    return code, capsys.readouterr().out
+
+
+def as_json(capsys, store, log) -> dict:
+    code, out = findings(capsys, store, log, "--json")
+    assert code == 0
+    return {row["key"]: row for row in json.loads(out)["findings"]}
+
+
+def human(n: int, day: int, key: str = KEY, text: str | None = WORDS, severity="correction"):
+    ts = f"2026-12-0{day}T10:00:00Z"
+    return review(n, ts, f"p{n}", "human", "user", [(key, text, severity)])
+
+
+def test_one_instruction_is_not_a_candidate_and_the_words_come_from_the_log(tmp_path, capsys):
+    log, store = ingest(tmp_path, capsys, [human(1, 1)])
+    row = as_json(capsys, store, log)[KEY]
+    assert row["text"] == WORDS and row["human_instructions"] == 1 and row["agent_reviews"] == 0
+    assert not row["candidate"] and not row["gap"] and row["gate"]["state"] == "none"
+    assert row["first_seen"] == row["last_seen"] == "2026-12-01T10:00:00Z"
+    assert "Quokka" not in json.dumps(snapshot(store))  # the graph holds the key, not the words
+    code, out = findings(capsys, store, log)
+    assert code == 0 and WORDS in out and "gate candidate" not in out
+
+
+def test_two_instructions_make_a_candidate(tmp_path, capsys):
+    log, store = ingest(tmp_path, capsys, [human(1, 1), human(2, 3, severity="P1")])
+    row = as_json(capsys, store, log)[KEY]
+    assert row["human_instructions"] == 2 and row["candidate"] and not row["gap"]
+    assert row["severity"] == "P1"
+    assert row["first_seen"] == "2026-12-01T10:00:00Z" and row["last_seen"] == "2026-12-03T10:00:00Z"
+    out = findings(capsys, store, log)[1]
+    assert "[gate candidate]" in out and f"finding {KEY}" in out
+
+
+def test_agent_reviews_alone_make_no_candidate(tmp_path, capsys):
+    events = [
+        review(1, "2026-12-01T10:00:00Z", "p1", "agent", "codex", [(KEY, WORDS, "P1")], round=1),
+        review(2, "2026-12-02T10:00:00Z", "p2", "agent", "codex", [(KEY, None, "P1")], round=1),
+        review(3, "2026-12-02T11:00:00Z", "p2", "agent", "codex", [(KEY, None, "P1")], round=2),
+    ]
+    log, store = ingest(tmp_path, capsys, events)
+    row = as_json(capsys, store, log)[KEY]
+    assert row["agent_reviews"] == 3 and row["human_instructions"] == 0
+    assert not row["candidate"] and row["text"] == WORDS
+
+
+def test_a_finding_raised_again_after_adoption_is_a_gap(tmp_path, capsys):
+    adopted = trusted(9, "2026-12-03T12:00:00Z", gate="example", finding=KEY, replay="reproduced")
+    before = [human(1, 1), human(2, 2), adopted]
+    log, store = ingest(tmp_path, capsys, before)
+    row = as_json(capsys, store, log)[KEY]
+    assert row["gate"] == {
+        "state": "adopted",
+        "gates": ["example"],
+        "replay": "reproduced",
+        "adopted_at": "2026-12-03T12:00:00Z",
+    }
+    assert not row["candidate"] and not row["gap"]
+
+    log, store = ingest(tmp_path, capsys, [*before, human(3, 4)])
+    row = as_json(capsys, store, log)[KEY]
+    assert row["gap"] and not row["candidate"] and row["human_instructions"] == 3
+    out = findings(capsys, store, log)[1]
+    assert "[gate gap]" in out and "adopt it again" in out
+
+
+def test_gaps_and_candidates_come_first(tmp_path, capsys):
+    events = [human(1, 1, key=OTHER, text="Something else"), human(2, 1), human(3, 2)]
+    log, store = ingest(tmp_path, capsys, events)
+    out = findings(capsys, store, log, "--json")[1]
+    assert [row["key"] for row in json.loads(out)["findings"]] == [KEY, OTHER]
+
+
+def test_a_gate_in_the_gate_file_that_is_not_trusted_is_proposed(tmp_path, capsys, monkeypatch):
+    root = init_repo(tmp_path / "repo")
+    write_gates(
+        root,
+        [gate_entry("example", "gates/example.py", origin="finding", finding=KEY)],
+        {"gates/example.py": "# gate: always passes\n"},
+    )
+    monkeypatch.chdir(root)
+    log, store = ingest(tmp_path, capsys, [human(1, 1)])
+    row = as_json(capsys, store, log)[KEY]
+    assert row["gate"]["state"] == "proposed" and row["gate"]["gates"] == ["example"]
+    out = findings(capsys, store, log)[1]
+    assert "proposed (example)" in out
+
+
+def test_without_the_event_log_only_the_key_shows(tmp_path, capsys):
+    store = ingest(tmp_path, capsys, [human(1, 1)])[1]
+    code, out = findings(capsys, store, tmp_path / "gone.jsonl")
+    assert code == 0 and KEY in out and "no longer has its words" in out
+
+
+def test_a_store_without_findings_and_no_store(tmp_path, capsys):
+    other = trusted(1, "2026-12-01T10:00:00Z", gate=GATE)
+    log, store = ingest(tmp_path, capsys, [other])
+    code, out = findings(capsys, store, log)
+    assert code == 0 and "No findings" in out
+    code, out = findings(capsys, tmp_path / "nothing", log)
+    assert code == 1 and out.startswith("error: ")
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_both_languages_print(tmp_path, capsys, lang):
+    log, store = ingest(tmp_path, capsys, [human(1, 1), human(2, 2)])
+    code = main(["--lang", lang, "findings", "--store", str(store), "--events", str(log)])
+    out = capsys.readouterr().out
+    mark = "gate candidate" if lang == "en" else "게이트 후보"
+    assert code == 0 and KEY in out and f"[{mark}]" in out and PROJECT not in out

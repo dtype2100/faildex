@@ -73,6 +73,8 @@ PATH_OPTIONS = {
     "ingest": {"claude", "codex", "codex_sessions", "cursor", "antigravity", "events", "store"},
     "export-web": {"out", "store"},
     "gate": {"events"},
+    "review": {"events"},
+    "findings": {"events", "store"},
 }
 
 

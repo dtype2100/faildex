@@ -1516,6 +1516,10 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
 
     add_gate(add)
 
+    from faildex.reviewcli import add_parsers as add_review
+
+    add_review(add)
+
     add("demo").set_defaults(run=_demo)
     add("sources").set_defaults(run=_sources)
 
@@ -1633,11 +1637,11 @@ def _run_command(args: argparse.Namespace, option: str | None) -> int:
         if args.command == "ingest":
             args.store = private
         elif (
-            args.command in ("report", "intent")
+            args.command in ("report", "intent", "findings")
             and not os.environ.get("FAILDEX_STORE")
             and (private / "manifest.json").is_file()
         ):
-            args.store = private  # report is about your own logs, even inside a checkout
+            args.store = private  # about your own logs, even inside a checkout
         else:
             args.store = default_store()
     return args.run(args)
