@@ -150,11 +150,13 @@ def test_a_link_hook_by_an_old_path_is_updated_keeping_its_options_once(env, cap
     out = _link(capsys, rules)
 
     settings = json.loads(_settings(home).read_text())
+    # The link hook leaves the group it shared for one of its own under matcher "*"; the
+    # exact copy in the second group goes.
     assert settings["hooks"]["PostToolUseFailure"] == [
+        {"matcher": "Bash", "hooks": [OTHER]},
         {
-            "matcher": "Bash",
+            "matcher": "*",
             "hooks": [
-                OTHER,
                 _claude_entry(
                     f"{program} hook --agent claude --store /data/store --refresh-every 10", 7
                 ),
@@ -224,7 +226,7 @@ def test_adopt_makes_a_hand_written_hook_a_link_hook_keeping_its_options(env, ca
     settings = json.loads(_settings(home).read_text())
     assert settings["hooks"]["PostToolUseFailure"] == [
         {
-            "matcher": "Bash",
+            "matcher": "*",
             "hooks": [
                 _claude_entry(
                     f"{program} hook --agent claude --store /x/store --log /x/hook.jsonl"
@@ -395,7 +397,7 @@ def _place(home, agent, commands):
         hooks = [_claude_entry(command) for command in commands]
         _write(
             _settings(home),
-            {"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": hooks}]}},
+            {"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": hooks}]}},
         )
         return _settings(home), "PostToolUseFailure"
     entries = [_session_entry(agent, command) for command in commands]

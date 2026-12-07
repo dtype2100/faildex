@@ -14,7 +14,7 @@ from faildex.cli import main
 from faildex.link import link, unlink
 
 OURS = {"type": "command", "command": "faildex hook --agent claude", "timeout": 5}
-INSTALLED = {"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [OURS]}]}}
+INSTALLED = {"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [OURS]}]}}
 OTHER = {"type": "command", "command": "herdr hook", "timeout": 3}
 
 
@@ -87,7 +87,7 @@ def test_other_keys_and_hooks_are_kept_in_order_and_a_backup_is_made(home, tmp_p
     assert list(data["hooks"]) == ["PreToolUse", "PostToolUseFailure", "Stop"]
     assert data["hooks"]["PostToolUseFailure"] == [
         {"matcher": "Edit", "hooks": [OTHER]},
-        {"matcher": "Bash", "hooks": [OURS]},
+        {"matcher": "*", "hooks": [OURS]},
     ]
     assert {k: v for k, v in data.items() if k != "hooks"} == {
         k: v for k, v in original.items() if k != "hooks"
@@ -119,7 +119,7 @@ def test_a_link_pre_tool_use_hook_moves_with_its_command(home, tmp_path):
     data = json.loads(_settings(home).read_text())
     assert data["hooks"]["PreToolUse"] == [{"matcher": "Bash", "hooks": [OTHER]}]
     moved = {**mine, "command": "faildex hook --agent claude --store /data/store"}
-    assert data["hooks"]["PostToolUseFailure"] == [{"matcher": "Bash", "hooks": [moved]}]
+    assert data["hooks"]["PostToolUseFailure"] == [{"matcher": "*", "hooks": [moved]}]
     assert len(_backups(home)) == 1
 
 
@@ -168,7 +168,7 @@ def test_a_pre_tool_use_link_hook_goes_as_a_copy_of_the_link_hook_after_failure(
         "hooks": {
             "PreToolUse": [{"matcher": "Bash", "hooks": [OTHER]}],
             "PostToolUseFailure": [
-                {"matcher": "Bash", "hooks": [{"command": "faildex hook --agent claude"}]}
+                {"matcher": "*", "hooks": [{"command": "faildex hook --agent claude"}]}
             ],
         }
     }
@@ -362,7 +362,7 @@ def test_the_cli_shows_the_step_and_what_to_do_next(home, capsys):
     # The faildex that runs `faildex link`, by path (tests/test_link_program.py has the rules).
     (group,) = json.loads(_settings(home).read_text())["hooks"]["PostToolUseFailure"]
     (hook,) = group["hooks"]
-    assert group["matcher"] == "Bash" and hook["command"].endswith("faildex hook --agent claude")
+    assert group["matcher"] == "*" and hook["command"].endswith("faildex hook --agent claude")
     assert main(["--lang", "ko", "link", "--remove"]) == 0
     out = capsys.readouterr().out
     line = next(x for x in out.splitlines() if "settings.json" in x)

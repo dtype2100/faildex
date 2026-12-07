@@ -195,7 +195,7 @@ def test_the_claude_code_hook_calls_faildex_by_path(tmp_path):
     path = tmp_path / "settings.json"
     assert configure_claude(path, False, False, program=PROGRAM)[0] == "installed"
     assert json.loads(path.read_text()) == {
-        "hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [BY_PATH]}]}
+        "hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [BY_PATH]}]}
     }
 
 
@@ -207,7 +207,12 @@ def test_relink_points_the_claude_code_hook_by_name_at_the_path_in_place(tmp_pat
     assert status == "updated" and "/hooks" in note
     assert json.loads(path.read_text()) == {
         "model": "opus",
-        "hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [OTHER, BY_PATH]}]},
+        "hooks": {
+            "PostToolUseFailure": [
+                {"matcher": "Bash", "hooks": [OTHER]},
+                {"matcher": "*", "hooks": [BY_PATH]},
+            ]
+        },
     }
     assert len(list(tmp_path.glob("settings.json.faildex-backup-*"))) == 1
     assert configure_claude(path, False, False, program=PROGRAM) == ("already", "")
@@ -228,7 +233,7 @@ def test_a_pre_tool_use_hook_by_name_moves_and_points_at_the_path(tmp_path):
     )
     assert configure_claude(path, False, False, program=PROGRAM)[0] == "moved"
     assert json.loads(path.read_text()) == {
-        "hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [BY_PATH]}]}
+        "hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [BY_PATH]}]}
     }
 
 

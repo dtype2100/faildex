@@ -138,7 +138,7 @@ faildex link
 `faildex link`(5단계)가 `~/.claude/settings.json`에 아래 훅을 넣었습니다(`faildex hook --agent claude`로, faildex는 전체 경로로). `PreToolUse`에서는 이전 `faildex link`가 쓴 faildex 훅(`--agent`가 있음)만 빼고, 이곳에 아직 없었으면 그 훅을 옮겼습니다. 직접 넣은 `faildex hook`은 그대로 두고 `관리 밖`으로 보여 줍니다. 한 프로젝트에서만 쓰려면 대신 그 프로젝트의 `.claude/settings.json`에 넣습니다(이미 `hooks`가 있으면 그 `PostToolUseFailure` 목록에 더합니다).
 
 ```json
-{"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [
+{"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [
   {"type": "command", "command": "faildex hook", "timeout": 5}
 ]}]}}
 ```
@@ -617,7 +617,7 @@ Claude Code에서 쓰기. `faildex link`가 모든 세션용으로 `~/.claude/se
 그 전에는 공개 스토어를 읽습니다.
 
 ```json
-{"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [
+{"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [
   {"type": "command", "command": "faildex hook", "timeout": 5}
 ]}]}}
 ```

@@ -282,7 +282,7 @@ def test_every_example_and_step_command_parses():
 
 def test_the_claude_code_hook_is_valid_json_that_runs_faildex_hook():
     hook = json.loads(CLAUDE_HOOK)["hooks"]["PostToolUseFailure"][0]
-    assert hook["matcher"] == "Bash"
+    assert hook["matcher"] == "*"
     assert hook["hooks"][0]["command"] == "faildex hook"
 
 

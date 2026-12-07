@@ -22,7 +22,7 @@ RULES_STEP = (AUTO, AUTO_APPROVE, "faildex rules", APPROVE)
 # `faildex link` puts it into ~/.claude/settings.json (agent_hooks.configure_claude); this
 # text is for a project's .claude/settings.json. The README shows this same text.
 CLAUDE_HOOK = (
-    '{"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [\n'
+    '{"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [\n'
     '  {"type": "command", "command": "faildex hook", "timeout": 5}\n'
     "]}]}}"
 )

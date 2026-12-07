@@ -26,7 +26,7 @@ Relate store.
 `faildex link` registers it in `~/.claude/settings.json`; by hand, in a project's
 `.claude/settings.json`:
 
-    {"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [
+    {"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [
         {"type": "command", "command": "faildex hook --store /path/to/store", "timeout": 5}
     ]}]}}
 """

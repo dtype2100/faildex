@@ -237,7 +237,7 @@ def _plain(agent: str, hook: dict, group: dict | None, kept: list[str]) -> bool:
     if agent == "cursor":
         return group is None and rest == {}
     shape = {"type": "command", "timeout": 5}
-    return rest == shape and where == ({"matcher": "Bash"} if agent == "claude" else {})
+    return rest == shape and where == ({"matcher": CLAUDE_MATCHER} if agent == "claude" else {})
 
 
 def _manage(
@@ -576,8 +576,10 @@ def configure(
         return "skipped", "could not safely update hooks.json; left alone"
 
 
-# Claude Code: faildex's hook in ~/.claude/settings.json, after a failed shell call.
+# Claude Code: faildex's hook in ~/.claude/settings.json, after any failed tool call.
 CLAUDE_EVENT = "PostToolUseFailure"
+CLAUDE_MATCHER = "*"  # every tool: shell, file tools and MCP tools
+OLD_MATCHER = "Bash"  # what link wrote before: after a failed shell call only
 CLAUDE_ARGS = "hook --agent claude"  # after the program; shell-safe tokens only, as above
 WOULD = {"installed": "would install", "moved": "would move", "updated": "would update"}
 
@@ -648,6 +650,35 @@ def _split(groups: list, take) -> tuple[list, list]:
             kept.append({**group, "hooks": rest})
         taken.append({**group, "hooks": ours})
     return kept, taken
+
+
+def _widen(groups: list, take) -> list:
+    """`groups` with each hook `take` picks in a group whose only run condition is the old
+    matcher (`OLD_MATCHER`) moved to a group of its own under `CLAUDE_MATCHER`, right after
+    it, in place of it when nothing else is left there. Other hooks and groups stay."""
+    out = []
+    for group in groups:
+        where = {key: value for key, value in group.items() if key != "hooks"}
+        children = group.get("hooks", [])
+        ours = (
+            [child for child in children if take(child)]
+            if where == {"matcher": OLD_MATCHER}
+            else []
+        )
+        if not ours:
+            out.append(group)
+            continue
+        rest = [child for child in children if not any(child is o for o in ours)]
+        if rest:
+            out.append({**group, "hooks": rest})
+        out.append({**group, "matcher": CLAUDE_MATCHER, "hooks": ours})
+    return out
+
+
+def _linked(hook: dict) -> bool:
+    """A Claude Code hook `faildex link` wrote and manages (`_plan`)."""
+    plan = _plan(hook.get("command"), "claude", "tool")
+    return plan is not None and plan[0] and not plan[2]
 
 
 def _before(
@@ -783,13 +814,28 @@ def configure_claude(
                     hooks.pop("PreToolUse", None)
                 post = post + moving
             here: list[Found] = []
+            # A link hook under the old matcher runs after every tool now; once moved, an
+            # exact copy of one already there goes in `_manage`.
+            post = _widen(post, _linked)
             post, managed = _manage(
                 post, "claude", CLAUDE_EVENT, program, adopt, here, refresh_every=refresh_every
             )
+            if adopt:  # a hand-written hook just taken over may sit under the old matcher
+                widened = _widen(post, _linked)
+                if widened != post:
+                    post, _ = _manage(
+                        widened,
+                        "claude",
+                        CLAUDE_EVENT,
+                        program,
+                        False,
+                        [],
+                        refresh_every=refresh_every,
+                    )
             if not managed and not here:  # no faildex hook after a failure: add ours
                 command = _command(program, "claude", [], refresh_every=refresh_every)
                 entry = {"type": "command", "command": command, "timeout": 5}
-                post = post + [{"matcher": "Bash", "hooks": [entry]}]
+                post = post + [{"matcher": CLAUDE_MATCHER, "hooks": [entry]}]
             else:
                 status = "moved" if moving else "updated"
             if post:

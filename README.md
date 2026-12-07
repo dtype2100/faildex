@@ -140,7 +140,7 @@ After upgrading or moving faildex, run `faildex link` again: the hooks an earlie
 `faildex link` (step 5) has added this hook to `~/.claude/settings.json` (as `faildex hook --agent claude`, with faildex's full path), and took out of `PreToolUse` the faildex hooks an earlier `faildex link` wrote (with `--agent`), moving one here when none was here yet; a `faildex hook` you added yourself there stays, listed as `not managed`. To use it in one project only instead, add it to that project's `.claude/settings.json` (into its `PostToolUseFailure` list if it has `hooks`):
 
 ```json
-{"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [
+{"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [
   {"type": "command", "command": "faildex hook", "timeout": 5}
 ]}]}}
 ```
@@ -649,7 +649,7 @@ project only, add it to that project's `.claude/settings.json` yourself. It read
 own store once you have run `faildex ingest`, and the public one until then:
 
 ```json
-{"hooks": {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [
+{"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [
   {"type": "command", "command": "faildex hook", "timeout": 5}
 ]}]}}
 ```
