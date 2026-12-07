@@ -114,9 +114,12 @@ as `error (not_started)`, which never blocks. The hooks are not committed: run
 
 ### What the Stop hook does
 
-- **UserPromptSubmit** (prints nothing): when the project has a gate file and trusted
-  gates, it keeps the instruction's starting point in `~/.faildex/gate-state/`: the
-  trusted gates and a fingerprint of the working tree.
+- **UserPromptSubmit**: when the project has a gate file and trusted gates, it keeps the
+  instruction's starting point in `~/.faildex/gate-state/`: the trusted gates and a
+  fingerprint of the working tree. It keeps a start too, with no project, when you have
+  trusted report gates or the instruction gets a requirement list (see "Repeated requests
+  and requirement lists" below). The gates' start prints nothing; what it prints is the
+  repeat note and the requirement-list request, each only when it applies.
 - **Stop**: it fingerprints the tree again and takes the paths changed since the start
   (edits, new and deleted files, mode changes, link targets, commits). It runs each trusted
   gate whose `when` matches one, and each that failed earlier in the same instruction.
@@ -301,7 +304,7 @@ the judgment does not change.
 |---|---|---|
 | The state file cannot be read (missing, damaged, another instruction's) | Ends quietly | `test_gate_hook.py::test_silent_without_a_start_state_or_for_another_prompt` |
 | The state file cannot be written | Ends quietly (no block) | `test_gate_hook.py::test_when_the_state_file_cannot_be_written_nothing_is_blocked` |
-| The gate file is invalid when the instruction starts | Not checked (one line on stderr only: UserPromptSubmit prints nothing) | `test_gate_hook.py::test_an_invalid_gate_file_at_the_start_leaves_the_instruction_unchecked` |
+| The gate file is invalid when the instruction starts | Not checked (one line on stderr only) | `test_gate_hook.py::test_an_invalid_gate_file_at_the_start_leaves_the_instruction_unchecked` |
 | The gate file cannot be read, or is broken, during the instruction (not UTF-8, a link loop, a FIFO, deleted, any error) | Blocks (`gate_changed`) | `test_gate_hook.py::test_a_gate_file_turned_to_bytes_mid_instruction_blocks_as_changed`, `::test_any_failure_reading_the_definitions_blocks_as_changed`, `::test_a_gate_changed_during_the_instruction_blocks_then_is_released` |
 | The trust record cannot be read | At the start: nothing is trusted, ends quietly. During the instruction: the hashes kept at the start still hold, the judgment does not change | `test_gate_hook.py::test_a_damaged_trust_record_mid_instruction_changes_nothing` |
 | The hook index is damaged | Blocks as usual, without the "On record" line | `test_gate_hook.py::test_any_index_still_gives_the_block_text` |
@@ -323,6 +326,7 @@ the judgment does not change.
 | The event log lies in the project and is not ignored | Blocks as usual, keeps no failure state (`state_commit`, `tree`, `ref` null) | `test_gate_hook.py::test_an_event_log_inside_the_project_and_not_ignored_keeps_no_failure_state` |
 | The state cannot be saved after a gate passed or failed | No event is written either (a later Stop would repeat it) | `test_gate_hook.py::test_events_are_written_only_once_the_state_is_saved` |
 | A Stop ends between its two saves (killed, or the second save fails) | Its events are in the state's `outbox`: the next UserPromptSubmit or Stop writes them first; the event log drops repeated `event_id`s, so none is lost or counted twice; the provisional end mark keeps a Stop that overlapped it from answering | `test_gate_hook.py::test_a_stop_cut_short_loses_no_event_and_counts_none_twice`, `::test_the_next_instruction_writes_what_a_cut_short_stop_left` |
+| The hook, `repeat confirm` or `repeat ignore` is stopped between its saves, or two of them run at once | The next one to take `~/.faildex/repeat.lock` replays the outbox: the index line, the events and the `repeat.json` change are each there once, in order | `test_repeat_state.py::test_a_hook_stopped_at_a_save_point_is_finished_by_the_next`, `::test_a_confirm_stopped_at_a_save_point_is_finished_by_the_next`, `::test_changes_to_repeat_json_are_replayed_in_their_order`, `::test_two_sessions_at_once_index_every_instruction_once`, `::test_two_confirms_at_once_write_each_review_once` |
 
 One conversation's hooks take turns under a lock (`~/.faildex/gate-state/<session>.lock`,
 waited for at most 5 seconds). Claude Code runs matching hooks at once, so a hook
@@ -335,6 +339,118 @@ after taking the lock, first writes an `outbox` left by a Stop that ended betwee
 two saves. The two marks are compared on the monotonic clock, and only
 when their `wall - monotonic` agree within 5 seconds (same boot, no clock change):
 otherwise the Stop runs as usual.
+
+## Repeated requests and requirement lists
+
+These two work in any folder, inside a git repository or not, with no gate file. They
+read and keep ids, keys and counts; the words of an instruction or a report stay in the
+conversation.
+
+### Repeated requests
+
+On every UserPromptSubmit the instruction, whole, is made normal (NFKC, casefolded, every
+punctuation, blank and control character removed) and, when 2 to 200 characters are
+left, keyed by the first 16 hex digits of its sha256. `~/.faildex/prompt-keys.jsonl`
+gets one line: the key, the instruction id, the conversation, the time and the project
+(null outside a repository). Never the words. Left out: text starting, after leading
+blanks, with `<`, `[` or `/` (system lines, slash commands) or with one of the
+`agent_prompt_prefixes` of `~/.faildex/config.json`, a go-ahead word (`진행`, `계속`,
+`승인`, `ok`, `continue`, `proceed`, ...), and a sentence or key under `ignore` in
+`~/.faildex/repeat.json`. `FAILDEX_REPEAT=0` turns it off.
+
+When another instruction has the same key, the hook writes a `prompt_repeat` event (the
+key, how many earlier instructions, how many conversations) and tells the agent:
+
+```text
+[faildex repeat] The user has sent this same request in 1 earlier instruction(s): "핵심요약". If it corrects how you answered before, apply it now and in later answers without being asked. If it is a routine request, ignore this note.
+```
+
+Once the request has come in 3 or more instructions over 2 or more conversations, the
+note also asks the agent to ask you, once, whether to record it as a correction, and
+gives it the commands, words included and single-quoted for the shell, so a backtick
+or `$` in them runs nothing: `faildex repeat confirm KEY --text '핵심요약'`. If
+you agree, the agent runs it: faildex makes `--text` normal again and records nothing
+unless it gives KEY (exit code 1 otherwise), as the index keeps no words and no
+conversation log is read again. Every instruction of that key gets a `review` event
+(your correction; its text is the normal form; `recorded_by` `faildex:repeat-confirm`),
+and the key is kept under
+`confirmed` in `~/.faildex/repeat.json`, so each later instruction of it is recorded at
+once. `--finding FKEY` joins it to a finding recorded before. Event ids come from the
+instruction and the key, so running it again, or a hook that runs twice, loads each event
+once. If you decline, the agent runs `faildex repeat ignore KEY` (`--text` optional,
+checked the same way): no more notes about it.
+From there a confirmed request is a finding like any other: `faildex findings` lists it,
+and one people raised in two instructions is a gate candidate. When a gate of the
+project, or a report gate, comes from that finding and the request still comes back, the
+note adds that the gate has a gap.
+
+The index (`~/.faildex/prompt-keys.jsonl`), the outbox (`~/.faildex/repeat-outbox.jsonl`)
+and `~/.faildex/repeat.json` change only under one lock, `~/.faildex/repeat.lock`, taken
+by the hook, `repeat confirm`, `repeat ignore` and `findings --scan-prompts` alike. Each
+change is first put in the outbox, one line holding the index lines, the events and the
+`repeat.json` change, and only then applied; the events go to the event log after the
+lock is let go, and the entry leaves the outbox after that, under the lock again.
+Whoever takes the lock replays the outbox first: index lines the index lacks are added,
+`repeat.json` changes are applied in their order, the events are sent again. So a hook
+or a command stopped at any point leaves nothing half done past the next run, and as
+event ids come from what they are about, an event sent twice is loaded once. A
+`repeat.json` change stays in the outbox while an entry before it waits, so a replay
+never puts back what a later change took away. The hook waits at most 0.2 s for the
+lock and takes at most 1 s in all, apart from the gates' start: past that it begins
+nothing new (no replay step, no event), and what is left waits in the outbox. Sending
+stops 0.05 s early, and the entries already sent always leave the outbox, so a slow
+event log still gets through it, a few entries per run, without sending any twice; the index keeps at most
+20,000 lines (then the oldest go, down to 15,000). `faildex findings --scan-prompts [--days
+N]` fills the index from your Claude Code logs of the last N days (30 by default, at
+most 3,650; not conversations run in a temporary folder) and lists the requests sent in
+two or more instructions, with their words on the screen only. It does not take
+`--scenario`, `--json` or `--store`, and refuses them (exit code 2). When the request
+holds a backtick, the note gives each command on a line of its own rather than in an
+inline code span, which the backtick would end.
+
+### Requirement lists
+
+An instruction of 200 characters or more, or with two or more lines that start like a
+list item (`-`, `*`, `•`, `1.` to `99.`, `①` to `⑳`), gets a requirement list (not in plan
+mode; the same instructions are left out as from the repeat index; `FAILDEX_ASKS=0`
+turns it off). UserPromptSubmit tells the agent to write it to
+`~/.faildex/asks/<conversation id>/<prompt id>.json` as
+`{"items":[{"id":"R1","text":"...","status":"todo|done|narrowed|dropped","note":"..."}]}`.
+The agent writes it; faildex only reads it. Lists older than 7 days are removed.
+
+At Stop the list is checked, and the first of these that holds blocks the report:
+
+| Reason | When |
+|---|---|
+| `asks_missing` | No file, not JSON (or nested too deep), or no items, and no list with ids was found earlier in the instruction. It blocks once per instruction; still missing at the next Stop, the report goes (escaped, `missing`), as the session may not be allowed to write there, and a missing list never blocks again in that instruction, whatever else blocks |
+| `asks_invalid` | Not 1 to 50 items each with a unique id `R1` to `R99`, a status of the four, a one-line `text` of at most 120 characters, and a `note` of at most 200 (required when narrowed or dropped) |
+| `asks_removed` | An id the list had at the first Stop that found a list is gone (its ids in the right form count, the first 50, even when other fields were not). A list deleted, or made unreadable, after that has lost all its ids: this, not `asks_missing` |
+| `asks_open` | An item is still `todo` |
+| `asks_silent` | An item narrowed or dropped that the report does not own up to: a line of the report must hold its id (`R2` is not `R20`) and one of `narrowed`, `dropped`, `skipped`, `omitted`, `reduced`, `줄임`, `줄였`, `줄여`, `축소`, `뺌`, `뺐`, `빼고`, `제외`, `생략` |
+
+The block text holds the reason and the item ids only (an item with no usable id by its
+place, `#2`). Events: `asks_blocked` (`reason`, `items`, `attempt`, `blocked`),
+`asks_caught` (`runs_to_pass`) when it passes after a block, `asks_escaped` (`reason`:
+`cap`, `unchanged`, `missing` or `exempt`). An event's `items` holds ids `R1` to `R99`
+only.
+
+### One Stop for every check
+
+The project's gates, your report gates (`~/.faildex/report-gates.json`, see
+`docs/report-gates.md`) and the requirement list run in one Stop, in that order, and
+share one count of blocks: 3 per instruction in all. Failures of several kinds go in one
+block text, a paragraph each; a kind let go meanwhile is told at its end. Each kind is
+let go, as escaped, when what it judged has not changed since it blocked: the working
+tree for the project's gates, the report for a report gate, the list file and the report
+for the list. A kind let go stays let go, without a word or an event more, while that
+value stays the same, however many Stops another kind keeps blocking; when it changes,
+the kind is judged again. The report gates and the list do not block in plan mode, or a
+report that asks you something (its last line that is not blank ends with `?`, and it
+has at most 1,000 characters); the project's gates are judged as before. Such a report
+may end the instruction, so a report gate or the list that blocked earlier and still
+waits is let go there, as escaped (`exempt`). A report gate's events are
+`gate_failed`, `gate_caught` and `gate_escaped` with `gate` `user:<id>`, `project` null,
+`origin` `user`, `sig` the gate's id and `sig_kind` `report`.
 
 ## Limits
 
@@ -361,5 +477,10 @@ otherwise the Stop runs as usual.
 - **The way of working is an estimate.** `in`, `on` and `out` are a classification
   estimated from the log (entrypoint and permission mode), not something the person
   declared; counts per way carry their sample size.
+- **A requirement list holds what the agent wrote.** An item marked `done` that was not
+  done, and a requirement the agent left out of the list from the start, are not caught
+  by the list; your next request for it is, by the repeat index.
+- **Repeats are exact once made normal.** The same request in other words has another
+  key; it is not counted with the first.
 - **The synthetic scenario is invented.** Its numbers describe its five made-up
   conversations and nothing else.

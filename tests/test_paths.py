@@ -75,6 +75,7 @@ PATH_OPTIONS = {
     "gate": {"events", "message_file"},
     "review": {"events"},
     "findings": {"events", "store"},
+    "repeat": {"events"},
 }
 
 

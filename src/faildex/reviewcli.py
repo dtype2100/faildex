@@ -88,7 +88,24 @@ def add_parsers(add) -> None:
         "--events", type=_path, default=None, metavar="FILE", help=t("opt.findings.events")
     )
     found.add_argument("--scenario", action="store_true", help=t("opt.scenario"))
+    found.add_argument("--scan-prompts", action="store_true", help=t("opt.findings.scan_prompts"))
+    found.add_argument(
+        "--days", type=int, default=None, metavar="N", help=t("opt.findings.days")
+    )
     found.set_defaults(run=run_findings)
+
+    again = add("repeat")
+    again.add_argument(
+        "action", choices=("confirm", "ignore"), metavar="{confirm,ignore}",
+        help=t("opt.repeat.action"),
+    )  # fmt: skip
+    again.add_argument("key", metavar="KEY", help=t("opt.repeat.key"))
+    again.add_argument("--finding", metavar="FKEY", default=None, help=t("opt.repeat.finding"))
+    again.add_argument("--text", metavar="WORDS", default=None, help=t("opt.repeat.text"))
+    again.add_argument(
+        "--events", type=_path, default=None, metavar="FILE", help=t("opt.repeat.events")
+    )
+    again.set_defaults(run=run_repeat)
 
 
 def _usage(message: str) -> int:
@@ -191,7 +208,84 @@ def _store_rows(store: Path, events: Path, here: bool = True) -> list[dict] | No
         db.close()
 
 
+SCAN_DAYS = 30
+SCAN_MAX_DAYS = 3650  # ten years; a larger number overflows the date arithmetic
+
+
+def run_scan(args: argparse.Namespace) -> int:
+    """`faildex findings --scan-prompts`: fill the repeat index from Claude Code's logs
+    and list the requests sent in two or more instructions. Their words are shown here
+    only; the index gets keys."""
+    from faildex import repeat
+    from faildex.insight import tilde_path
+
+    others = [name for name, given in (("--scenario", args.scenario), ("--json", args.json),
+              ("--store", getattr(args, "store_given", False))) if given]  # fmt: skip
+    if others:  # it would leave them out without a word (PR #82 round 2, H8)
+        return _usage(t("findings.scan.err_with", options=", ".join(others)))
+    days = SCAN_DAYS if args.days is None else args.days
+    if not 1 <= days <= SCAN_MAX_DAYS:
+        return _usage(t("findings.scan.err_days", most=SCAN_MAX_DAYS))
+    args.days = days
+    claude = Path.home() / ".claude" / "projects"
+    try:
+        written, found = repeat.scan(claude, days, events=args.events)
+    except OSError as err:
+        say(t("err.prefix", message=err))
+        return 1
+    say(t("findings.scan.head", written=written, days=args.days, index=tilde_path(repeat.index_path())))
+    if not found:
+        say(t("findings.scan.none"))
+        return 0
+    for row in found:
+        say(t("findings.scan.row", key=row.key, instructions=row.instructions, sessions=row.sessions))
+        say(f"  {row.text}")
+    say(t("findings.scan.hint"))
+    return 0
+
+
+def run_repeat(args: argparse.Namespace) -> int:
+    """`faildex repeat confirm KEY --text WORDS [--finding FKEY]` and `faildex repeat
+    ignore KEY [--text WORDS]`: what the agent runs after asking the user about a request
+    they keep sending."""
+    from faildex import repeat
+
+    try:
+        if args.action == "ignore":
+            if args.finding is not None:
+                return _usage(t("repeat.err.finding_with_ignore"))
+            added = repeat.ignore(args.key, args.text, events=args.events)
+            say(t("repeat.ignored" if added else "repeat.ignored_already", key=args.key))
+            return 0
+        if args.text is None:
+            return _usage(t("repeat.err.no_text"))
+        done = repeat.confirm(args.key, args.text, args.finding, events=args.events)
+    except repeat.RepeatError as err:
+        reason = str(err)
+        say(t("err.prefix", message=t(f"repeat.err.{reason}", key=args.key, value=args.finding)))
+        return 2 if reason in ("bad_key", "bad_finding") else 1
+    except OSError as err:
+        say(t("err.prefix", message=err))
+        return 1
+    say(
+        t(
+            "repeat.confirmed",
+            key=args.key,
+            finding=done.finding,
+            written=done.written,
+            already=done.already,
+        )
+    )
+    if done.waiting:
+        say(t("repeat.waiting", count=done.waiting))
+    return 0
+
+
 def run_findings(args: argparse.Namespace) -> int:
+    if args.scan_prompts:
+        return run_scan(args)
+    if args.days is not None:
+        return _usage(t("findings.scan.err_days_alone"))
     events = args.events or eventlog.default_path()
     if args.scenario:
         from faildex import scenario
