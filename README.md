@@ -6,9 +6,17 @@ faildex records only what failed, so a coding agent does not repeat a mistake al
 record. It keeps three kinds of failure in one embedded [Relate](https://github.com/relatedb/relate)
 graph: a command that failed, a gate that failed (a check of the project's files, run when
 the agent finishes), and a finding (what a person or a review said the work got wrong). It
-stops the same mistake three ways: a notice right after a command fails, rules loaded when
-a session starts, and, in Claude Code, gates that run before the report and send the agent
-back while one fails.
+stops the same mistake three ways: a notice right after a tool call fails (a shell command,
+a file tool such as `Read` or `Edit`, or an MCP tool), rules loaded when a session starts
+(in Claude Code, Codex, Cursor, Antigravity and Grok Build), and, in Claude Code, gates
+that run before the report and send the agent back while one fails.
+
+In Claude Code the same hooks also catch what a person keeps correcting by hand: a request
+sent again in a later instruction is noted to the agent and, once you agree, recorded as
+your finding; a report gate checks the form of the agent's last answer (for example, that
+it opens with a three-line summary); and an instruction with several requirements gets a
+requirement list, so an item dropped without a word sends the agent back. `faildex check`
+also says when a command has failures on record that are below the warning rule.
 
 For example, `faildex demo` on the public logs that ship with it:
 
@@ -131,7 +139,7 @@ What changes: `rules --auto` writes nothing and lists the rules faildex can writ
 faildex link
 ```
 
-What changes: for each agent on this machine, Claude Code gets an `@` import line for the rules file in `~/.claude/CLAUDE.md`, the skill in `~/.claude/skills/faildex/` and the hook of step 6 in `~/.claude/settings.json`; Antigravity gets a `faildex-rules` plugin with the rules, the skill and faildex's MCP server; Codex and Cursor get the skill and a session-start hook in their `hooks.json` that loads the rules (a faildex hook before shell commands that an earlier version's `faildex link` wrote is taken out). It creates `~/faildex-rules.md` if it is missing, so it can run before you approve anything, and records what it added in `~/.faildex-link.json`. Hooks and the MCP server start faildex by its full path, the faildex that ran `faildex link` (on Windows, by name), so apps that start without your shell's PATH, like the desktop apps on macOS, still find it; run `faildex link` again after moving faildex. To link the rules and the skill without faildex's hooks, run `faildex link --no-hooks` (or name agents: `--no-hooks cursor`); later runs keep them off until `faildex link --hooks`. For Codex and Cursor, no hook also means no rules at session start. In Codex, review and trust the new hooks with `/hooks` before opening a new session.
+What changes: for each agent on this machine, Claude Code gets an `@` import line for the rules file in `~/.claude/CLAUDE.md`, the skill in `~/.claude/skills/faildex/`, and in `~/.claude/settings.json` the hooks of step 6 and the gate hooks (`UserPromptSubmit` and `Stop`: the project gates check nothing in a project without a gate file, but the same hooks run the repeated-request note, the report gates and the requirement lists in every folder, as described below) with `Edit` and `Read` rules in `permissions.allow` that let the agent read and write its requirement lists in `~/.faildex/asks` without asking, none when that folder is itself a symbolic link (`faildex link --no-gates` leaves all of these out and is remembered until `--gates`); Grok Build gets `rules/faildex-rules.md` in its home (`$GROK_HOME`, else `~/.grok`), a symbolic link to the rules file, or a copy where no link can be made; Antigravity gets a `faildex-rules` plugin with the rules, the skill and faildex's MCP server; Codex and Cursor get the skill and a session-start hook in their `hooks.json` that loads the rules (a faildex hook before shell commands that an earlier version's `faildex link` wrote is taken out). It creates `~/faildex-rules.md` if it is missing, so it can run before you approve anything, and records what it added in `~/.faildex-link.json`. Hooks and the MCP server start faildex by its full path, the faildex that ran `faildex link` (on Windows, by name), so apps that start without your shell's PATH, like the desktop apps on macOS, still find it; run `faildex link` again after moving faildex. To link the rules and the skill without faildex's hooks, run `faildex link --no-hooks` (or name agents: `--no-hooks cursor`); later runs keep them off until `faildex link --hooks`. For Codex and Cursor, no hook also means no rules at session start. In Codex, review and trust the new hooks with `/hooks` before opening a new session.
 
 After upgrading or moving faildex, run `faildex link` again: the hooks an earlier `faildex link` wrote (each has `--agent`) start the new faildex, keep their `--store`, `--log` and `--refresh-every`, and an exact copy goes. A faildex hook you wrote yourself, or one with other options, stays where it is (also with `--no-hooks` and `--remove`) and is listed as `not managed`, with a warning when the faildex it starts no longer exists; `faildex link --adopt` takes hand-written ones over, keeping those three options, unless that would drop a hook with other options (try it with `--dry-run` first); the plain hook a `faildex link` added beside a hand-written one for Codex or Cursor makes way for it, but a link hook with options of its own is never replaced. `faildex link --check` lists what faildex has put where for each agent (hooks, the import line, skills, the Antigravity plugin and backups) and changes nothing. `faildex link --refresh-every 10` gives the Claude Code hook `--refresh-every 10`. Each time link changes a hooks file it saves a backup next to it (`<file>.faildex-backup-<number>`), records it in `~/.faildex-link.json` with its identity (inode, size, time), and keeps the newest three it recorded, deleting an older one only while its identity still holds; a file only named like a backup is never removed, and neither are backups an earlier faildex made without a record (delete those yourself if you want).
 
@@ -147,9 +155,9 @@ After upgrading or moving faildex, run `faildex link` again: the hooks an earlie
     {"type": "command", "command": "faildex hook", "timeout": 5}]}]}}
 ```
 
-What changes: in Claude Code sessions started afterwards (in a session already running, review the new hook with `/hooks`), right after a shell command fails, Claude is told when other sessions had the same failure of the same command, with the recovery on record, and you see a one-line notice. It speaks when at least two other conversations had it (`--min-sessions`; a session and its subagents count as one); the session itself and its subagents do not count. An error of the shell itself (a glob that matched nothing, a word starting with `=`) counts whatever command the line ran, as `faildex check` counts it.
+What changes: in Claude Code sessions started afterwards (in a session already running, review the new hook with `/hooks`), right after a tool call fails (a shell command, `Read`, `Edit`, an MCP tool), Claude is told when other sessions had the same failure of the same command or tool, with the recovery on record for a shell command (for a file or MCP tool faildex counts no recovery), and you see a one-line notice. It speaks when at least two other conversations had it (`--min-sessions`; a session and its subagents count as one); the session itself and its subagents do not count. An error of the shell itself (a glob that matched nothing, a word starting with `=`) counts whatever command the line ran, as `faildex check` counts it.
 
-Scope: only failed shell calls that end with a non-zero exit code, including those run by skills, plugins and subagents. A failure hidden behind a pipe or `; echo` exits 0 and never reaches the hook; MCP tools and file tools get nothing. Approve those failures in `faildex rules` and they reach the agent as rules when a session starts. Codex and Cursor get the rules at session start only: `faildex link` installs no hook before a shell command for any agent, and takes out the ones an earlier version's `faildex link` wrote. A notice right after a failure is out of scope for them (Cursor has `postToolUseFailure`, which faildex does not use; Codex has no failure event).
+Scope: failed calls of any tool, including those run by skills, plugins and subagents: a shell call that ends with a non-zero exit code, a file tool that returned an error (a `Read` of a missing file), an MCP tool that returned an error (named by its full name, `mcp__<server>__<tool>`), and an `Edit` or `Write` that refused its input (the text to replace was not found, the file was not read first), which Claude Code reports only after the batch of calls, through the `PostToolBatch` hook `faildex link` also installs. A failure hidden behind a pipe or `; echo` exits 0 and never reaches the hook. More in [docs/agent-hooks.md](docs/agent-hooks.md#notices-after-other-tools). Approve those failures in `faildex rules` and they reach the agent as rules when a session starts. Codex and Cursor get the rules at session start only: `faildex link` installs no hook before a shell command for any agent, and takes out the ones an earlier version's `faildex link` wrote. A notice right after a failure is out of scope for them (Cursor has `postToolUseFailure`, which faildex does not use; Codex has no failure event).
 
 **7. Check that it works**
 
@@ -157,7 +165,7 @@ Scope: only failed shell calls that end with a non-zero exit code, including tho
 faildex check "git status"
 ```
 
-What changes: nothing is written. It prints up to three recurring failures of that command that are frequent enough to warn about, each with the recovery on record; nothing when there are none. Before you have a store of your own it reads the public demo logs, and says so on stderr (so does `faildex report`).
+What changes: nothing is written. It prints up to three recurring failures of that command that are frequent enough to warn about (seen in 2 or more sessions and in 3% or more of its runs), each with the recovery on record. When the command has failures on record but none reaches that rule, it says so in one line with the counts (`No warning: no single failure on record reaches the rule ...`), and MCP `preflight` returns the same counts as `below_threshold`; with no failure on record at all it prints nothing. Before you have a store of your own it reads the public demo logs, and says so on stderr (so does `faildex report`).
 
 ### Day to day (repeat as new sessions pile up)
 
@@ -178,7 +186,7 @@ faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-What changes: look first, since the automatic list and the numbers change after an ingest. Approved rules reach every linked agent from its next session without running `faildex link` again; on Windows, where Antigravity got a copy instead of a link, run it again.
+What changes: look first, since the automatic list and the numbers change after an ingest. Approved rules reach every linked agent from its next session without running `faildex link` again; where an agent got a copy instead of a link (Antigravity on Windows, Grok Build where no link could be made), run it again.
 
 ### Inspect recurrence in your logs
 
@@ -226,7 +234,7 @@ What changes: writes `~/.faildex/gate-trust.json` and a `gate_trusted` event in 
 ```bash
 faildex gate init --hooks local
 ```
-What changes: adds `UserPromptSubmit` and `Stop` hooks to `.claude/settings.local.json` (`--hooks project`: `.claude/settings.json`, to share), keeping every other entry. `faildex link` is not touched.
+What changes: adds `UserPromptSubmit` and `Stop` hooks to `.claude/settings.local.json` (`--hooks project`: `.claude/settings.json`, to share), keeping every other entry. `faildex link` (step 5 above) already adds them for every project, so this is for one project only, as after `faildex link --no-gates`; `faildex link` is not touched.
 
 **5. Know what happens when Claude Code finishes**
 ```bash
@@ -274,6 +282,34 @@ What changes: nothing is written. Per failure key: the sessions or instructions 
 
 Limits: gates run in Claude Code only; a gate sees the working folder's files, and what it reads from outside (the network, the clock, installed tools) can make it flaky, which never blocks. Nothing blocks before you trust it, and the way of working is estimated from the log. A failure the agent hides (`cmd; echo $?`) gives no notice and is not recorded, though the gate still judges the finished files; a gate that needs a tool, a service or an ignored file outside the repository can be adopted only with `--no-replay`. More in [docs/gates.md](docs/gates.md#limits).
 
+### Catch what you keep asking for (Claude Code)
+
+These run through the same `UserPromptSubmit` and `Stop` hooks, in any folder, inside a git repository or not, with no gate file. The index of requests keeps ids, keys and counts, not words. Words are kept in two places: once you confirm a request, its normal form goes into the `review` events in `~/.faildex/events.jsonl`; and the requirement list the agent writes holds each item's `text` and `note`, removed after 7 days. Details in [docs/gates.md](docs/gates.md#repeated-requests-and-requirement-lists) and [docs/report-gates.md](docs/report-gates.md).
+
+**1. Let a repeated request be noticed, then record it once you agree**
+```bash
+faildex findings --scan-prompts
+faildex repeat confirm 69eec9466b6e9332 --text 'putthesummaryfirst'
+faildex repeat ignore 69eec9466b6e9332
+```
+What changes: an instruction is made normal (no blanks, punctuation or case) and, when the whole normal form has 2 to 200 characters, kept in `~/.faildex/prompt-keys.jsonl` as a 16-hex key with its ids, never its words. Lines starting with `<`, `[` or `/`, go-ahead words such as `ok` or `진행`, and prompts starting with one of `agent_prompt_prefixes` in `~/.faildex/config.json` are left out. Only the same whole normal form matches: a longer instruction, a request inside a longer one, or the same request in other words is not caught. When you send the same request in a later instruction, the agent is told so before it answers; after 3 or more instructions over 2 or more conversations, it asks you once whether the request corrects how it answered. If you agree, it runs the `repeat confirm` line the note gives (the words are checked against the key, exit 1 if they differ): every instruction of that request gets a `review` event as your finding, and later ones are recorded at once. `repeat ignore` stops the notes about it. `findings --scan-prompts [--days N]` fills the index from your Claude Code logs of the last N days (30 by default) and lists the requests you sent more than once, their words on the screen only.
+
+**2. Check the form of the report with a report gate**
+```bash
+faildex gate init --report
+faildex gate check --report --message-file answer.md
+faildex gate trust --report
+```
+What changes: `gate init --report` writes `~/.faildex/report-gates.json` with one gate, `summary-first` (a Korean report must open with 핵심요약 and three lines), unless the file is there; `gate check --report` judges a file's text and writes nothing; `gate trust --report`, in a terminal, records each gate's spec hash in `~/.faildex/gate-trust.json`. A trusted report gate checks the agent's last answer at Stop in every folder and sends it back with the gate's message while it fails (events name it `user:<id>`); an answer that comes back unchanged is let go at the next Stop, as escaped (`unchanged`). It does not judge an answer under `min_chars` (300), a turn in plan mode, or a question (at most 1,000 characters, its last line ending with `?`). A pattern sees only the form of the answer, not whether it is true.
+
+**3. Keep the requirements of a long instruction**
+```bash
+faildex intent show ID
+```
+What changes: nothing is written by this command. An instruction of 200 characters or more, or with two or more list lines, tells the agent to write its requirements to `~/.faildex/asks/<conversation>/<prompt>.json` (`R1`, `R2`, ... each `todo`, `done`, `narrowed` or `dropped`); faildex only reads that file. At Stop the list blocks the report when it is missing (once per instruction), out of format, missing an item it had, still holds a `todo`, or has an item narrowed or dropped that the answer does not name on one line (`R2: dropped - <why>`). A list and an answer that both come back unchanged are let go at the next Stop, and a turn in plan mode or a question is not checked, as for the report gates. It cannot tell an item marked `done` that was not done, nor one left out of the list from the start.
+
+Project gates, report gates and the requirement list run in one Stop, in that order, with one count: at most 3 blocks per instruction in all. `faildex report --repeats` adds a line under its table, `repeated requests: <keys>, confirmed: <n>` (`--events FILE` for another event log), left out when both are 0; `intent show` shows the report gate and requirement list events of that instruction once `faildex ingest` has loaded it.
+
 ### Undo
 
 ```bash
@@ -281,8 +317,8 @@ faildex link --remove
 ```
 
 - That command takes out faildex's entries (the import line, the hooks) and faildex's own copies (skills, the Antigravity plugin) only while their bytes are what faildex wrote (a copy you changed stays, listed as `left`; `mcp_config.json` with other servers loses only faildex's entry); settings files (`CLAUDE.md`, `settings.json`, `hooks.json`) and every backup stay, even ones link made, and it lists what is left so you can delete what you do not need. `~/faildex-rules.md` stays.
-- It also takes the faildex hooks `faildex link` wrote out of `PostToolUseFailure` and `PreToolUse` in `~/.claude/settings.json`, keeping every other hook and setting; a `faildex hook` you wrote yourself stays (listed as `not managed`), and so does one in a project's `.claude/settings.json`.
-- The gate hooks stay too: delete the `UserPromptSubmit` and `Stop` entries running `faildex hook --agent claude` from the project's `.claude/settings.local.json` (or `.claude/settings.json`). Gate and review records are in `~/.faildex` (`events.jsonl`, `gate-trust.json`, `gate-state/`); the states kept in a repository are refs, removed in a POSIX shell with `git for-each-ref --format='%(refname)' refs/faildex/ | xargs -n 1 git update-ref -d`.
+- It also takes the faildex hooks `faildex link` wrote out of `PostToolUseFailure`, `PostToolBatch`, `UserPromptSubmit`, `Stop` and `PreToolUse` in `~/.claude/settings.json`, and the `permissions.allow` rules it added, keeping every other hook, rule and setting (a rule of the same text you wrote yourself stays); a `faildex hook` you wrote yourself stays (listed as `not managed`), and so does one in a project's `.claude/settings.json`. For Grok Build it takes out only the link or the unchanged copy it made in `<grok home>/rules/`.
+- The gate hooks that `faildex gate init --hooks` wrote into a project stay: delete the `UserPromptSubmit` and `Stop` entries running `faildex hook --agent claude` from the project's `.claude/settings.local.json` (or `.claude/settings.json`). Gate and review records are in `~/.faildex` (`events.jsonl`, `gate-trust.json`, `gate-state/`), and so are report gates, the repeat index and requirement lists (`report-gates.json`, `prompt-keys.jsonl`, `repeat.json`, `asks/`); the states kept in a repository are refs, removed in a POSIX shell with `git for-each-ref --format='%(refname)' refs/faildex/ | xargs -n 1 git update-ref -d`.
 - Deleting `~/.cache/faildex` (or `$XDG_CACHE_HOME/faildex`) removes the demo's copy of the public store and the synthetic scenario's store; the next run makes them again.
 - Deleting `~/.faildex` removes your private store and the saved language; commands without `--store` then use the public demo store, unless `FAILDEX_STORE` or `./store` applies.
 
@@ -314,7 +350,7 @@ faildex turns it into three things:
 | You run | You get |
 |---|---|
 | `faildex rules` | Rule proposals for failures that recurred across sessions, each with the recovery on record and pointers to the log lines. Only the ones you approve are written to a rules file. `--auto` picks the ones faildex can write an exact fix for, so one command approves them all. |
-| `faildex hook` | A Claude Code `PostToolUseFailure` hook. Right after a shell command fails, when other sessions had the same failure of the same command, it shows a one-line notice in the session and gives Claude the precedent and how those sessions got past it; otherwise it prints nothing. For Codex and Cursor it loads the approved rules when a session starts; Antigravity gets them, with faildex's MCP server, through the plugin `faildex link` installs. |
+| `faildex hook` | A Claude Code `PostToolUseFailure` hook. Right after a tool call fails (a shell command, a file tool or an MCP tool), when other sessions had the same failure of the same command or tool, it shows a one-line notice in the session and gives Claude the precedent and, for a shell command, how those sessions got past it; otherwise it prints nothing. For Codex and Cursor it loads the approved rules when a session starts; Antigravity gets them, with faildex's MCP server, through the plugin `faildex link` installs, and Grok Build through a link in its rules folder. The same hook runs the gates, report gates, requirement lists and the repeated-request note in Claude Code. |
 | `faildex mcp` | MCP tools `preflight`, `evidence`, `recurring` and `intent`, so any MCP agent can ask before it acts. |
 | `faildex eval` | The numbers above, recomputed from the committed store. On your own store (`--store ~/.faildex/store`), which has no public datasets, the same split runs per agent. |
 | `faildex ingest` | Your own Claude Code, Codex CLI, Cursor and Antigravity logs in a private store on your machine (`~/.faildex/store`), which every command above then uses. |
@@ -420,8 +456,9 @@ The first shows rules, a notice after a failure and the numbers, on public logs,
 synthetic scenario of gates and findings; the second, what is known to go wrong with a command.
 
 CI installs and runs faildex on macOS, Linux and Windows. On Windows, `faildex link`
-copies the rules file into Antigravity's plugin when symlinks are not allowed;
-run it again after approving new rules.
+copies the rules file into Antigravity's plugin when symlinks are not allowed, and
+into Grok Build's rules folder where no link can be made; run it again after approving
+new rules.
 
 `faildex demo` needs no download, no API key and no setup: the public store ships
 inside the package. It takes a few seconds. The first run copies that store into
@@ -663,8 +700,8 @@ notice right after a failure is out of scope for them.
 
 To keep your store current without running `faildex ingest` by hand, add
 `--refresh-every 10` to that command (`"command": "faildex hook --refresh-every 10"`).
-The hook runs only after a failed shell call, so it counts failed calls only: every 10 of
-them, and at least once a day (checked when a failure comes), it starts `faildex ingest`
+The hook runs after every failed tool call (`PostToolUseFailure`), and this counts those
+failed calls only: every 10 of them, and at least once a day (checked when a failure comes), it starts `faildex ingest`
 in the background and returns at once; no refresh starts within 30 minutes of the
 previous one. 10 keeps about the pace of the earlier 200 calls: in the public Claude Code
 logs, 65 of 1,415 shell calls failed.
