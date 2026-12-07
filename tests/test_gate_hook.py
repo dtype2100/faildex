@@ -980,7 +980,7 @@ def test_a_stop_that_began_while_the_last_one_wrote_its_events_steps_back(
         first.stdin.write(json.dumps(payload("Stop", repo)).encode())
         first.stdin.close()
         end = time.monotonic() + 30
-        while json.loads(state_file.read_text(encoding="utf-8")).get("blocks") != 1:
+        while _peek(state_file).get("blocks") != 1:
             assert time.monotonic() < end and first.poll() is None
             time.sleep(0.02)
         second_began = _clock()
@@ -991,6 +991,17 @@ def test_a_stop_that_began_while_the_last_one_wrote_its_events_steps_back(
     assert [e["event"] for e in _hook_events()] == ["gate_failed"]
     state = json.loads(state_file.read_text(encoding="utf-8"))
     assert state["blocks"] == 1 and state["stop_seq"] == 1
+
+
+def _peek(path) -> dict:
+    """The state file as it is now, read without the conversation's lock while a hook in
+    another process may be renaming a new one over it: on Windows opening it at that
+    moment fails with PermissionError (the old file is being deleted), which here only
+    means "not yet". The hook itself reads and writes the state under that lock."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except PermissionError:
+        return {}
 
 
 def _blocked_once(session, repo):
