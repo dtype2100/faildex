@@ -337,7 +337,7 @@ def _scan_index(path: Path, key: str, intent: str, deadline: float | None) -> Se
         return found
     with handle:
         for found.lines, line in enumerate(handle, start=1):
-            if deadline is not None and found.lines % 1000 == 0 and time.monotonic() > deadline:
+            if deadline is not None and found.lines % 1000 == 0 and time.monotonic() >= deadline:
                 raise OutOfTime
             if key not in line and intent not in line:
                 continue
@@ -351,7 +351,7 @@ def _scan_index(path: Path, key: str, intent: str, deadline: float | None) -> Se
                 found.present = True
             elif row.get("key") == key:
                 found.rows.setdefault(row["intent"], row)
-    if deadline is not None and time.monotonic() > deadline:
+    if deadline is not None and time.monotonic() >= deadline:
         raise OutOfTime
     return found
 

@@ -504,6 +504,14 @@ def test_past_the_time_limit_nothing_is_judged(work):
     assert reviews() == []
 
 
+def test_at_the_time_limit_on_a_coarse_clock_nothing_is_judged(work, monkeypatch):
+    """Windows reads its clock in steps of about 16 ms: a clock that has not moved since
+    the deadline was set is at the deadline, which is out of time too."""
+    repeat.on_prompt(ups(work, SUMMARY, prompt="p-1"))
+    monkeypatch.setattr(repeat.time, "monotonic", lambda: 1000.0)
+    assert repeat.on_prompt(ups(work, SUMMARY, prompt="p-2"), budget=0.0) == ""
+
+
 def test_a_damaged_index_line_is_skipped(work):
     path = repeat.index_path()
     path.parent.mkdir(parents=True, exist_ok=True)
