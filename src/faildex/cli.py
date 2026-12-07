@@ -568,10 +568,13 @@ def _check_link_options(args: argparse.Namespace, parser) -> None:
 
 
 def _check(args: argparse.Namespace) -> int:
+    import sys
+
     from faildex.insight import (
         MIN_RATE,
         attach_templates,
         below_threshold,
+        safe_console_text,
         template_generation,
         warnings_for_line,
     )
@@ -588,8 +591,9 @@ def _check(args: argparse.Namespace) -> int:
     db.close()
     from faildex.i18n import current
 
+    # A shown key may end in "…": a console that cannot write it gets "..." (as elsewhere).
     for _, item in pairs[: args.top]:
-        print(item.rule(lang=current(), shown=True))
+        print(safe_console_text(item.rule(lang=current(), shown=True), sys.stdout))
     from faildex.normalize import command_templates
 
     # A compound line has a line for each command: each names its command.
@@ -603,7 +607,8 @@ def _check(args: argparse.Namespace) -> int:
             sessions=found.sessions,
             rate=found.shown_rate,
         )
-        print(t("check.below.of", command=found.command, text=text) if compound else text)
+        line = t("check.below.of", command=found.command, text=text) if compound else text
+        print(safe_console_text(line, sys.stdout))
     return 0
 
 
@@ -1207,7 +1212,7 @@ def _demo(args: argparse.Namespace) -> int:
             print(f"$ {command}")
             for line in error.splitlines()[1:]:  # what the command printed after "Exit code"
                 print(f"  {line}")
-            print(f"  {said[1]}" if said else t("demo.no_notice"))
+            print(safe_console_text(f"  {said[1]}", sys.stdout) if said else t("demo.no_notice"))
         print(t("demo.eval"))
         print(report(db, with_replay=False))
         print(t("demo.replay"))

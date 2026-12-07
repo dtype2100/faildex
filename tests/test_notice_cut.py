@@ -169,3 +169,17 @@ def test_the_site_s_notice_cuts_at_the_same_length():
     public store): its limit is the key's."""
     graph = (Path(__file__).resolve().parents[1] / "site" / "graph.js").read_text(encoding="utf-8")
     assert f"export const MAX_SIG = {MAX_SIG};" in graph
+
+
+def test_a_console_that_cannot_write_the_ellipsis_gets_three_dots(store, monkeypatch):
+    """`faildex check` on an ASCII console (LANG=C): "..." for "…", never a crash."""
+    import io
+    import sys
+
+    raw = io.BytesIO()
+    console = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+    monkeypatch.setattr(sys, "stdout", console)
+    assert main(["check", TEST_COMMAND, "--store", str(store)]) == 0
+    console.flush()
+    out = raw.getvalue().decode("ascii")
+    assert f"`{shown_sig(error_signature(TEST_ERROR))[:-1]}...`" in out
