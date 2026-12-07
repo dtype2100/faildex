@@ -78,6 +78,30 @@ def test_scan_with_no_logs_and_bad_days(capsys):
     assert main(["findings", "--scan-prompts", "--days", "0"]) == 2
 
 
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (["--scenario"], "cannot be used with --scenario"),
+        (["--json"], "cannot be used with --json"),
+        (["--store", "elsewhere"], "cannot be used with --store"),
+        (["--json", "--scenario"], "cannot be used with --scenario, --json"),
+        (["--days", "3651"], "--days must be 1 to 3650"),
+        (["--days", str(10**12)], "--days must be 1 to 3650"),
+    ],
+)
+def test_scan_refuses_options_it_would_leave_out_and_too_many_days(capsys, argv, said):
+    """H8 (PR #82 round 2): an option --scan-prompts does not use is refused, not left
+    out without a word; a number of days the dates cannot hold is refused too."""
+    assert main(["findings", "--scan-prompts", *argv]) == 2
+    assert said in capsys.readouterr().out
+    assert not repeat.index_path().exists()  # nothing was read
+
+
+def test_days_without_scan_is_refused(capsys):
+    assert main(["findings", "--days", "5"]) == 2
+    assert "--days goes with --scan-prompts" in capsys.readouterr().out
+
+
 def test_scan_in_korean(logs, capsys):
     assert main(["--lang", "ko", "findings", "--scan-prompts"]) == 0
     out = capsys.readouterr().out

@@ -675,13 +675,17 @@ def _stop(
         text = _release_text(found.escaped, found.released)
         if text:
             notes.append(text)
+    notes += answer.notes
     for name in _order(answer.released):
         why = answer.released[name]
-        notes.append(_answer_let_go(state, write, name, answer.failing[name], why))
+        note = _answer_let_go(state, write, name, answer.failing[name], why)
+        if note:
+            notes.append(note)
         del answer.failing[name]
     project_fails = found.kind == "fail"
-    if "answer_block" in state:
-        state["answer_block"] = answer.marks if answer.failing else None
+    # What the final answer was when each check that still fails was last blocked or let
+    # go: a check let go stays let go while its value is the same, whatever else blocks.
+    state["answer_block"] = answer.marks or None
     if not project_fails and not answer.failing:
         finish()
         return _notes(notes)
@@ -716,8 +720,6 @@ def _stop(
             write("gate_changed", gate_id, state["trusted"].get(gate_id), blocked=True)
     for name in _order(answer.failing):
         _answer_block(state, write, name, answer.failing[name])
-    if answer.failing:
-        state["answer_block"] = answer.marks
     if notes:  # what was let go meanwhile, at the end of the block text (contract v5.2 M)
         reason += "\n\n" + "\n".join(notes)
     if not finish():  # the state first: one that cannot be saved blocks nothing
@@ -802,7 +804,9 @@ def _project_gates(state, write, events, path, trust, deadline, lock) -> _Projec
         return skip(err)
 
     if state.get("last_block") is not None and fp.same_state(state["last_block"], now):
-        state["last_block"] = None
+        # Kept: while a report gate or the list goes on blocking, the next Stop on the
+        # same tree lets the same gates go again, silently (they are escaped already),
+        # instead of running them and blocking again (PR #82 round 2, H1).
         escaped, released = _let_go(state, write, "unchanged")
         return _Project("release", escaped=escaped, released=released)
 
@@ -939,6 +943,7 @@ class _Answer:
         self.failing: dict[str, _Failing] = {}
         self.released: dict[str, str] = {}  # check -> why it is let go: unchanged, missing
         self.marks: dict = {}
+        self.notes: list[str] = []  # checks closed without a run (exempt)
 
 
 def report_module():
@@ -1011,7 +1016,7 @@ def last_message(payload: dict) -> str:
     for raw in reversed(data.splitlines()):
         try:
             record = json.loads(raw.decode("utf-8", "replace"))
-        except ValueError:
+        except (ValueError, RecursionError):  # a line nested too deep is no record
             continue
         text = _assistant_text(record) if isinstance(record, dict) else None
         if text is not None:
@@ -1048,6 +1053,7 @@ def _answer_checks(
         return found  # nothing of the answer to check: the transcript is not read
     message = last_message(payload)
     if exempt(payload, message):
+        _close_exempt(state, write, module, report, found)
         return found
     checks: dict = state.setdefault("checks", {})
     answer_sha = _sha(message)
@@ -1090,11 +1096,14 @@ def _answer_checks(
         entry = checks.get(ASKS_CHECK) or {}
         if verdict is None:
             passed.add(ASKS_CHECK)
-        elif verdict.reason == "asks_missing" and entry.get("missing") == "let_go":
-            pass  # contract v5.2 N: blocked once for it, let go once; never again
+        elif verdict.reason == "asks_missing" and (
+            entry.get("missing") == "let_go"
+            or (entry.get("missing") == "blocked" and entry.get("status") != "pending")
+        ):
+            pass  # contract v5.2 N: blocked once for it, let go once; never again (H3)
         else:
             found.failing[ASKS_CHECK] = _Failing(
-                asks.why(verdict, target), reason=verdict.reason, items=list(verdict.items)
+                asks.why(verdict, target), reason=verdict.reason, items=asks.event_items(verdict.items)
             )
             mark = [asks.digest(target), answer_sha]
             found.marks[ASKS_CHECK] = mark
@@ -1152,12 +1161,16 @@ def _answer_block(state: dict, write, name: str, failing: _Failing) -> None:
         write.raw("asks_blocked", intent=_intent(state), reason=failing.details["reason"],
                   items=failing.details["items"], attempt=entry["attempts"], blocked=True)  # fmt: skip
     else:
+        entry["trust"] = failing.details.get("trust")
         write.raw("gate_failed", **_report_failed(name, failing, entry, blocked=True))
 
 
 def _answer_let_go(state: dict, write, name: str, failing: _Failing, reason: str) -> str:
-    """Let a failing check of the final answer go, as escaped; the line to tell the user."""
+    """Let a failing check of the final answer go, as escaped; the line to tell the user.
+    A check already let go with the same value is let go again silently: "" (H2)."""
     entry = state.setdefault("checks", {}).setdefault(name, {"status": "pending", "attempts": 0})
+    if reason in ("unchanged", "missing") and entry.get("status") == "escaped":
+        return ""
     if name == ASKS_CHECK:
         if reason == "cap":
             write.raw("asks_blocked", intent=_intent(state), reason=failing.details["reason"],
@@ -1173,10 +1186,28 @@ def _answer_let_go(state: dict, write, name: str, failing: _Failing, reason: str
     write.raw("gate_escaped", project=None, gate=name, trust_sha256=failing.details.get("trust"),
               reason=reason)  # fmt: skip
     entry["status"] = "escaped"
-    marks = state.get("answer_block") or {}
-    marks.pop(name, None)
-    state["answer_block"] = marks or None
     return f"faildex: report gate `{name}` still fails; left as escaped ({reason})."
+
+
+def _close_exempt(state: dict, write, module, report: list, found: _Answer) -> None:
+    """An answer the checks do not block (plan mode, a question) may end the
+    instruction: each check it blocked and that still waits is closed as escaped
+    (`exempt`), so none is left pending for good (PR #82 round 2, H4)."""
+    checks = state.get("checks") or {}
+    hashes = {f"user:{gate.id}": _report_hash(module, gate) for gate in report}
+    for name in _order(checks):
+        entry = checks[name]
+        if entry.get("status") != "pending":
+            continue
+        if name == ASKS_CHECK:
+            write.raw("asks_escaped", intent=_intent(state), items=entry.get("items", []),
+                      reason="exempt", attempt=entry["attempts"])  # fmt: skip
+            found.notes.append("faildex: the requirement list blocked earlier; left as escaped (exempt).")
+        else:
+            write.raw("gate_escaped", project=None, gate=name,
+                      trust_sha256=hashes.get(name) or entry.get("trust"), reason="exempt")  # fmt: skip
+            found.notes.append(f"faildex: report gate `{name}` blocked earlier; left as escaped (exempt).")
+        entry["status"] = "escaped"
 
 
 def _failed(entry: dict) -> dict:

@@ -66,6 +66,7 @@ MAX_LINES = 20_000
 KEEP_LINES = 15_000
 BUDGET = 1.0
 LOCK_WAIT = 0.2
+CLEAR_TIME = 0.05  # kept at the end of the budget to take sent entries out of the outbox
 CLI_WAIT = 10.0  # how long a command waits for repeat.lock
 MIN_CHARS, MAX_CHARS = 2, 200
 ASK_INSTRUCTIONS = 3
@@ -229,7 +230,8 @@ def left_out(
 
 def is_ignored(normal: str, found: dict) -> bool:
     gone = ignored(found=found)
-    return normal in gone or (key_of(normal) or "") in gone
+    key = key_of(normal)  # None for a text too short or too long: no key to match (H7)
+    return normal in gone or (key is not None and key in gone)
 
 
 def excluded(
@@ -678,11 +680,13 @@ def _clear(home: Path | None, gone: set[str], wait: float) -> None:
 def _commit(home: Path | None, entries: list[dict], events: Path | None, deadline: float) -> set[str]:
     """After the lock: send the entries' events, then take the finished entries out."""
     _boundary("unlocked")
-    sent = _send(entries, events, deadline)
+    sent = _send(entries, events, deadline - CLEAR_TIME)
     _boundary("sent")
     gone = _done(entries, sent)
-    if gone and _left(deadline) > 0:  # past the deadline the next lock clears it
-        _clear(home, gone, min(LOCK_WAIT, _left(deadline)))
+    # Even at the deadline: an entry sent and left in the outbox would be sent again
+    # first at every run, and a slow log would never get past it (H6). Sending stops
+    # CLEAR_TIME early, so this wait is the time kept for it.
+    _clear(home, gone, max(CLEAR_TIME, min(LOCK_WAIT, _left(deadline))))
     return sent
 
 
@@ -706,12 +710,19 @@ def notice(count: int, normal: str, key: str, ask: bool, gap: str | None = None)
     )
     if ask:
         words = shell_words(normal)
+        confirm = f"faildex repeat confirm {key} --text {words}"
+        ignore = f"faildex repeat ignore {key} --text {words}"
         text += (
             f" When the same request has come in {ASK_INSTRUCTIONS} or more instructions across "
             f"{ASK_SESSIONS} or more conversations, ask the user once whether to record it as a "
-            f"correction; if they agree, run `faildex repeat confirm {key} --text {words}`, "
-            f"and if they decline, run `faildex repeat ignore {key} --text {words}`."
         )
+        if "`" in normal:  # a backtick would end an inline code span early (H9)
+            text += (
+                "correction; if they agree, run the first command below, and if they decline, "
+                f"run the second, each a whole line as it is:\n    {confirm}\n    {ignore}"
+            )
+        else:  # contract v5.2 K, word for word
+            text += f"correction; if they agree, run `{confirm}`, and if they decline, run `{ignore}`."
     if gap:
         text += (
             f"\nA gate for this finding exists ({gap}) and the request still came back: "

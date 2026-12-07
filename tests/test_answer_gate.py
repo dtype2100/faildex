@@ -603,15 +603,18 @@ def test_a_missing_list_is_let_go_once_and_then_says_nothing(work, stops):
     assert [e[0] for e in stop_events()] == ["asks_blocked", "asks_escaped"]
 
 
-def test_a_list_gone_after_it_passed_does_not_block_for_missing_again(work):
+def test_a_list_gone_after_it_passed_is_removed_not_missing(work):
+    """H3 and H5 (PR #82 round 2): a list caught and then deleted removed its ids: it
+    blocks as asks_removed, and the caught list is never let go as missing."""
     ups(work, LONG_ASK)
     _blocked(stop(work, "attempt 1"), "asks_missing")
     path = write_list([item(1), item(2), item(3)])
     assert stop(work, "attempt 2") is None  # caught
     path.unlink()
-    out = stop(work, "attempt 3")
-    assert out is None or "decision" not in out
-    assert len(events("asks_blocked")) == 1
+    text = _blocked(stop(work, "attempt 3"), "asks_removed")
+    assert "R1, R2, R3" in text
+    assert [e["reason"] for e in events("asks_blocked")] == ["asks_missing", "asks_removed"]
+    assert events("asks_escaped") == []
 
 
 def test_an_item_of_a_first_list_out_of_format_may_not_be_dropped(work):
@@ -691,3 +694,125 @@ def test_plan_mode_and_a_question_spare_the_answer_checks_only(tmp_path, report,
         out = _in_repo(root, "Stop", "Which of the two names do you want?")
     assert out["decision"] == "block" and "readme" in out["reason"]
     assert "summary-first" not in out["reason"] and "asks_" not in out["reason"]
+
+
+# Review round 2 of PR #82 --------------------------------------------------------------------
+
+
+def test_a_report_gate_let_go_stays_let_go_while_the_list_blocks(work, report):
+    """H2: the report gate is let go as unchanged once; while the list goes on blocking
+    and the answer stays the same, it is neither let go again nor blocked again."""
+    ups(work, LONG_ASK)
+    write_list([item(1, "todo")])
+    assert stop(work, NO_SUMMARY)["decision"] == "block"  # both: block 1
+    write_list([item(1, "todo", text="other words")])
+    out = stop(work, NO_SUMMARY)  # the same answer, another list: block 2 for the list
+    assert out["reason"].endswith("left as escaped (unchanged).")
+    write_list([item(1, "todo", text="third words")])
+    out = stop(work, NO_SUMMARY)  # block 3 for the list; the report gate says nothing
+    assert "summary-first" not in out["reason"]
+    write_list([item(1)])
+    assert stop(work, NO_SUMMARY) is None  # the list is caught; the report gate silent
+    assert [e["reason"] for e in events("gate_escaped")] == ["unchanged"]
+    assert len(events("gate_failed")) == 1  # never blocked again: it stays escaped
+    assert [e[0] for e in stop_events()][-1] == "asks_caught"
+
+
+def test_after_the_cap_the_reason_stays_cap(work, report):
+    """H2: let go at the cap, the same answer and list at the next Stop write no
+    `unchanged` escape over it."""
+    ups(work, LONG_ASK)
+    for n in range(3):
+        write_list([item(1, "todo", text=f"words {n}")])
+        assert stop(work, NO_SUMMARY + f" {n}")["decision"] == "block"
+    out = stop(work, NO_SUMMARY + " cap")
+    assert "decision" not in out and "left as escaped (cap)" in out["systemMessage"]
+    assert stop(work, NO_SUMMARY + " cap") is None
+    assert [e["reason"] for e in events("gate_escaped")] == ["cap"]
+    assert [e["reason"] for e in events("asks_escaped")] == ["cap"]
+
+
+def test_a_list_deleted_after_its_ids_were_seen_is_removed(work):
+    """H5: contract F; the missing-once rule is for a session that never wrote a list."""
+    ups(work, LONG_ASK)
+    path = write_list([item(1, "todo"), item(2)])
+    _blocked(stop(work, "first"), "asks_open")
+    path.unlink()
+    text = _blocked(stop(work, "second"), "asks_removed")
+    assert "R1, R2" in text
+    _blocked(stop(work, "third"), "asks_removed")  # not let go as missing
+    assert [e["reason"] for e in events("asks_blocked")] == ["asks_open", "asks_removed", "asks_removed"]
+    assert events("asks_escaped") == []
+
+
+@pytest.mark.parametrize("mode", ["plan", "question"])
+def test_an_exempt_answer_closes_what_was_blocked(work, report, mode):
+    """H4: blocked, then the instruction ends on an answer the checks do not block (plan
+    mode, a question): each check still waiting is closed as escaped (exempt), once."""
+    ups(work, LONG_ASK)
+    write_list([item(1, "todo")])
+    assert stop(work, NO_SUMMARY)["decision"] == "block"
+    if mode == "plan":
+        out = stop(work, NO_SUMMARY, permission_mode="plan")
+    else:
+        out = stop(work, "Should I also do R1?")
+    assert "decision" not in out
+    assert out["systemMessage"].splitlines() == [
+        "faildex: report gate `user:summary-first` blocked earlier; left as escaped (exempt).",
+        "faildex: the requirement list blocked earlier; left as escaped (exempt).",
+    ]
+    (gate,) = events("gate_escaped")
+    assert (gate["gate"], gate["reason"], gate["trust_sha256"]) == ("user:summary-first", "exempt", "ab" * 32)
+    (listed,) = events("asks_escaped")
+    assert (listed["reason"], listed["items"], listed["attempt"]) == ("exempt", ["R1"], 1)
+    assert stop(work, "And the other one?") is None  # nothing left waiting: nothing more
+    assert len(events("gate_escaped")) == len(events("asks_escaped")) == 1
+
+
+def test_an_exempt_answer_leaves_a_caught_check_alone(work, report):
+    ups(work, LONG_ASK)
+    write_list([item(1)])
+    assert stop(work, NO_SUMMARY)["decision"] == "block"  # the report gate only
+    assert stop(work, SUMMARY_OK) is None  # caught
+    assert stop(work, "Anything else?") is None
+    assert events("gate_escaped") == [] and events("asks_escaped") == []
+
+
+def test_event_items_hold_ids_only(work):
+    """H8: asks_invalid names an item by place (#2) in the block text; its event keeps
+    the ids only, as eventlog keeps `items` of ids only."""
+    from faildex import eventlog
+
+    ups(work, LONG_ASK)
+    write_list([item(1, "todo", text="t" * 121), {"id": "bad", "text": "x", "status": "todo"}])
+    text = _blocked(stop(work, "first"), "asks_invalid")
+    assert "R1, #2" in text
+    (event,) = events("asks_blocked")
+    assert event["items"] == ["R1"]
+    (loaded,) = [e for e in eventlog.read_events(Path.home() / ".faildex" / "events.jsonl")
+                 if e["event"] == "asks_blocked"]  # fmt: skip
+    assert loaded["items"] == ["R1"]
+
+
+def test_the_too_many_line_stays_out_of_the_event(work):
+    ups(work, LONG_ASK)
+    write_list([item(n) for n in range(1, 61)])
+    text = _blocked(stop(work, "first"), "asks_invalid")
+    assert "more than 50 items" in text
+    (event,) = events("asks_blocked")
+    assert event["items"] == []
+
+
+def test_the_first_ids_stop_at_the_most_a_list_may_hold(tmp_path):
+    """H8: a first list of 60 ids keeps 50; cutting it to 50 items is not removing."""
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps({"items": [item(n) for n in range(1, 61)]}), encoding="utf-8")
+    assert asks.first_ids(path) == [f"R{n}" for n in range(1, asks.MAX_ITEMS + 1)]
+
+
+def test_a_transcript_line_nested_too_deep_is_skipped(tmp_path):
+    """H7: such a line is no record; the answer before it is still found."""
+    path = tmp_path / "t.jsonl"
+    record = {"type": "assistant", "message": {"content": [{"type": "text", "text": "the answer"}]}}
+    path.write_text(json.dumps(record) + "\n" + "[" * 100_000 + "]" * 100_000 + "\n", encoding="utf-8")
+    assert gatehook.last_message({"transcript_path": str(path)}) == "the answer"

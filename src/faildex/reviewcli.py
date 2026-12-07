@@ -90,7 +90,7 @@ def add_parsers(add) -> None:
     found.add_argument("--scenario", action="store_true", help=t("opt.scenario"))
     found.add_argument("--scan-prompts", action="store_true", help=t("opt.findings.scan_prompts"))
     found.add_argument(
-        "--days", type=int, default=30, metavar="N", help=t("opt.findings.days")
+        "--days", type=int, default=None, metavar="N", help=t("opt.findings.days")
     )
     found.set_defaults(run=run_findings)
 
@@ -208,6 +208,10 @@ def _store_rows(store: Path, events: Path, here: bool = True) -> list[dict] | No
         db.close()
 
 
+SCAN_DAYS = 30
+SCAN_MAX_DAYS = 3650  # ten years; a larger number overflows the date arithmetic
+
+
 def run_scan(args: argparse.Namespace) -> int:
     """`faildex findings --scan-prompts`: fill the repeat index from Claude Code's logs
     and list the requests sent in two or more instructions. Their words are shown here
@@ -215,11 +219,17 @@ def run_scan(args: argparse.Namespace) -> int:
     from faildex import repeat
     from faildex.insight import tilde_path
 
-    if args.days < 1:
-        return _usage(t("findings.scan.err_days"))
+    others = [name for name, given in (("--scenario", args.scenario), ("--json", args.json),
+              ("--store", getattr(args, "store_given", False))) if given]  # fmt: skip
+    if others:  # it would leave them out without a word (PR #82 round 2, H8)
+        return _usage(t("findings.scan.err_with", options=", ".join(others)))
+    days = SCAN_DAYS if args.days is None else args.days
+    if not 1 <= days <= SCAN_MAX_DAYS:
+        return _usage(t("findings.scan.err_days", most=SCAN_MAX_DAYS))
+    args.days = days
     claude = Path.home() / ".claude" / "projects"
     try:
-        written, found = repeat.scan(claude, args.days, events=args.events)
+        written, found = repeat.scan(claude, days, events=args.events)
     except OSError as err:
         say(t("err.prefix", message=err))
         return 1
@@ -274,6 +284,8 @@ def run_repeat(args: argparse.Namespace) -> int:
 def run_findings(args: argparse.Namespace) -> int:
     if args.scan_prompts:
         return run_scan(args)
+    if args.days is not None:
+        return _usage(t("findings.scan.err_days_alone"))
     events = args.events or eventlog.default_path()
     if args.scenario:
         from faildex import scenario

@@ -11,7 +11,8 @@ The agent writes that file; faildex only reads it, so the instruction's words ne
 through faildex. At Stop the list is checked, in this order, and the first reason that
 holds blocks the final answer:
 
-- asks_missing: no file, a file that is not JSON, or no `items` list
+- asks_missing: no file, a file that is not JSON, or no `items` list, when no list with
+  ids was found earlier in the instruction (after one was, it is asks_removed)
 - asks_invalid: 1 to 50 items, each with a unique id `R<1-2 digits>`, one of the four
   statuses, a one-line `text` of at most 120 characters, and a `note` of at most 200
   characters (required when narrowed or dropped); anything else
@@ -24,7 +25,8 @@ holds blocks the final answer:
   `빼고`, `제외`, `생략`)
 
 At Stop a missing list blocks once: when it is still missing at the next Stop the answer
-goes (escaped, `missing`), since the session may not be allowed to write there.
+goes (escaped, `missing`), since the session may not be allowed to write there. A list
+that was there and is gone is no missing list: its ids were removed.
 
 The same instructions are left out as from the repeat index (repeat.excluded). A
 conversation or prompt id outside `[A-Za-z0-9_-]{1,80}` gets no list (it names a file).
@@ -208,15 +210,21 @@ def first_ids(path: Path) -> list[str] | None:
         item_id = item.get("id") if isinstance(item, dict) else None
         if isinstance(item_id, str) and _ITEM_ID.fullmatch(item_id) and item_id not in found:
             found.append(item_id)
-    return found or None
+    return found[:MAX_ITEMS] or None  # a list may hold no more (PR #82 round 2, H8)
+
+
+def event_items(items) -> list[str]:
+    """The ids an event may carry (`R1` to `R99`): a place (`#3`) or the too-many line of
+    asks_invalid stays in the block text only (eventlog keeps `items` of ids only)."""
+    return [item for item in items if isinstance(item, str) and _ITEM_ID.fullmatch(item)]
 
 
 def check(path: Path, message: str, first: list[str] | None = None) -> Verdict | None:
     """The first reason the list blocks the final answer `message`; None when it passes.
     `first` holds the ids the list had at the first Stop of the instruction."""
     items = read_items(path)
-    if items is None:
-        return Verdict("asks_missing", ())
+    if items is None:  # a list whose ids were seen and is gone now removed them all (H5)
+        return Verdict("asks_removed", tuple(first)) if first else Verdict("asks_missing", ())
     bad = _problems(items)
     if bad:
         return Verdict("asks_invalid", tuple(bad))

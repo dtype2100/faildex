@@ -397,11 +397,16 @@ event ids come from what they are about, an event sent twice is loaded once. A
 `repeat.json` change stays in the outbox while an entry before it waits, so a replay
 never puts back what a later change took away. The hook waits at most 0.2 s for the
 lock and takes at most 1 s in all, apart from the gates' start: past that it begins
-nothing new (no replay step, no event, no clean-up), and what is left waits in the outbox; the index keeps at most
+nothing new (no replay step, no event), and what is left waits in the outbox. Sending
+stops 0.05 s early, and the entries already sent always leave the outbox, so a slow
+event log still gets through it, a few entries per run, without sending any twice; the index keeps at most
 20,000 lines (then the oldest go, down to 15,000). `faildex findings --scan-prompts [--days
-N]` fills the index from your Claude Code logs of the last N days (30 by default; not
-conversations run in a temporary folder) and lists the requests sent in two or more
-instructions, with their words on the screen only.
+N]` fills the index from your Claude Code logs of the last N days (30 by default, at
+most 3,650; not conversations run in a temporary folder) and lists the requests sent in
+two or more instructions, with their words on the screen only. It does not take
+`--scenario`, `--json` or `--store`, and refuses them (exit code 2). When the request
+holds a backtick, the note gives each command on a line of its own rather than in an
+inline code span, which the backtick would end.
 
 ### Requirement lists
 
@@ -417,15 +422,17 @@ At Stop the list is checked, and the first of these that holds blocks the report
 
 | Reason | When |
 |---|---|
-| `asks_missing` | No file, not JSON (or nested too deep), or no items. It blocks once per instruction; still missing at the next Stop, the report goes (escaped, `missing`), as the session may not be allowed to write there, and a missing list never blocks again in that instruction, whatever else blocks |
+| `asks_missing` | No file, not JSON (or nested too deep), or no items, and no list with ids was found earlier in the instruction. It blocks once per instruction; still missing at the next Stop, the report goes (escaped, `missing`), as the session may not be allowed to write there, and a missing list never blocks again in that instruction, whatever else blocks |
 | `asks_invalid` | Not 1 to 50 items each with a unique id `R1` to `R99`, a status of the four, a one-line `text` of at most 120 characters, and a `note` of at most 200 (required when narrowed or dropped) |
-| `asks_removed` | An id the list had at the first Stop that found a list is gone (its ids in the right form count even when other fields were not) |
+| `asks_removed` | An id the list had at the first Stop that found a list is gone (its ids in the right form count, the first 50, even when other fields were not). A list deleted, or made unreadable, after that has lost all its ids: this, not `asks_missing` |
 | `asks_open` | An item is still `todo` |
 | `asks_silent` | An item narrowed or dropped that the report does not own up to: a line of the report must hold its id (`R2` is not `R20`) and one of `narrowed`, `dropped`, `skipped`, `omitted`, `reduced`, `줄임`, `줄였`, `줄여`, `축소`, `뺌`, `뺐`, `빼고`, `제외`, `생략` |
 
-The block text holds the reason and the item ids only. Events: `asks_blocked` (`reason`,
-`items`, `attempt`, `blocked`), `asks_caught` (`runs_to_pass`) when it passes after a
-block, `asks_escaped` (`reason`: `cap`, `unchanged` or `missing`).
+The block text holds the reason and the item ids only (an item with no usable id by its
+place, `#2`). Events: `asks_blocked` (`reason`, `items`, `attempt`, `blocked`),
+`asks_caught` (`runs_to_pass`) when it passes after a block, `asks_escaped` (`reason`:
+`cap`, `unchanged`, `missing` or `exempt`). An event's `items` holds ids `R1` to `R99`
+only.
 
 ### One Stop for every check
 
@@ -435,9 +442,13 @@ share one count of blocks: 3 per instruction in all. Failures of several kinds g
 block text, a paragraph each; a kind let go meanwhile is told at its end. Each kind is
 let go, as escaped, when what it judged has not changed since it blocked: the working
 tree for the project's gates, the report for a report gate, the list file and the report
-for the list. The report gates and the list do not block in plan mode, or a report that
-asks you something (its last line that is not blank ends with `?`, and it has at most
-1,000 characters); the project's gates are judged as before. A report gate's events are
+for the list. A kind let go stays let go, without a word or an event more, while that
+value stays the same, however many Stops another kind keeps blocking; when it changes,
+the kind is judged again. The report gates and the list do not block in plan mode, or a
+report that asks you something (its last line that is not blank ends with `?`, and it
+has at most 1,000 characters); the project's gates are judged as before. Such a report
+may end the instruction, so a report gate or the list that blocked earlier and still
+waits is let go there, as escaped (`exempt`). A report gate's events are
 `gate_failed`, `gate_caught` and `gate_escaped` with `gate` `user:<id>`, `project` null,
 `origin` `user`, `sig` the gate's id and `sig_kind` `report`.
 

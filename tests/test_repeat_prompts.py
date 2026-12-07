@@ -138,6 +138,20 @@ def test_sentences_and_keys_the_user_ignores_are_left_out(work):
     assert len(index_lines()) == 1
 
 
+def test_an_ignore_entry_with_no_words_leaves_long_instructions_in(work):
+    """H7 (PR #82 round 2): `---` in `ignore` is the empty normal form; an instruction too
+    long for a key (None) must not match it, or every long instruction is left out."""
+    from faildex import asks
+
+    path = Path.home() / ".faildex" / "repeat.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"ignore": ["---", ""]}), encoding="utf-8")
+    long = "please " + "update the release notes and the table " * 10
+    assert repeat.key_of(repeat.normalize(long)) is None
+    assert not repeat.is_ignored(repeat.normalize(long), repeat.settings())
+    assert asks.is_target(long)
+
+
 def test_a_broken_ignore_file_ignores_nothing(work):
     path = Path.home() / ".faildex" / "repeat.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -535,6 +549,17 @@ def test_a_payload_without_ids_or_text_does_nothing(work):
 # Review round 1 of PR #82 --------------------------------------------------------------------
 
 
+def _asked(out: str, verb: str) -> str:
+    """The `faildex repeat <verb>` command the note gives: a whole line of its own when
+    the words hold a backtick (H9), else in an inline code span (contract v5.2 K)."""
+    lines = [line.strip() for line in out.splitlines()]
+    whole = [line for line in lines if line.startswith(f"faildex repeat {verb} ")]
+    if whole:
+        return whole[0]
+    span = out.split(f"`faildex repeat {verb} ", 1)[1].split("`", 1)[0]
+    return f"faildex repeat {verb} {span}"
+
+
 @pytest.mark.parametrize(
     "typed",
     [
@@ -556,7 +581,7 @@ def test_the_words_in_the_asked_command_reach_the_command_as_they_are(work, tmp_
         out = repeat.on_prompt(ups(work, typed, session=session, prompt=f"p-{n}"))
     key = repeat.sentence_key(typed)
     normal = repeat.normalize(typed)
-    command = out.split("run `", 1)[1].split("`, and if", 1)[0]
+    command = _asked(out, "confirm")
     assert command.startswith(f"faildex repeat confirm {key} --text ")
     assert shlex.split(command)[-1] == normal  # POSIX shell rules
     assert repeat.sentence_key(shlex.split(command)[-1]) == key
@@ -620,6 +645,47 @@ def test_no_event_is_begun_past_the_deadline_and_the_rest_wait(work, monkeypatch
     assert len(events_of("prompt_repeat")) == len(begun)
     kept = {json.loads(line)["id"] for line in repeat.outbox_path().read_text().splitlines()}
     assert {f"e{i}" for i in range(len(begun), 10)} <= kept  # every unsent one waits
+    assert not {f"e{i}" for i in range(len(begun))} & kept  # H6: every sent one is out
+
+
+def test_a_slow_log_still_gets_through_the_outbox(work, monkeypatch):
+    """H6 (PR #82 round 2): sending past the budget, each run takes out what it sent, so
+    the next run goes on from there instead of sending the same front part again."""
+    from faildex import events as ev
+
+    _fill_outbox(10)
+    clock = [1000.0]
+    real_append = ev.append
+
+    def slow_append(entry, path=None, wait=ev.LOCK_WAIT):
+        clock[0] += 0.25
+        return real_append(entry, path, wait=wait)
+
+    monkeypatch.setattr(repeat.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ev, "append", slow_append)
+    seen = []
+    for n in range(4):
+        repeat.on_prompt(ups(work, f"다른 지시 {n}", prompt=f"p-{n}"), budget=1.0)
+        seen.append(len({e["event_id"] for e in events_of("prompt_repeat")}))
+    assert seen == sorted(seen) and seen[-1] == 10 and seen[0] < 10
+    sent = events_of("prompt_repeat")
+    assert len(sent) == len({e["event_id"] for e in sent})  # none sent twice
+
+
+def test_a_command_with_a_backtick_in_its_words_gets_a_line_of_its_own(work):
+    """H9 (PR #82 round 2): in an inline code span the words' backtick would end the
+    span early; each command is a whole line instead, and nothing else changes."""
+    typed = "Show the `pwd` output"
+    for n, session in enumerate(["sess-a", "sess-a", "sess-b"]):
+        out = repeat.on_prompt(ups(work, typed, session=session, prompt=f"p-{n}"))
+    key = repeat.sentence_key(typed)
+    words = repeat.shell_words(repeat.normalize(typed))
+    assert out.endswith(
+        "ask the user once whether to record it as a correction; if they agree, run the first "
+        "command below, and if they decline, run the second, each a whole line as it is:\n"
+        f"    faildex repeat confirm {key} --text {words}\n"
+        f"    faildex repeat ignore {key} --text {words}"
+    )
 
 
 def test_a_replay_past_the_deadline_begins_nothing(work, monkeypatch):

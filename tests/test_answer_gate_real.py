@@ -148,3 +148,29 @@ def test_plan_mode_skips_the_report_gate_and_the_list_but_not_the_project(tmp_pa
     out = hook(root, "Stop", BAD, mode="plan")
     assert out["decision"] == "block" and "`readme`" in out["reason"]
     assert "summary-first" not in out["reason"] and "asks_" not in out["reason"]
+
+
+def test_a_project_gate_let_go_is_not_blocked_again_on_the_same_tree(tmp_path, gate, monkeypatch):
+    """H1 (PR #82 round 2): a project gate let go as unchanged while a report gate goes on
+    blocking is not run and blocked again at the next Stop on the same tree; a changed
+    tree is checked again."""
+    root = readme_repo(tmp_path)
+    monkeypatch.chdir(root)
+    hook(root, "UserPromptSubmit", text="write the report")
+    (root / "README.md").write_text("BAD\n", encoding="utf-8")
+    first = hook(root, "Stop", BAD)
+    assert first["reason"].startswith("[faildex gate 1/3]")
+    assert "`readme`" in first["reason"] and "summary-first" in first["reason"]
+    second = hook(root, "Stop", BAD + "\nanother try")  # the tree as it was
+    assert second["reason"].startswith("[faildex gate 2/3]")
+    assert "`readme`" not in second["reason"].split("\n\n")[0]  # not blocked for it
+    assert "`readme` still fails; left as escaped (unchanged)" in second["reason"]
+    third = hook(root, "Stop", GOOD)  # only the report fixed, the tree as it was
+    assert third is None or "decision" not in third
+    readme = [(e["event"], e.get("reason"), e.get("blocked")) for e in loaded()
+              if e.get("gate") == "readme" and "stop_seq" in e]  # fmt: skip
+    assert readme == [("gate_failed", None, True), ("gate_escaped", "unchanged", None)]
+    # the tree changes: the gate runs again, and blocks again since it still fails
+    (root / "README.md").write_text("BAD again\n", encoding="utf-8")
+    fourth = hook(root, "Stop", GOOD)
+    assert fourth["decision"] == "block" and "`readme`" in fourth["reason"]
