@@ -96,8 +96,10 @@ def instruction(path: Path) -> str:
     return (
         "[faildex asks] This instruction has several requirements. Before you finish, "
         f"write them to {path} as JSON: "
-        '{"items":[{"id":"R1","text":"<one line>","status":"todo|done|narrowed|dropped",'
-        '"note":"<why, if narrowed or dropped>"}]}. Update the statuses before your final '
+        '{"items":[{"id":"R1","text":"<one line, at most 120 characters>",'
+        '"status":"todo|done|narrowed|dropped",'
+        '"note":"<why, if narrowed or dropped; at most 200 characters>"}]}. Update the '
+        "statuses before your final "
         "answer. If you narrowed or dropped any item, name its id and say so in your final "
         'answer. Write each one on its own line, like "R2: dropped - <why>".'
     )

@@ -416,7 +416,9 @@ list item (`-`, `*`, `•`, `1.` to `99.`, `①` to `⑳`), gets a requirement l
 mode; the same instructions are left out as from the repeat index; `FAILDEX_ASKS=0`
 turns it off). UserPromptSubmit tells the agent to write it to
 `~/.faildex/asks/<conversation id>/<prompt id>.json` as
-`{"items":[{"id":"R1","text":"...","status":"todo|done|narrowed|dropped","note":"..."}]}`.
+`{"items":[{"id":"R1","text":"...","status":"todo|done|narrowed|dropped","note":"..."}]}`,
+and names the limits the check holds it to: a `text` of one line of at most 120
+characters, a `note` of at most 200.
 The agent writes it; faildex only reads it. Lists older than 7 days are removed, by
 each instruction's hook in at most 0.2 seconds; what is left waits for the next.
 
