@@ -305,3 +305,43 @@ def test_a_damaged_entry_in_a_grok_list_is_refused(home, rules):
     )
     with pytest.raises(ValueError):
         link(rules, home)
+
+
+# What a dry run and --check say of a copy, and of a file that is not faildex's (r3 P2-4) --
+
+
+def test_a_dry_run_says_a_copy_would_be_updated_and_writes_nothing(home, rules, monkeypatch):
+    (home / ".grok").mkdir()
+    _no_links(monkeypatch)
+    link(rules, home)
+    target = _target(home / ".grok")
+    before = target.read_bytes()
+    rules.write_text(rules.read_text() + "- another rule\n")
+    assert _grok(link(rules, home, dry_run=True)).status == "would update"
+    assert target.read_bytes() == before and "another rule" not in target.read_text()
+
+
+def test_check_tells_a_copy_from_an_edited_one(home, rules, monkeypatch):
+    (home / ".grok").mkdir()
+    _no_links(monkeypatch)
+    link(rules, home)
+    target = _target(home / ".grok")
+    assert _grok(check(rules, home)).status == "present"
+    rules.write_text(rules.read_text() + "- another rule\n")
+    assert _grok(check(rules, home)).status == "differs"  # link would refresh it
+    link(rules, home)
+    assert _grok(check(rules, home)).status == "present"
+    target.write_text(target.read_text() + "my note\n")
+    assert _grok(check(rules, home)).status == "differs"
+
+
+def test_check_says_someone_elses_link_differs(home, rules, tmp_path):
+    _links(tmp_path)
+    target = _target(home / ".grok")
+    target.parent.mkdir(parents=True)
+    other = tmp_path / "other.md"
+    other.write_text("x\n")
+    target.symlink_to(other)
+    step = _grok(check(rules, home))
+    assert step.status == "differs" and str(other.resolve()) in step.note
+

@@ -391,7 +391,11 @@ def _check_grok(home: Path, rules: Path) -> Step:
         status = "present" if _resolved(target) == rules else "differs"
         return Step("Grok", status, target, f"-> {_resolved(target)}")
     if target.exists():
-        return Step("Grok", "present" if _is_copy(target, rules) else "differs", target)
+        try:  # present only as the copy link would write now: not edited, not out of date
+            same = target.read_bytes() == _grok_copy(rules)
+        except (OSError, UnicodeDecodeError):
+            same = False
+        return Step("Grok", "present" if same else "differs", target)
     return Step("Grok", "absent", target)
 
 
