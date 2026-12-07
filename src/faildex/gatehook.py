@@ -1068,6 +1068,8 @@ def _answer_checks(
     if exempt(payload, message):
         if close_exempt:
             _close_exempt(state, write, module, report, found)
+        else:  # the instruction goes on: what each check was last blocked on stays
+            found.marks = dict(state.get("answer_block") or {})
         return found
     checks: dict = state.setdefault("checks", {})
     answer_sha = _sha(message)

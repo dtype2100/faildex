@@ -451,7 +451,9 @@ report that asks you something (its last line that is not blank ends with `?`, a
 has at most 1,000 characters); the project's gates are judged as before. Such a report
 may end the instruction, so when that Stop blocks nothing, a report gate or the list that
 blocked earlier and still waits is let go there, as escaped (`exempt`); while the
-project's gates block that Stop, the instruction goes on and they keep waiting. A report gate's events are
+project's gates block that Stop, the instruction goes on and they keep waiting, each with
+the report it was last blocked on, so the same report after the question is let go as
+`unchanged`. A report gate's events are
 `gate_failed`, `gate_caught` and `gate_escaped` with `gate` `user:<id>`, `project` null,
 `origin` `user`, `sig` the gate's id and `sig_kind` `report`.
 

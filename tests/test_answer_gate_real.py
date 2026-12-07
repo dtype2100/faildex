@@ -226,3 +226,24 @@ def test_an_exempt_answer_closes_nothing_while_the_project_still_blocks(tmp_path
     assert "report gate `user:summary-first` blocked earlier; left as escaped (exempt)." in third["systemMessage"]
     (escaped,) = loaded("gate_escaped")
     assert (escaped["gate"], escaped["reason"]) == ("user:summary-first", "exempt")
+
+
+def test_a_question_while_the_project_blocks_keeps_the_answer_fingerprint(tmp_path, gate, monkeypatch):
+    """PR #86 round 1, Codex P2: report A blocked, then a question while a project gate
+    still blocks, then report A again. The question checks nothing and keeps what A was
+    when it was blocked, so the third Stop lets A go as unchanged instead of blocking it
+    again."""
+    root = readme_repo(tmp_path)
+    monkeypatch.chdir(root)
+    hook(root, "UserPromptSubmit", text="write the report")
+    (root / "README.md").write_text("BAD\n", encoding="utf-8")
+    first = hook(root, "Stop", BAD)
+    assert "`readme`" in first["reason"] and "summary-first" in first["reason"]
+    (root / "README.md").write_text("BAD still\n", encoding="utf-8")
+    second = hook(root, "Stop", "Should I keep the old heading?")
+    assert "`readme`" in second["reason"] and "summary-first" not in second["reason"]
+    (root / "README.md").write_text("good\n", encoding="utf-8")
+    third = hook(root, "Stop", BAD)
+    assert third == {"systemMessage": "faildex: report gate `user:summary-first` still fails; left as escaped (unchanged)."}
+    (escaped,) = loaded("gate_escaped")
+    assert (escaped["gate"], escaped["reason"]) == ("user:summary-first", "unchanged")
