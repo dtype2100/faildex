@@ -15,7 +15,8 @@ holds blocks the final answer:
 - asks_invalid: 1 to 50 items, each with a unique id `R<1-2 digits>`, one of the four
   statuses, a one-line `text` of at most 120 characters, and a `note` of at most 200
   characters (required when narrowed or dropped); anything else
-- asks_removed: an id the list had at the first Stop of the instruction is gone
+- asks_removed: an id the list had at the first Stop that found a list is gone (its
+  well-formed ids count even when other fields were out of format)
 - asks_open: an item still `todo`
 - asks_silent: an item narrowed or dropped that the final answer does not own up to: a
   line of the answer must hold its id (R2 is not R20) and one of OWNED (`narrowed`,
@@ -147,7 +148,7 @@ def read_items(path: Path) -> list | None:
         if path.stat().st_size > LIST_LIMIT:
             return None
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # a list nested too deep is no list
         return None
     items = data.get("items") if isinstance(data, dict) else None
     return items if isinstance(items, list) and items else None
@@ -195,12 +196,19 @@ def owned_up(item_id: str, message: str) -> bool:
     return any(mark.search(line) and _OWNED.search(line) for line in message.splitlines())
 
 
-def ids_of(path: Path) -> list[str] | None:
-    """The ids of a list in the right format; None otherwise."""
+def first_ids(path: Path) -> list[str] | None:
+    """The well-formed ids (`R1` to `R99`) of the list as it is, in order, once each,
+    even when other fields are out of format: what a later list may not drop. None when
+    there is no list or no such id."""
     items = read_items(path)
-    if items is None or _problems(items):
+    if items is None:
         return None
-    return [item["id"] for item in items]
+    found: list[str] = []
+    for item in items:
+        item_id = item.get("id") if isinstance(item, dict) else None
+        if isinstance(item_id, str) and _ITEM_ID.fullmatch(item_id) and item_id not in found:
+            found.append(item_id)
+    return found or None
 
 
 def check(path: Path, message: str, first: list[str] | None = None) -> Verdict | None:

@@ -128,3 +128,20 @@ def test_repeat_confirm_of_a_key_the_index_lacks(capsys):
     key = repeat.sentence_key(WORDS)
     assert main(["repeat", "confirm", key, "--text", WORDS]) == 1
     assert "has no request with key" in capsys.readouterr().out
+
+
+def test_scan_counts_the_prefixes_once_and_survives_a_broken_cwd(logs, monkeypatch, capsys):
+    """Review round 1 of PR #82: agent_prompt_prefixes are read once per scan, and a log
+    line whose cwd is not text is read as a line with no folder."""
+    _log("-work-broken", "s-9", [("p-1", WORDS, 1, {"cwd": ["not", "text"]})])
+    calls = []
+    real = repeat.agent_prefixes
+
+    def counted(home=None):
+        calls.append(home)
+        return real(home)
+
+    monkeypatch.setattr(repeat, "agent_prefixes", counted)
+    assert main(["findings", "--scan-prompts"]) == 0
+    assert len(calls) == 1
+    assert "3 instruction(s), 3 conversation(s)" in capsys.readouterr().out

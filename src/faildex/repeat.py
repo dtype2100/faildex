@@ -46,6 +46,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import tempfile
 import time
 import unicodedata
@@ -150,7 +151,7 @@ def settings(home: Path | None = None) -> dict:
         if path.stat().st_size > CONFIG_LIMIT:
             return {"ignore": [], "confirmed": {}}
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {"ignore": [], "confirmed": {}}
     if not isinstance(data, dict):
         return {"ignore": [], "confirmed": {}}
@@ -196,14 +197,32 @@ def _write_settings(home: Path | None, data: dict) -> None:
 # What is left out ---------------------------------------------------------------------------
 
 
-def left_out(text: str) -> bool:
+def agent_prefixes(home: Path | None = None) -> tuple[str, ...]:
+    """`agent_prompt_prefixes` of `.faildex/config.json` in `home`: no other file is read."""
+    try:
+        path = faildex_home(home) / "config.json"
+        if path.stat().st_size > CONFIG_LIMIT:
+            return ()
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return ()
+    listed = data.get("agent_prompt_prefixes") if isinstance(data, dict) else None
+    if not isinstance(listed, list):
+        return ()
+    return tuple(sorted({p for p in listed if isinstance(p, str) and p}))
+
+
+def left_out(
+    text: str, home: Path | None = None, prefixes: tuple[str, ...] | None = None
+) -> bool:
     """Whether an instruction is left out whatever repeat.json says: a system line, a
-    slash command, an agent's prompt (`agent_prompt_prefixes`) or a go-ahead word."""
+    slash command, an agent's prompt (`agent_prompt_prefixes` of `home`, or `prefixes`
+    when the caller read them once) or a go-ahead word."""
     from faildex import loop
 
     if text.lstrip().startswith(("<", "[", "/")):
         return True
-    if loop.matches(text, loop.prefixes()):
+    if loop.matches(text, agent_prefixes(home) if prefixes is None else prefixes):
         return True
     return normalize(text) in PROGRESS
 
@@ -213,9 +232,14 @@ def is_ignored(normal: str, found: dict) -> bool:
     return normal in gone or (key_of(normal) or "") in gone
 
 
-def excluded(text: str, home: Path | None = None, found: dict | None = None) -> bool:
+def excluded(
+    text: str,
+    home: Path | None = None,
+    found: dict | None = None,
+    prefixes: tuple[str, ...] | None = None,
+) -> bool:
     """Whether an instruction is left out: `left_out`, or a sentence or key ignored."""
-    if left_out(text):
+    if left_out(text, home, prefixes):
         return True
     return is_ignored(normalize(text), settings(home) if found is None else found)
 
@@ -293,6 +317,23 @@ def _append(path: Path, row: dict, sync: bool = False) -> None:
         os.close(fd)
 
 
+def _append_many(path: Path, rows: list[dict]) -> None:
+    """`_append` for many lines, written at once."""
+    chunk = b"".join(
+        (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8") for row in rows
+    )
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        size = os.fstat(fd).st_size
+        if size:
+            os.lseek(fd, size - 1, os.SEEK_SET)
+            if os.read(fd, 1) != b"\n":
+                chunk = b"\n" + chunk
+        os.write(fd, chunk)
+    finally:
+        os.close(fd)
+
+
 def _rewrite(path: Path, lines: list[bytes]) -> None:
     """Replace `path` with `lines` through a spare file (the caller holds the lock)."""
     spare = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -343,7 +384,7 @@ def _scan_index(path: Path, key: str, intent: str, deadline: float | None) -> Se
                 continue
             try:
                 row = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(row, dict) or not isinstance(row.get("intent"), str):
                 continue
@@ -368,7 +409,7 @@ def read_index(home: Path | None = None) -> list[dict]:
             for line in handle:
                 try:
                     row = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if (
                     isinstance(row, dict)
@@ -390,7 +431,7 @@ def _index_intents(path: Path) -> tuple[set[str], int]:
             for lines, line in enumerate(handle, start=1):
                 try:
                     row = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(row, dict) and isinstance(row.get("intent"), str):
                     known.add(row["intent"])
@@ -412,15 +453,16 @@ def _index_add(home: Path | None, rows: list[dict]) -> int:
     (the caller holds repeat.lock); how many were appended."""
     path = index_path(home)
     known, lines = _index_intents(path)
-    added = 0
+    new = []
     for row in rows:
         if _good_row(row) and row["intent"] not in known:
             known.add(row["intent"])
-            _append(path, row)
-            added += 1
-    if added and lines + added > MAX_LINES:
+            new.append(row)
+    if new:
+        _append_many(path, new)
+    if new and lines + len(new) > MAX_LINES:
         _trim(path)
-    return added
+    return len(new)
 
 
 def remember(home: Path | None, rows: list[dict], events: Path | None = None) -> int:
@@ -528,7 +570,7 @@ def _read_outbox(path: Path) -> list[dict]:
             for line in handle:
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(entry, dict) and isinstance(entry.get("id"), str):
                     out.append(entry)
@@ -544,11 +586,13 @@ def _events_of(entry: dict) -> list[dict]:
     return [e for e in found if isinstance(e, dict) and isinstance(e.get("event_id"), str)]
 
 
-def _replay(home: Path | None, entries: list[dict]) -> None:
+def _replay(home: Path | None, entries: list[dict], deadline: float | None = None) -> None:
     """Apply what the outbox holds and the index or repeat.json lack (the caller holds
-    repeat.lock). Changes to repeat.json are applied in the outbox's order."""
+    repeat.lock). Changes to repeat.json are applied in the outbox's order. OutOfTime
+    past `deadline`, before each step: what is not applied stays in the outbox."""
     rows = [row for entry in entries for row in (entry.get("index") or []) if _good_row(row)]
     if rows:
+        _check(deadline)
         _index_add(home, rows)
     changes = [entry["settings"] for entry in entries if isinstance(entry.get("settings"), dict)]
     if changes:
@@ -557,17 +601,24 @@ def _replay(home: Path | None, entries: list[dict]) -> None:
         for change in changes:
             apply_change(data, change)
         if json.dumps(data, sort_keys=True) != before:
+            _check(deadline)
             _write_settings(home, data)
 
 
+def _check(deadline: float | None) -> None:
+    """OutOfTime once `deadline` (time.monotonic) is reached."""
+    if deadline is not None and time.monotonic() >= deadline:
+        raise OutOfTime
+
+
 @contextmanager
-def _held(home: Path | None, wait: float):
+def _held(home: Path | None, wait: float, deadline: float | None = None):
     """Hold repeat.lock, the outbox replayed; yields the entries the outbox had."""
     faildex_home(home).mkdir(parents=True, exist_ok=True)
     with ev.locked(lock_path(home), wait):
         entries = _read_outbox(outbox_path(home))
         if entries:
-            _replay(home, entries)
+            _replay(home, entries, deadline)
         yield entries
 
 
@@ -577,13 +628,16 @@ def _post(home: Path | None, entry: dict) -> None:
 
 
 def _send(entries: list[dict], events: Path | None, deadline: float) -> set[str]:
-    """Write the entries' events to the event log, in order, until one cannot be; the
-    ids written."""
+    """Write the entries' events to the event log, in order, until one cannot be or
+    `deadline` is reached (none is begun after it); the ids written. The rest stay in the
+    outbox."""
     sent: set[str] = set()
     for entry in entries:
         for event in _events_of(entry):
             if event["event_id"] in sent:
                 continue
+            if time.monotonic() >= deadline:
+                return sent
             try:
                 ev.append(event, events, wait=min(ev.LOCK_WAIT, _left(deadline)))
             except OSError:
@@ -626,11 +680,20 @@ def _commit(home: Path | None, entries: list[dict], events: Path | None, deadlin
     _boundary("unlocked")
     sent = _send(entries, events, deadline)
     _boundary("sent")
-    _clear(home, _done(entries, sent), max(LOCK_WAIT, _left(deadline)))
+    gone = _done(entries, sent)
+    if gone and _left(deadline) > 0:  # past the deadline the next lock clears it
+        _clear(home, gone, min(LOCK_WAIT, _left(deadline)))
     return sent
 
 
-# What the agent is told ---# What the agent is told -----------------------------------------------------------------------
+# What the agent is told -----------------------------------------------------------------------
+
+
+def shell_words(normal: str) -> str:
+    """`normal` as one shell word that a POSIX shell (and PowerShell) takes as it is:
+    in single quotes, so a backtick or `$` in it runs nothing. A normal form has no `'`
+    (punctuation is removed), and shlex.quote escapes one anyway."""
+    return shlex.quote(normal)
 
 
 def notice(count: int, normal: str, key: str, ask: bool, gap: str | None = None) -> str:
@@ -642,11 +705,12 @@ def notice(count: int, normal: str, key: str, ask: bool, gap: str | None = None)
         "ignore this note."
     )
     if ask:
+        words = shell_words(normal)
         text += (
             f" When the same request has come in {ASK_INSTRUCTIONS} or more instructions across "
             f"{ASK_SESSIONS} or more conversations, ask the user once whether to record it as a "
-            f'correction; if they agree, run `faildex repeat confirm {key} --text "{normal}"`, '
-            f'and if they decline, run `faildex repeat ignore {key} --text "{normal}"`.'
+            f"correction; if they agree, run `faildex repeat confirm {key} --text {words}`, "
+            f"and if they decline, run `faildex repeat ignore {key} --text {words}`."
         )
     if gap:
         text += (
@@ -712,7 +776,7 @@ def _on_prompt(payload: dict, home: Path | None, events: Path | None, deadline: 
     if not (valid_id(session) and valid_id(prompt)):
         return ""
     key = normal = None
-    if isinstance(text, str) and not left_out(text):
+    if isinstance(text, str) and not left_out(text, home):
         normal = normalize(text)
         key = key_of(normal)
     intent = f"{ev.AGENT}:{session}:{prompt}"
@@ -725,7 +789,7 @@ def _on_prompt(payload: dict, home: Path | None, events: Path | None, deadline: 
     found: dict = {"confirmed": {}}
     mine = None
     try:
-        with _held(home, min(LOCK_WAIT, _left(deadline))) as waiting:
+        with _held(home, min(LOCK_WAIT, _left(deadline)), deadline) as waiting:
             found = settings(home)
             if key is not None and is_ignored(normal, found):
                 key = None
@@ -740,6 +804,7 @@ def _on_prompt(payload: dict, home: Path | None, events: Path | None, deadline: 
                 if finding:
                     new.append(review_event(intent, finding, normal, now, project))
                 line = line_of(key, intent, session, now, project)
+                _check(deadline)  # nothing new is begun past the deadline
                 mine = _entry(index=[line], events=new)
                 _post(home, mine)
                 _boundary("outbox")
@@ -777,7 +842,7 @@ def _logged_ids(events: Path | None) -> set[str]:
             for line in handle:
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(entry, dict) and isinstance(entry.get("event_id"), str):
                     found.add(entry["event_id"])
@@ -906,6 +971,7 @@ def scan(
     since = _since(days)
     roots = temp_roots()
     found = settings(home)
+    prefixes = agent_prefixes(home)  # read once for the whole scan
     rows: list[dict] = []
     texts: dict[str, str] = {}
     projects: dict[str, str | None] = {}
@@ -927,11 +993,12 @@ def scan(
             done.add(prompt)
             ts = second(record.get("timestamp"))
             cwd = record.get("cwd")
+            cwd = cwd if isinstance(cwd, str) and cwd else None  # a broken log line
             if record.get("isMeta") is True or ts is None or ts < since:
                 continue
-            if isinstance(cwd, str) and cwd and under_temp(Path(cwd), roots):
+            if cwd is not None and under_temp(Path(cwd), roots):
                 continue
-            if excluded(text, home, found):
+            if excluded(text, home, found, prefixes):
                 continue
             key = key_of(normalize(text))
             if key is None:

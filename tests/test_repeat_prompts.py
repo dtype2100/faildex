@@ -231,8 +231,8 @@ def test_three_instructions_over_two_conversations_ask_but_record_no_review(work
     out = repeat.on_prompt(ups(work, "핵심, 요약!", session="sess-b", prompt="p-1"))
     assert out.endswith(
         "ask the user once whether to record it as a correction; if they agree, run "
-        f'`faildex repeat confirm {KEY} --text "핵심요약"`, and if they decline, run '
-        f'`faildex repeat ignore {KEY} --text "핵심요약"`.'
+        f"`faildex repeat confirm {KEY} --text '핵심요약'`, and if they decline, run "
+        f"`faildex repeat ignore {KEY} --text '핵심요약'`."
     )
     assert reviews() == []  # no promotion without the person
 
@@ -399,8 +399,8 @@ def test_the_note_with_the_question_word_for_word(work):
         "without being asked. If it is a routine request, ignore this note. When the same "
         "request has come in 3 or more instructions across 2 or more conversations, ask the "
         "user once whether to record it as a correction; if they agree, run `faildex repeat "
-        f'confirm {KEY} --text "핵심요약"`, and if they decline, run `faildex repeat ignore '
-        f'{KEY} --text "핵심요약"`.'
+        f"confirm {KEY} --text '핵심요약'`, and if they decline, run `faildex repeat ignore "
+        f"{KEY} --text '핵심요약'`."
     )
 
 
@@ -530,3 +530,103 @@ def test_a_payload_without_ids_or_text_does_nothing(work):
     ):
         assert repeat.on_prompt(payload) == ""
     assert index_lines() == []
+
+
+# Review round 1 of PR #82 --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "Show the `pwd` output",
+        "print $HOME and ${PATH} please",
+        "run $(whoami) for me",
+        "it's `rm -rf ~` and $x",
+        "핵심 요약 `date` 먼저",
+    ],
+)
+def test_the_words_in_the_asked_command_reach_the_command_as_they_are(work, tmp_path, typed):
+    """P1-1: a backtick or `$` in a request must not run when the agent runs the command
+    the note gives; the shell hands faildex the same words, which make the same key."""
+    import shlex
+    import shutil
+    import subprocess
+
+    for n, session in enumerate(["sess-a", "sess-a", "sess-b"]):
+        out = repeat.on_prompt(ups(work, typed, session=session, prompt=f"p-{n}"))
+    key = repeat.sentence_key(typed)
+    normal = repeat.normalize(typed)
+    command = out.split("run `", 1)[1].split("`, and if", 1)[0]
+    assert command.startswith(f"faildex repeat confirm {key} --text ")
+    assert shlex.split(command)[-1] == normal  # POSIX shell rules
+    assert repeat.sentence_key(shlex.split(command)[-1]) == key
+    sh = shutil.which("sh")
+    if sh is not None:  # and a real shell, which would run `pwd` if it could
+        words = command.split(" --text ", 1)[1]
+        done = subprocess.run(
+            [sh, "-c", f"printf '%s' {words}"], capture_output=True, cwd=tmp_path, check=True
+        )
+        assert done.stdout.decode("utf-8") == normal
+
+
+def test_the_prefixes_come_from_the_home_given(work, tmp_path):
+    """P1-5: with home= the agent prompt prefixes are that home's, never the user's."""
+    mine = Path.home() / ".faildex" / "config.json"
+    mine.parent.mkdir(parents=True, exist_ok=True)
+    mine.write_text(json.dumps({"agent_prompt_prefixes": ["USER:"]}), encoding="utf-8")
+    other = tmp_path / "other-home"
+    (other / ".faildex").mkdir(parents=True)
+    (other / ".faildex" / "config.json").write_text(
+        json.dumps({"agent_prompt_prefixes": ["BOT:"]}), encoding="utf-8")
+    assert repeat.left_out("BOT: 핵심요약", other) is True
+    assert repeat.left_out("USER: 핵심요약", other) is False
+    assert repeat.left_out("USER: 핵심요약") is True  # the default home is the user's
+    assert repeat.on_prompt(ups(work, "BOT: 핵심요약"), home=other) == ""
+    assert index_lines(other) == []
+    repeat.on_prompt(ups(work, "USER: 핵심요약", prompt="p-2"), home=other)
+    assert [line["intent"] for line in index_lines(other)] == ["claude-code:sess-a:p-2"]
+    assert index_lines() == []  # nothing in the user's home
+
+
+def _fill_outbox(n):
+    box = repeat.outbox_path()
+    box.parent.mkdir(parents=True, exist_ok=True)
+    with box.open("w", encoding="utf-8") as handle:
+        for i in range(n):
+            event = {"v": 1, "event": "prompt_repeat", "event_id": f"{i:032x}", "intent": f"x:{i}"}
+            handle.write(json.dumps({"v": 1, "id": f"e{i}", "events": [event]}) + "\n")
+
+
+def test_no_event_is_begun_past_the_deadline_and_the_rest_wait(work, monkeypatch):
+    """P1-4: each event costs 0.25 s on a made-up clock; with 1 s, at most 4 are begun,
+    none after the deadline, and the others stay in the outbox for the next run."""
+    from faildex import events as ev
+
+    _fill_outbox(10)
+    clock = [1000.0]
+    begun = []
+    real_append = ev.append
+
+    def slow_append(entry, path=None, wait=ev.LOCK_WAIT):
+        begun.append(clock[0])
+        clock[0] += 0.25
+        return real_append(entry, path, wait=wait)
+
+    monkeypatch.setattr(repeat.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ev, "append", slow_append)
+    repeat.on_prompt(ups(work, "다른 지시"), budget=1.0)
+    deadline = 1000.0 + 1.0
+    assert 1 <= len(begun) <= 4 and all(t < deadline for t in begun)
+    assert len(events_of("prompt_repeat")) == len(begun)
+    kept = {json.loads(line)["id"] for line in repeat.outbox_path().read_text().splitlines()}
+    assert {f"e{i}" for i in range(len(begun), 10)} <= kept  # every unsent one waits
+
+
+def test_a_replay_past_the_deadline_begins_nothing(work, monkeypatch):
+    """P1-4: an outbox to replay when the time is already up: nothing is applied or sent,
+    and all of it waits for the next run."""
+    _fill_outbox(3)
+    monkeypatch.setattr(repeat.time, "monotonic", lambda: 1000.0)
+    assert repeat.on_prompt(ups(work, SUMMARY), budget=0.0) == ""
+    assert events_of("prompt_repeat") == []
+    assert len(repeat.outbox_path().read_text(encoding="utf-8").splitlines()) == 3

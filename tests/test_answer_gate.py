@@ -572,3 +572,122 @@ def test_outside_a_repository_all_three_work_through_the_cli(work, report, monke
     # the project gate path stayed quiet: no gate-state of a project, no git call needed
     state = json.loads(gatehook.state_path(SESSION).read_text(encoding="utf-8"))
     assert state["root"] is None and state["project"] is None and state["trusted"] == {}
+
+
+# Review round 1 of PR #82 --------------------------------------------------------------------
+
+
+def test_a_missing_list_blocks_once_in_the_instruction_whatever_else_fails(work, report):
+    """P1-2: blocked for the missing list with a report gate, let go at the next Stop
+    while the report gate still blocks, then never blocked for it again."""
+    ups(work, LONG_ASK)
+    first = stop(work, NO_SUMMARY)
+    assert "asks_missing" in first["reason"] and "summary-first" in first["reason"]
+    second = stop(work, NO_SUMMARY + " v2")  # the report gate still fails
+    assert second["decision"] == "block" and "asks_missing" not in second["reason"]
+    third = stop(work, NO_SUMMARY + " v3")  # still fails, the list still missing
+    assert third["decision"] == "block" and "asks_missing" not in third["reason"]
+    fourth = stop(work, SUMMARY_OK)
+    assert fourth is None or "decision" not in fourth
+    assert len(events("asks_blocked")) == 1
+    assert [e["reason"] for e in events("asks_escaped")] == ["missing"]
+
+
+@pytest.mark.parametrize("stops", [3, 5])
+def test_a_missing_list_is_let_go_once_and_then_says_nothing(work, stops):
+    ups(work, LONG_ASK)
+    _blocked(stop(work, "attempt 1"), "asks_missing")
+    assert stop(work, "attempt 2")["systemMessage"].endswith("escaped (missing).")
+    for n in range(3, stops + 1):
+        assert stop(work, f"attempt {n}") is None
+    assert [e[0] for e in stop_events()] == ["asks_blocked", "asks_escaped"]
+
+
+def test_a_list_gone_after_it_passed_does_not_block_for_missing_again(work):
+    ups(work, LONG_ASK)
+    _blocked(stop(work, "attempt 1"), "asks_missing")
+    path = write_list([item(1), item(2), item(3)])
+    assert stop(work, "attempt 2") is None  # caught
+    path.unlink()
+    out = stop(work, "attempt 3")
+    assert out is None or "decision" not in out
+    assert len(events("asks_blocked")) == 1
+
+
+def test_an_item_of_a_first_list_out_of_format_may_not_be_dropped(work):
+    """P1-3: the first list is out of format (R2's text is too long); its ids still
+    count, so dropping R2 instead of fixing it is asks_removed."""
+    ups(work, LONG_ASK)
+    write_list([item(1), item(2, "todo", text="t" * 121), item(3)])
+    _blocked(stop(work, "first"), "asks_invalid")
+    write_list([item(1), item(3)])
+    text = _blocked(stop(work, "second"), "asks_removed")
+    assert "R2" in text
+
+
+def test_the_first_ids_skip_ids_out_of_format(tmp_path):
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps({"items": [
+        {"id": "R1"}, {"id": "X9"}, {"id": "R1"}, "junk", {"id": "R12", "status": "?"}]}),
+        encoding="utf-8")
+    assert asks.first_ids(path) == ["R1", "R12"]
+    path.write_text(json.dumps({"items": [{"id": "bad"}]}), encoding="utf-8")
+    assert asks.first_ids(path) is None
+
+
+def test_a_list_nested_too_deep_reads_as_missing(work):
+    ups(work, LONG_ASK)
+    path = asks.list_path(SESSION, "p-1")
+    path.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    assert asks.read_items(path) is None
+    _blocked(stop(work, "done"), "asks_missing")
+
+
+def _in_repo(root, event, message=None, mode="default", prompt="p-1"):
+    data = {"session_id": SESSION, "prompt_id": prompt, "hook_event_name": event,
+            "cwd": str(root), "permission_mode": mode, "transcript_path": "/dev/null"}
+    if event == "UserPromptSubmit":
+        data["prompt"] = LONG_ASK
+    else:
+        data["last_assistant_message"] = message
+    out = gatehook.respond(data)
+    return json.loads(out) if out and event == "Stop" else out
+
+
+def test_project_gates_report_gates_and_the_list_share_one_cap(tmp_path, report, monkeypatch):
+    """Review round 1 of PR #82 (P2): all three in one repository, failing together: one
+    block text, three blocks in all, then each kind let go at the cap."""
+    from gatekit import readme_repo
+
+    root = readme_repo(tmp_path)
+    monkeypatch.chdir(root)
+    assert _in_repo(root, "UserPromptSubmit").startswith("[faildex asks]")
+    write_list([item(1, "todo")])
+    for n in range(1, 4):
+        (root / "README.md").write_text(f"BAD {n}\n", encoding="utf-8")
+        out = _in_repo(root, "Stop", NO_SUMMARY + f" try {n}")
+        assert out["decision"] == "block", n
+        assert all(word in out["reason"] for word in ("readme", "summary-first", "asks_open"))
+        assert out["reason"].startswith(f"[faildex gate {n}/3]")
+    (root / "README.md").write_text("BAD 4\n", encoding="utf-8")
+    out = _in_repo(root, "Stop", NO_SUMMARY + " try 4")
+    assert out is None or "decision" not in out
+    kinds = [e["event"] for e in events() if e["event"].endswith("_escaped")]
+    assert sorted(kinds) == ["asks_escaped", "gate_escaped", "gate_escaped"]
+
+
+@pytest.mark.parametrize("mode", ["plan", "question"])
+def test_plan_mode_and_a_question_spare_the_answer_checks_only(tmp_path, report, monkeypatch, mode):
+    from gatekit import readme_repo
+
+    root = readme_repo(tmp_path)
+    monkeypatch.chdir(root)
+    _in_repo(root, "UserPromptSubmit")
+    write_list([item(1, "todo")])
+    (root / "README.md").write_text("BAD\n", encoding="utf-8")
+    if mode == "plan":
+        out = _in_repo(root, "Stop", NO_SUMMARY, mode="plan")
+    else:
+        out = _in_repo(root, "Stop", "Which of the two names do you want?")
+    assert out["decision"] == "block" and "readme" in out["reason"]
+    assert "summary-first" not in out["reason"] and "asks_" not in out["reason"]

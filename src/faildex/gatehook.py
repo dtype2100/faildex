@@ -1083,24 +1083,22 @@ def _answer_checks(
     if state.get("asks"):
         target = asks.list_path(state["session_id"], state["prompt_id"], home)
         if state.get("asks_ids") is None:
-            first = asks.ids_of(target)
+            first = asks.first_ids(target)  # kept even when the list is out of format
             if first is not None:
                 state["asks_ids"] = first
         verdict = asks.check(target, message, state.get("asks_ids"))
+        entry = checks.get(ASKS_CHECK) or {}
         if verdict is None:
             passed.add(ASKS_CHECK)
+        elif verdict.reason == "asks_missing" and entry.get("missing") == "let_go":
+            pass  # contract v5.2 N: blocked once for it, let go once; never again
         else:
             found.failing[ASKS_CHECK] = _Failing(
                 asks.why(verdict, target), reason=verdict.reason, items=list(verdict.items)
             )
             mark = [asks.digest(target), answer_sha]
             found.marks[ASKS_CHECK] = mark
-            entry = checks.get(ASKS_CHECK) or {}
-            if (
-                verdict.reason == "asks_missing"
-                and entry.get("status") == "pending"
-                and entry.get("reason") == "asks_missing"
-            ):
+            if verdict.reason == "asks_missing" and entry.get("missing") == "blocked":
                 found.released[ASKS_CHECK] = "missing"  # blocked once for it: no more
             elif previous.get(ASKS_CHECK) == mark:
                 found.released[ASKS_CHECK] = "unchanged"
@@ -1149,6 +1147,8 @@ def _answer_block(state: dict, write, name: str, failing: _Failing) -> None:
     if name == ASKS_CHECK:
         entry["items"] = failing.details["items"]
         entry["reason"] = failing.details["reason"]
+        if entry["reason"] == "asks_missing":
+            entry["missing"] = "blocked"  # kept for the instruction, whatever comes after
         write.raw("asks_blocked", intent=_intent(state), reason=failing.details["reason"],
                   items=failing.details["items"], attempt=entry["attempts"], blocked=True)  # fmt: skip
     else:
@@ -1165,6 +1165,8 @@ def _answer_let_go(state: dict, write, name: str, failing: _Failing, reason: str
         write.raw("asks_escaped", intent=_intent(state), items=failing.details["items"],
                   reason=reason, attempt=entry["attempts"])  # fmt: skip
         entry["status"] = "escaped"
+        if reason == "missing":
+            entry["missing"] = "let_go"
         return f"faildex: the requirement list still fails; left as escaped ({reason})."
     if reason == "cap":
         write.raw("gate_failed", **_report_failed(name, failing, entry, blocked=False))
