@@ -540,8 +540,8 @@ def _link(args: argparse.Namespace) -> int:
     if reason == "unsafe":
         print(t("link.hook_by_name", path=find_faildex(sys.argv[0], found)))
     if not args.dry_run:
-        where = str(args.rules.expanduser().resolve()).replace(str(Path.home()), "~", 1)
-        print(t("link.rules_file", path=where))
+        # `~` only for a path inside the home, never a sibling that starts the same
+        print(t("link.rules_file", path=_display_store_path(args.rules.expanduser().resolve())))
     return 0
 
 

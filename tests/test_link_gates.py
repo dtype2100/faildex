@@ -287,3 +287,17 @@ def test_paths_are_shortened_only_inside_the_home(tmp_path):
     assert str(sibling) in first and "~-grok" not in out
     assert f"(-> ~{os.sep}rules.md)" in first
     assert "~" + str(inside)[len(str(home)) :] in second and f"-> {sibling}" in second
+
+
+def test_the_rules_file_line_shortens_only_inside_the_home(home, tmp_path, capsys):
+    """`rules file:` at the end of link goes by the same path boundary (r3 P2-2)."""
+    sibling = tmp_path / "home-rules" / "my.md"
+    sibling.parent.mkdir()
+    assert main(["link", "--rules", str(sibling)]) == 0
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert str(sibling.resolve()) in last and "~-rules" not in last
+    inside = home / "rules" / "my.md"
+    inside.parent.mkdir()
+    assert main(["link", "--rules", str(inside)]) == 0
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert f"~{os.sep}rules{os.sep}my.md" in last
