@@ -1036,6 +1036,12 @@ def _repeats(args: argparse.Namespace) -> int:
             return 0
         rows = intents.repeats(db)
         _say(intents.render_repeats(rows, args.all))
+        if not args.scenario:
+            from faildex.eventlog import default_path
+
+            requests = intents.render_request_repeats(*intents.request_repeats(default_path()))
+            if requests:
+                _say(requests)
         if not recorded and any(args.all or row["repeats"] for row in rows):
             # command repeats only: say why there is no more
             _none_recorded("repeats.no_intents")
@@ -1089,7 +1095,8 @@ def _intent(args: argparse.Namespace) -> int:
 
         args.events = scenario.events_path()
     texts = intents.finding_texts(args.events or eventlog.default_path()) if has_findings else {}
-    _say(intents.render_show(found, texts))
+    stops = intents.stop_checks(args.events or eventlog.default_path(), args.id)
+    _say(intents.render_show(found, texts, stops))
     return 0
 
 

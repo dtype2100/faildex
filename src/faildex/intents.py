@@ -393,6 +393,78 @@ def finding_texts(events_path: Path | None) -> dict:
 # --- writing ---------------------------------------------------------------------
 
 
+def stop_checks(events_path: Path | None, intent_id: str) -> list[dict]:
+    """The report gate and requirement-list events of one instruction in the event log, in
+    the order its Stops wrote them (stop_seq, event_seq). Empty when there are none or the
+    log cannot be read."""
+    from faildex.eventlog import ASKS_EVENTS, USER_GATE, read_events
+    from faildex.eventlog import intent_id as make_id
+
+    if events_path is None:
+        return []
+    found = []
+    for event in read_events(events_path):
+        if "session_id" not in event:
+            continue
+        if make_id(event["agent"], event["session_id"], event["prompt_id"]) != intent_id:
+            continue
+        report = str(event.get("gate", "")).startswith(USER_GATE)
+        if event["event"] in ASKS_EVENTS or (
+            report and event["event"] in ("gate_failed", "gate_caught", "gate_escaped")
+        ):
+            found.append(event)
+    return found  # read_events gives them in eventlog.order_key order
+
+
+def request_repeats(events_path: Path | None) -> tuple[int, int]:
+    """(requests sent again: distinct sentence keys of `prompt_repeat` events, confirmed:
+    distinct findings the user confirmed with `faildex repeat confirm`)."""
+    from faildex.eventlog import read_events
+
+    if events_path is None:
+        return 0, 0
+    keys, confirmed = set(), set()
+    for event in read_events(events_path):
+        if event["event"] == "prompt_repeat":
+            keys.add(event["key"])
+        elif event["event"] == "review" and event.get("recorded_by") == "faildex:repeat-confirm":
+            confirmed |= {item["key"] for item in event["findings"]}
+    return len(keys), len(confirmed)
+
+
+def render_request_repeats(requests: int, confirmed: int) -> str | None:
+    from faildex.i18n import t
+
+    if not (requests or confirmed):
+        return None
+    return t("repeats.requests", requests=requests, confirmed=confirmed)
+
+
+def _stop_line(event: dict) -> str:
+    from faildex.i18n import t
+
+    name, items = event["event"], ", ".join(event.get("items") or [])
+    values = {"stop": event["stop_seq"]}
+    if name.startswith("asks_"):
+        if name == "asks_blocked":
+            text = t("intent.stop.asks_blocked", reason=event["reason"])
+            text += f" ({items})" if items else ""
+        elif name == "asks_caught":
+            text = t("intent.stop.asks_caught", runs=event.get("runs_to_pass", "-"))
+        else:
+            detail = event["reason"] + (f"; {items}" if items else "")
+            text = t("intent.stop.asks_escaped", detail=detail)
+    else:
+        gate = event["gate"].removeprefix("user:")
+        if name == "gate_failed":
+            text = t("intent.stop.report_failed", gate=gate, attempt=event.get("attempt", "-"))
+        elif name == "gate_caught":
+            text = t("intent.stop.report_caught", gate=gate, runs=event.get("runs_to_pass", "-"))
+        else:
+            text = t("intent.stop.report_escaped", gate=gate, reason=event.get("reason", "-"))
+    return "  - " + t("intent.stop.at", **values) + text
+
+
 def _gate_state(gate: dict) -> str:
     from faildex.i18n import t
 
@@ -407,7 +479,7 @@ def _gate_state(gate: dict) -> str:
 TS_SOURCES = ("line", "event", "call")
 
 
-def render_show(found: dict, texts: dict) -> str:
+def render_show(found: dict, texts: dict, stops: list[dict] | None = None) -> str:
     from faildex.eventlog import pick_text
     from faildex.i18n import t
 
@@ -484,6 +556,9 @@ def render_show(found: dict, texts: dict) -> str:
         lines.append("  - " + t("intent.adopted", gate=gate, finding=item["finding"]))
     if not found["adopted"]:
         lines.append(none)
+    if stops:
+        lines.append(t("intent.head.stops", count=len(stops)))
+        lines += [_stop_line(event) for event in stops]
     return "\n".join(lines)
 
 

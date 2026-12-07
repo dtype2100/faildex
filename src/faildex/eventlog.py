@@ -12,6 +12,12 @@ Order never comes from the file. `ordered` gives the order each kind of event is
 reduced in: a Stop's events by `(stop_seq, event_seq)` within one instruction,
 `gate_trusted` by `(ts, event_id)`, `review` by `(intent_ts, ts, event_id)`.
 
+Contract v5 adds (repeat-v2 contract, N): report gate events, the Stop events of a gate
+named `user:<id>` with `project` null, `origin` "user" and `sig_kind` "report"; the
+requirement-list events `asks_blocked`, `asks_caught` and `asks_escaped`, Stop events of
+their own; `prompt_repeat` (an instruction sent again: the sentence key and counts, never
+the text); and a finding's `auto` mark.
+
 The graph never holds a finding's text: `finding_text` finds it here when it is shown.
 """
 
@@ -27,8 +33,11 @@ from pathlib import Path
 STOP_EVENTS = frozenset(
     {"gate_failed", "gate_caught", "gate_escaped", "gate_flaky", "gate_error", "gate_changed"}
 )
-SESSION_EVENTS = STOP_EVENTS | {"notice"}
-EVENTS = SESSION_EVENTS | {"gate_trusted", "review"}
+ASKS_EVENTS = frozenset({"asks_blocked", "asks_caught", "asks_escaped"})
+SESSION_EVENTS = STOP_EVENTS | ASKS_EVENTS | {"notice"}
+EVENTS = SESSION_EVENTS | {"gate_trusted", "review", "prompt_repeat"}
+USER_GATE = "user:"  # a report gate's name in events and in the graph: user:<id>
+ASKS_REASONS = ("asks_missing", "asks_invalid", "asks_open", "asks_removed", "asks_silent")
 SEVERITIES = ("P0", "P1", "P2", "correction")  # highest first
 
 # Matched with fullmatch: `$` would let a trailing newline through.
@@ -36,6 +45,7 @@ _HEX = re.compile(r"[0-9a-f]+")
 _GATE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 _FINDING = re.compile(r"[0-9a-f]{16}")
 _PROJECT = re.compile(r"[0-9a-f]{12}")
+_ASK_ID = re.compile(r"R[0-9]{1,2}")
 _DRIVE = re.compile(r"[A-Za-z]:")
 _I64 = 1 << 63  # the store's integers are signed 64-bit
 
@@ -103,6 +113,13 @@ def _opt(check):
     return lambda value: value is None or check(value)
 
 
+def _items(value: object) -> bool:
+    """A requirement list's item ids (R1 to R99)."""
+    return isinstance(value, list) and all(
+        isinstance(item, str) and _ASK_ID.fullmatch(item) for item in value
+    )
+
+
 def _relative(value: object) -> bool:
     """A project-relative POSIX path: no root, drive, backslash or `..`."""
     return (
@@ -128,19 +145,19 @@ _SESSION = {
     "event_seq": _count,
 }
 _GATE = {
-    "project": lambda v: isinstance(v, str) and bool(_PROJECT.fullmatch(v)),
-    "gate": lambda v: isinstance(v, str) and bool(_GATE_ID.fullmatch(v)),
+    "project": _opt(lambda v: isinstance(v, str) and bool(_PROJECT.fullmatch(v))),
+    "gate": lambda v: isinstance(v, str) and bool(_GATE_ID.fullmatch(v.removeprefix(USER_GATE))),
     "trust_sha256": _opt(lambda v: isinstance(v, str) and bool(_HEX.fullmatch(v))),
 }
 _SHA = _opt(lambda v: isinstance(v, str) and bool(_HEX.fullmatch(v)))
 _FIELDS = {
     "notice": {"tool_use_id": _text},
     "gate_failed": {
-        "origin": lambda v: v in ("project", "finding"),
+        "origin": lambda v: v in ("project", "finding", "user"),
         "finding": _opt(lambda v: isinstance(v, str) and bool(_FINDING.fullmatch(v))),
         "exit_code": _opt(_int),
         "sig": _text,
-        "sig_kind": lambda v: v in ("text", "exit"),
+        "sig_kind": lambda v: v in ("text", "exit", "report"),
         "attempt": _count,
         "blocked": lambda v: isinstance(v, bool),
         "state_commit": _SHA,
@@ -157,7 +174,7 @@ _FIELDS = {
     "gate_error": {"kind": _text},
     "gate_changed": {"blocked": lambda v: isinstance(v, bool)},
     "gate_trusted": {
-        "origin": lambda v: v in ("project", "finding"),
+        "origin": lambda v: v in ("project", "finding", "user"),
         "finding": _opt(lambda v: isinstance(v, str) and bool(_FINDING.fullmatch(v))),
         "replay": lambda v: v in (None, "reproduced", "none"),
         "replayed": _count,
@@ -178,6 +195,20 @@ _FIELDS = {
         "round": lambda v: _count(v) and v >= 1,
         "findings": lambda v: isinstance(v, list),
     },
+    "asks_blocked": {
+        "reason": lambda v: v in ASKS_REASONS,
+        "items": _items,
+        "attempt": _count,
+        "blocked": lambda v: isinstance(v, bool),
+    },
+    "asks_caught": {"items": _items, "runs_to_pass": _count},
+    "asks_escaped": {"reason": lambda v: v in ("cap", "unchanged", "missing"), "items": _items},
+    "prompt_repeat": {
+        "intent": lambda v: _text(v) and split_intent(v) is not None,
+        "key": lambda v: isinstance(v, str) and bool(_FINDING.fullmatch(v)),
+        "seen": _count,
+        "sessions": _count,
+    },
 }
 _REQUIRED = {
     "notice": ("tool_use_id",),
@@ -189,6 +220,10 @@ _REQUIRED = {
     "gate_changed": ("project", "gate"),
     "gate_trusted": ("project", "gate"),
     "review": ("kind", "reviewer", "intent", "findings"),
+    "asks_blocked": ("reason", "stop_seq"),
+    "asks_caught": ("stop_seq",),
+    "asks_escaped": ("reason", "stop_seq"),
+    "prompt_repeat": ("intent", "key"),
 }
 
 
@@ -211,6 +246,8 @@ def _findings(value: list) -> list[dict]:
         entry = {"key": key, "severity": severity}
         if storable(text):
             entry["text"] = text
+        if item.get("auto") is True:
+            entry["auto"] = True
         out.append(entry)
     return out
 
@@ -242,6 +279,13 @@ def clean(obj: object) -> dict | None:
         # The instruction id must split back into the same three parts (no `:` in the
         # agent or the prompt id).
         if None in parts or split_intent(intent_id(*parts)) != parts:
+            return None
+    if name in STOP_EVENTS or name == "gate_trusted":
+        # A report gate (user:<id>) belongs to no project; every other gate to one.
+        user = event.get("gate", "").startswith(USER_GATE)
+        if user:
+            event["project"] = None
+        elif event.get("project") is None:
             return None
     if not all(key in event for key in _REQUIRED[name]):
         return None
@@ -295,13 +339,15 @@ def order_key(event: dict) -> tuple:
     `(ts, event_id)`, reviews by `(intent_ts, ts, event_id)`. Events of different kinds
     are never compared for a state, so their relative order only has to be fixed."""
     name = event["event"]
-    if name in STOP_EVENTS:
+    if name in STOP_EVENTS or name in ASKS_EVENTS:
         group = (0, event["agent"], event["session_id"], event["prompt_id"])
         return (*group, event.get("stop_seq", 0), event.get("event_seq", 0), event["event_id"])
     if name == "notice":
         return (1, event["ts"], "", "", 0, 0, event["event_id"])
     if name == "gate_trusted":
         return (2, event["ts"], "", "", 0, 0, event["event_id"])
+    if name == "prompt_repeat":
+        return (4, event["ts"], "", "", 0, 0, event["event_id"])
     return (3, event["intent_ts"], event["ts"], "", 0, 0, event["event_id"])
 
 

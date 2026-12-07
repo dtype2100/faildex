@@ -5,6 +5,8 @@ New nodes (no raw text in any of them):
     Intent       id = "<agent>:<conversation id>:<prompt id>"  an instruction that failed
     LoopStyle    id = in / on / out / unknown                  how the person worked
     Gate         id = "<project hash>:<gate id>"               a deterministic check
+                 id = "user:<id>"                              a report gate (no project)
+                 id = "builtin:asks"                           the requirement-list check
     GateFailure  id = "<intent>:<gate key>"                    that gate failing in that instruction
     AgentReview  id = "<intent>:agent:<reviewer>:<round>"      an agent review that raised findings
     HumanReview  id = "<intent>:human:<event id>"              a person's review that did
@@ -17,6 +19,12 @@ Relationships:
     (GateFailure)-[:OF]->(Gate)  (GateFailure)-[:FOR]->(Intent)  (GateFailure)-[:FAILED_WITH]->(ErrorSig)
     (AgentReview|HumanReview)-[:REVIEWS]->(Intent)  -[:BY]->(Reviewer)  -[:RAISED]->(Finding)
     (Finding)-[:PROMOTED_TO]->(Gate)
+
+The requirement-list events (`asks_blocked`, `asks_caught`, `asks_escaped`) are the Stop
+events of the built-in gate `builtin:asks`: they make its gate failures as `gate_failed`,
+`gate_caught` and `gate_escaped` make a gate's, the reason a block gave as the signature
+(kind `asks`). A report gate's events carry `project` null and make the gate `user:<id>`.
+`prompt_repeat` makes no node.
 
 Only failures make nodes: an instruction gets an Intent only with a failed call, a
 `gate_failed` or a `review`. A gate that only passed, a review without findings and an
@@ -35,6 +43,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 
 from faildex.eventlog import (
+    ASKS_EVENTS,
     SEVERITIES,
     STOP_EVENTS,
     intent_id,
@@ -310,8 +319,23 @@ MERGE (f)-[:FAILED_WITH]->(e)
 """
 
 
+ASKS_GATE = "builtin:asks"
+# A requirement-list event as the gate event it counts as.
+_AS_GATE = {"asks_blocked": "gate_failed", "asks_caught": "gate_caught", "asks_escaped": "gate_escaped"}
+
+
 def _gate_key(event: dict) -> str:
+    if event["event"] in ASKS_EVENTS:
+        return ASKS_GATE
+    if event.get("project") is None:  # a report gate: user:<id>
+        return event["gate"]
     return f"{event['project']}:{event['gate']}"
+
+
+def _kind(event: dict) -> str:
+    """The gate event an event counts as: itself, or for a requirement-list event the
+    gate event it stands for."""
+    return _AS_GATE.get(event["event"], event["event"])
 
 
 def project_events(events: list[dict]) -> dict:
@@ -342,7 +366,7 @@ def project_events(events: list[dict]) -> dict:
         if mode and (entry[2] is None or rank < entry[2]):
             entry[1], entry[2] = mode, rank
     failing = {
-        _event_intent(e) for e in events if e["event"] in ("gate_failed", "review")
+        _event_intent(e) for e in events if _kind(e) in ("gate_failed", "review")
     }
     known = {iid: (entry[0], entry[1]) for iid, entry in seen.items()}
     intents = {iid: known[iid] for iid in failing if iid}
@@ -350,18 +374,22 @@ def project_events(events: list[dict]) -> dict:
     # Gates: made by a failure or a trust.
     gate_events: dict[str, list] = defaultdict(list)
     for event in events:
-        if event["event"] in ("gate_failed", "gate_trusted"):
+        if _kind(event) in ("gate_failed", "gate_trusted"):
             gate_events[_gate_key(event)].append(event)
     for key, found in gate_events.items():
         trusts = [e for e in found if e["event"] == "gate_trusted"]  # (ts, event_id) order
-        fails = sorted((e for e in found if e["event"] == "gate_failed"),
+        fails = sorted((e for e in found if _kind(e) == "gate_failed"),
                        key=lambda e: (e["ts"], e["event_id"]))
         props = {
             "id": key,
-            "project": found[0]["project"],
-            "name": found[0]["gate"],
+            "project": found[0].get("project"),
+            "name": found[0].get("gate", key),
             "first_seen": min(e["ts"] for e in found),
         }
+        if key == ASKS_GATE:
+            props |= {"kind": "builtin", "origin": "builtin"}
+        elif props["project"] is None:
+            props["kind"] = "report"
         if trusts:
             last = trusts[-1]
             props |= {
@@ -371,23 +399,23 @@ def project_events(events: list[dict]) -> dict:
                 "trusted_at": last["ts"],
                 "replay": last.get("replay"),
             }
-        elif fails:
+        elif fails and key != ASKS_GATE:
             props |= {"origin": fails[-1].get("origin"), "finding": fails[-1].get("finding")}
         nodes["Gate"][key] = {k: v for k, v in props.items() if v is not None}
 
     # Gate failures: one per (instruction, gate), from its Stop events in Stop order.
     stops: dict[tuple, list] = defaultdict(list)
     for event in events:
-        if event["event"] in ("gate_failed", "gate_caught", "gate_escaped"):
+        if _kind(event) in ("gate_failed", "gate_caught", "gate_escaped"):
             stops[(_event_intent(event), _gate_key(event))].append(event)
     for (iid, key), found in stops.items():
         found.sort(key=lambda e: (e.get("stop_seq", 0), e.get("event_seq", 0), e["event_id"]))
-        fails = [e for e in found if e["event"] == "gate_failed"]
+        fails = [e for e in found if _kind(e) == "gate_failed"]
         if not fails:
             continue
         first, last = fails[0], found[-1]
         status = {"gate_failed": "pending", "gate_caught": "caught", "gate_escaped": "escaped"}[
-            last["event"]
+            _kind(last)
         ]
         gid = f"{iid}:{key}"
         props = {
@@ -409,7 +437,10 @@ def project_events(events: list[dict]) -> dict:
         links |= {("OF", "GateFailure", gid, "Gate", key), ("FOR", "GateFailure", gid, "Intent", iid)}
         kinds: dict[str, str] = {}
         for e in fails:
-            kinds.setdefault(e["sig"], e.get("sig_kind", "text"))
+            if e["event"] == "asks_blocked":
+                kinds.setdefault(e["reason"], "asks")
+            else:
+                kinds.setdefault(e["sig"], e.get("sig_kind", "text"))
         sigs += [(gid, sig, kind) for sig, kind in kinds.items()]
 
     # Reviews, reviewers and findings, in (intent_ts, ts, event_id) order.
