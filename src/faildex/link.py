@@ -1469,9 +1469,14 @@ def check(rules: Path, home: Path | None = None, program: str = "faildex") -> li
 def render(steps: list[Step], home: Path | None = None) -> str:
     home = home or Path.home()
 
+    import re
+
+    # The home only as a whole path or its start: never `/x/foo` inside `/x/foo-grok`.
+    at_home = re.compile(r"(?<![\w./\\-])" + re.escape(str(home)) + r"(?=[\\/]|$|[^\w.-])")
+
     def short(p: Path) -> str:
         s = str(p)
-        return "~" + s[len(str(home)) :] if s.startswith(str(home)) else s
+        return "~" + s[len(str(home)) :] if p == home or p.is_relative_to(home) else s
 
     from faildex.i18n import CATALOG, DEFAULT, pad, t
 
@@ -1485,7 +1490,7 @@ def render(steps: list[Step], home: Path | None = None) -> str:
     rows = []
     for step in steps:
         note = t(notes[step.note]) if step.note in notes else step.note
-        note = note.replace(str(home), "~")
+        note = at_home.sub("~", note)
         rows.append(
             f"{pad(step.agent, 12)} {pad(word('link.what', step.what), 6)} "
             f"{pad(word('link.status', step.status), 14)} {short(step.where)}"

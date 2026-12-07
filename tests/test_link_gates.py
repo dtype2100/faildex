@@ -9,6 +9,7 @@ Every test works in a temporary home; none touches the real one.
 """
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -243,3 +244,46 @@ def test_a_record_from_before_gates_and_grok_still_works(home, tmp_path):
     assert "grok" in _record(home) and "gates" not in _record(home)
     unlink(rules, home)
     assert not (home / ".grok" / "rules").exists()
+
+
+def test_no_gates_keeps_another_tool_s_stop_hook(home, tmp_path):
+    path = _settings(home)
+    path.parent.mkdir()
+    path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [OTHER]}]}}))
+    rules = tmp_path / "rules.md"
+    link(rules, home)
+    link(rules, home, gates=False)
+    assert _hooks(home)["Stop"] == [{"hooks": [OTHER]}]
+    assert _ours(home) == {**NO_GATES, "Stop": []}
+
+
+def test_remove_with_only_the_gate_hooks_there(home, tmp_path):
+    """A settings file holding link's gate hooks and nothing after a failure."""
+    rules = tmp_path / "rules.md"
+    link(rules, home)
+    data = json.loads(_settings(home).read_text())
+    for event in ("PostToolUseFailure", "PostToolBatch"):
+        data["hooks"].pop(event)
+    data["hooks"]["Stop"].insert(0, {"hooks": [OTHER]})
+    _settings(home).write_text(json.dumps(data))
+    unlink(rules, home)
+    assert _hooks(home) == {"Stop": [{"hooks": [OTHER]}]}
+
+
+def test_paths_are_shortened_only_inside_the_home(tmp_path):
+    from faildex.link import Step, render
+
+    home = tmp_path / "foo"
+    sibling = tmp_path / "foo-grok" / "rules" / "faildex-rules.md"
+    inside = home / ".grok" / "rules" / "faildex-rules.md"
+    out = render(
+        [
+            Step("Grok", "linked", sibling, f"-> {home / 'rules.md'}"),
+            Step("Grok", "linked", inside, f"-> {sibling}"),
+        ],
+        home,
+    )
+    first, second = out.splitlines()
+    assert str(sibling) in first and "~-grok" not in out
+    assert f"(-> ~{os.sep}rules.md)" in first
+    assert "~" + str(inside)[len(str(home)) :] in second and f"-> {sibling}" in second
