@@ -74,12 +74,13 @@ ERROR = "error"
 
 # For reports written in Korean: the first line that is not empty (a byte order mark,
 # white space, '#', '*' and '>' aside) starts with 핵심요약, and three lines that are not
-# empty follow it before the next heading (a line starting with '#') or table line ('|').
-# A line of white space only (also NBSP, ideographic space or a Windows line end) is blank;
+# empty follow it before the next Markdown heading (1 to 6 '#' and white space, as in
+# "## 작업내용") or table line ('|'). A line such as "#83 merged" is not a heading. A line
+# of white space only (also NBSP, ideographic space or a Windows line end) is blank;
 # blank lines are allowed before and between the three.
 STARTER_PATTERN = (
-    r"\A\ufeff?\s*(?:[#*>][^\S\n]*)*핵심[^\S\n]*요약[^\n]*\n"
-    r"(?:[^\S\n]*\n)*(?:[^\S\n]*[^\s#|][^\n]*(?:\n(?:[^\S\n]*\n)*|\Z)){3}"
+    r"\A\ufeff?\s*(?:[#*>][^\S\n]*)*핵심[^\S\n]*요약[^\n]*\n(?:[^\S\n]*\n)*"
+    r"(?:[^\S\n]*(?!#{1,6}\s)[^\s|][^\n]*(?:\n(?:[^\S\n]*\n)*|\Z)){3}"
 )
 STARTER_HEAD_CHARS = 1500
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from eventfix import (
     caught,
+    escaped,
     event,
     failed,
     intent,
@@ -227,6 +228,44 @@ def test_asks_and_repeat_events_are_read():
     assert clean({**_events()[10], "key": "not-a-key"}) is None
 
 
+def test_exempt_closes_a_report_gate_and_the_asks_check_as_escaped(tmp_path):
+    """Contract N (#82 H4): a question or plan mode that ends the instruction closes what is
+    still pending with reason exempt; the graph counts it as escaped. A project gate does
+    not take exempt."""
+    lines = [
+        report_failed(1, ts(1), "q7", 1, 1),
+        report_escaped(2, ts(2), "q7", 2, "exempt"),
+        asks(
+            "asks_blocked",
+            3,
+            ts(1),
+            "q8",
+            1,
+            reason="asks_open",
+            items=["R1"],
+            attempt=1,
+            blocked=True,
+        ),
+        asks("asks_escaped", 4, ts(2), "q8", 2, reason="exempt", items=["R1"]),
+        failed(5, ts(1), "q9", 1, 1),
+        escaped(6, ts(2), "q9", 2, "exempt"),
+    ]
+    assert clean(lines[1])["reason"] == "exempt" and clean(lines[3])["reason"] == "exempt"
+    assert clean(lines[5]) is None
+    assert clean(escaped(6, ts(2), "q9", 2, "cap"))["reason"] == "cap"
+    assert clean(asks("asks_escaped", 7, ts(2), "q8", 2, reason="exempted")) is None
+    events = read_events(write(tmp_path / "e.jsonl", lines))
+    assert [e["event"] for e in events].count("gate_escaped") == 1
+    failures = project_events(events)["nodes"]["GateFailure"]
+    status = {gid: f["status"] for gid, f in failures.items()}
+    assert status[f"{intent('q7')}:{REPORT}"] == "escaped"
+    assert status[f"{intent('q8')}:builtin:asks"] == "escaped"
+    # the project gate's exempt line was dropped: its failure stays pending
+    assert {k: v for k, v in status.items() if "q9" in k} == {
+        f"{intent('q9')}:a1b2c3d4e5f6:readme-ko": "pending"
+    }
+
+
 def test_a_findings_auto_mark_is_kept():
     line = review(1, ts(1), "q1", "human", "user", [(FINDING, "x", "correction")])
     line["findings"][0]["auto"] = True
@@ -354,6 +393,34 @@ def test_confirmed_counts_sentence_keys_not_finding_keys(tmp_path, capsys):
     assert "repeated requests: 1, confirmed: 2" in capsys.readouterr().out
     (Path.home() / ".faildex" / "repeat.json").write_text("{damaged", encoding="utf-8")
     assert main(argv) == 0
+    assert "repeated requests: 1, confirmed: 0" in capsys.readouterr().out
+
+
+def test_repeat_json_is_read_as_repeat_settings_reads_it():
+    """Review r1 of #83: a byte order mark is skipped; a file nested too deep or over 1 MiB
+    counts 0 and does not stop the command."""
+    from faildex.intents import REPEAT_LIMIT, confirmed_requests
+
+    path = Path.home() / ".faildex" / "repeat.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    good = json.dumps({"ignore": [], "confirmed": {KEY: FINDING}})
+    path.write_bytes(good.encode("utf-8-sig"))
+    assert confirmed_requests() == 1
+    path.write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+    assert confirmed_requests() == 0
+    path.write_text(good[:-1] + "," + '"pad": "' + "x" * REPEAT_LIMIT + '"}', encoding="utf-8")
+    assert path.stat().st_size > REPEAT_LIMIT and confirmed_requests() == 0
+
+
+def test_deeply_nested_repeat_json_does_not_stop_report_repeats(tmp_path, capsys):
+    path = Path.home() / ".faildex" / "repeat.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+    events = write(tmp_path / "events.jsonl", _events())
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store), "--events", str(events)]) == 0
+    capsys.readouterr()
+    assert main(["report", "--repeats", "--store", str(store), "--events", str(events)]) == 0
     assert "repeated requests: 1, confirmed: 0" in capsys.readouterr().out
 
 

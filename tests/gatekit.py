@@ -52,7 +52,7 @@ sys.exit(int(outcome) if outcome in "01" else 0)
 """
 # Each run waits for the next whole second and fails naming it: a run starts after the one
 # before it ended, so it names a later second, however long the runner waits in between.
-# The failure signatures differ (the second is spelled in letters, which signatures keep),
+# The failure signatures differ (the second is spelled in g-p, letters no hex mask hides),
 # so two runs always disagree, without the gate writing anything.
 CLOCK = """# gate: the outcome follows the clock
 import sys
@@ -61,7 +61,7 @@ import time
 slot = int(time.time())
 while int(time.time()) <= slot:
     time.sleep(0.01)
-second = "".join("abcdefghij"[int(d)] for d in str(int(time.time())))
+second = "".join("ghijklmnop"[int(d)] for d in str(int(time.time())))
 print(f"AssertionError: the clock says {second}")
 sys.exit(1)
 """

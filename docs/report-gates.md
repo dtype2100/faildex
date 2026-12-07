@@ -40,7 +40,7 @@ leaves the file as it is when it is there already:
   "gates": [
     {
       "id": "summary-first",
-      "pattern": "\\A\\ufeff?\\s*(?:[#*>][^\\S\\n]*)*핵심[^\\S\\n]*요약[^\\n]*\\n(?:[^\\S\\n]*\\n)*(?:[^\\S\\n]*[^\\s#|][^\\n]*(?:\\n(?:[^\\S\\n]*\\n)*|\\Z)){3}",
+      "pattern": "\\A\\ufeff?\\s*(?:[#*>][^\\S\\n]*)*핵심[^\\S\\n]*요약[^\\n]*\\n(?:[^\\S\\n]*\\n)*(?:[^\\S\\n]*(?!#{1,6}\\s)[^\\s|][^\\n]*(?:\\n(?:[^\\S\\n]*\\n)*|\\Z)){3}",
       "flags": [],
       "scope": "head",
       "head_chars": 1500,
@@ -54,12 +54,14 @@ leaves the file as it is when it is there already:
 **`summary-first` is for reports written in Korean.** It passes when the first line that
 is not empty (a byte order mark, leading white space, `#`, `*` and `>` aside) starts with
 핵심요약 ("key summary", with or without a space) and three lines that are not empty follow
-it before the next heading (a line starting with `#`) or table line (starting with `|`),
-with or without blank lines between them, the third starting within the first 1,500
-characters. A line of white space only, no-break and ideographic spaces included, is
-blank. A summary in the middle of the report, or a summary with fewer than three lines
-before the first heading or table, fails: a one-line summary followed by `## 작업내용`
-does. If you work in another language, change the pattern or remove the gate.
+it before the next Markdown heading (1 to 6 `#` and a space, such as `## 작업내용`) or
+table line (starting with `|`), with or without blank lines between them, the third
+starting within the first 1,500 characters. A line such as `#83 merged` is not a
+heading: it counts as a summary line. A line of white space only, no-break and
+ideographic spaces included, is blank. A summary in the middle of the report, or a
+summary with fewer than three lines before the first heading or table, fails: a one-line
+summary followed by `## 작업내용` does. If you work in another language, change the
+pattern or remove the gate.
 
 Each gate has these keys. Any other key, a repeated `id`, or one bad value makes the
 whole file invalid: then no report gate is checked, and `faildex gate list --report` says
@@ -78,9 +80,10 @@ why.
 | `finding` | optional: the key of the finding this gate answers (16 hexadecimal characters). When the same correction comes back although this gate exists, the repeat notice says the gate has a gap |
 
 `faildex gate check --report --message-file FILE` checks the text of a file (UTF-8, a
-byte order mark at its start ignored) as if it were the agent's answer, against every gate trusted or not, and prints each verdict. It
-exits 0 when no gate failed and 1 when one did; use it to try a pattern before you trust
-it. Gates that are not trusted are marked: the Stop hook skips them.
+byte order mark at its start ignored) as if it were the agent's answer, against every
+gate trusted or not, and prints each verdict. It exits 0 when no gate failed and 1 when
+one did; use it to try a pattern before you trust it. Gates that are not trusted are
+marked: the Stop hook skips them.
 
 ## Trust
 
