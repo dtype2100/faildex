@@ -849,6 +849,40 @@ def _carried(groups: list) -> list[str] | None:
     return found[0] if found else None
 
 
+def _allow(data: dict, wanted: Iterable[str], owned: list[str]) -> list[str] | None:
+    """Bring `permissions.allow` of `data` to the rules link wants (`wanted`): a rule link
+    added before (`owned`) and no longer wanted goes; a wanted rule missing is added at
+    the end. A wanted rule already there that link did not add stays the user's. The
+    rules link owns afterwards; None, with `data` unchanged, when `permissions` or its
+    `allow` is not of the shape Claude Code reads."""
+    wanted = list(dict.fromkeys(wanted))
+    perms = data.get("permissions", {})
+    if not isinstance(perms, dict):
+        return None
+    rules = perms.get("allow", [])
+    if not isinstance(rules, list):
+        return None
+    kept = [rule for rule in rules if not (rule in owned and rule not in wanted)]
+    mine = []
+    for rule in wanted:
+        if rule not in kept:
+            kept.append(rule)
+            mine.append(rule)
+        elif rule in owned:
+            mine.append(rule)
+    if kept != rules:
+        perms = dict(perms)
+        if kept:
+            perms["allow"] = kept
+        else:
+            perms.pop("allow", None)
+        if perms:
+            data["permissions"] = perms
+        else:
+            data.pop("permissions", None)
+    return mine
+
+
 def configure_claude(
     path: Path,
     remove: bool,
@@ -860,6 +894,9 @@ def configure_claude(
     made: list | None = None,
     events: Iterable[str] = (),
     gone: Iterable[str] = (),
+    allow: Iterable[str] = (),
+    allow_owned: Iterable[str] = (),
+    allow_made: list | None = None,
 ) -> tuple[str, str]:
     """Put faildex's hook under PostToolUseFailure in Claude Code's settings.json, or take
     it out of PostToolUseFailure and PreToolUse. Return (status, note). The hook starts
@@ -881,6 +918,12 @@ def configure_claude(
     `events` (of CLAUDE_TIMEOUTS) get faildex's hook too, and the link hooks under each
     of `gone` go (`_events`), in the same write. Taking hooks out takes the link hooks
     under every one of CLAUDE_TIMEOUTS as well.
+
+    `allow` are the permission rules link wants in `permissions.allow` (the requirement
+    list folder, K9), in the same write; `allow_owned` are those an earlier link added.
+    Taking hooks out, or a rule no longer wanted, takes out only rules link added; one
+    the user wrote stays theirs. After a write, or when nothing changes, `allow_made`
+    gets the rules link owns now (`_allow`).
     """
     if path.is_symlink():
         return "skipped", "settings.json is a symlink; left alone"
@@ -958,7 +1001,17 @@ def configure_claude(
             found.extend(left)
         if not hooks and "hooks" not in original:
             data.pop("hooks")
+        owned_rules = list(allow_owned)
+        mine = _allow(data, () if remove else allow, owned_rules)
+        if mine is None:  # permissions not as Claude Code reads them: left as they are
+            mine = owned_rules
+
+        def made_rules() -> None:
+            if allow_made is not None:
+                allow_made[:] = mine
+
         if data == original:
+            made_rules()
             return ("absent" if remove else "already"), ""
         if _read_only(path):
             return "skipped", "settings.json is read-only; left alone"
@@ -969,6 +1022,7 @@ def configure_claude(
         if path.exists():
             _backup(path, made)
         write(path, body)
+        made_rules()
         if remove:
             return "removed", ""
         return (

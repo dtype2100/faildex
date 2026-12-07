@@ -665,6 +665,36 @@ def _is_copy(target: Path, rules: Path) -> bool:
         return False
 
 
+ALLOW_KEY = "claude_allow"  # in ~/.faildex-link.json: the permission rules link added
+_RULE_UNSAFE = re.compile(r"[*?\[\]\\\n\r]")
+
+
+def _rule_path(path: str) -> str | None:
+    """`path` as an absolute Claude Code rule path (`//…`, contract K9): POSIX form, a
+    Windows drive as `/c/…`, as Claude Code normalizes paths before matching. None for a
+    path a gitignore pattern cannot spell as it is (glob characters, a network path)."""
+    text = path.replace("\\", "/")
+    drive = re.match(r"([A-Za-z]):/(.*)\Z", text, re.DOTALL)
+    if drive:
+        text = f"/{drive.group(1).lower()}/{drive.group(2)}"
+    if not text.startswith("/") or text.startswith("//") or _RULE_UNSAFE.search(text):
+        return None
+    return "/" + text.rstrip("/") + "/**"
+
+
+def asks_rules(home: Path) -> list[str]:
+    """The permission rules that let Claude Code read and write the requirement lists
+    (`~/.faildex/asks`, asks.py) without asking: Edit (which covers Write) and Read, on
+    the folder as the hook names it and, when a symlink leads there, as it resolves too
+    (an allow rule holds only when both match)."""
+    from faildex import asks, repeat
+
+    folder = repeat.faildex_home(home) / asks.ASKS_DIR
+    named, resolved = _rule_path(str(folder)), _rule_path(os.path.realpath(folder))
+    paths = dict.fromkeys(path for path in (named, resolved) if path)
+    return [f"{tool}({path})" for path in paths for tool in ("Edit", "Read")]
+
+
 def _claude_hook(
     home: Path,
     remove: bool,
@@ -676,10 +706,13 @@ def _claude_hook(
     found: list | None = None,
     made: list | None = None,
     gates: bool = True,
+    allow_made: list | None = None,
 ) -> Step:
     """faildex's PostToolUseFailure hook in ~/.claude/settings.json (`configure_claude`),
     with its PostToolBatch hook and, with `gates`, its UserPromptSubmit and Stop hooks
-    (without, link's own hooks there go); the file itself stays, whatever is left in it."""
+    and the rules that let the agent write its requirement list (`asks_rules`; without
+    `gates`, link's own hooks and rules there go); the file itself stays, whatever is
+    left in it. `allow_made` gets the rules link owns afterwards."""
     from faildex.agent_hooks import BATCH_EVENT, GATE_EVENTS, configure_claude
 
     settings = home / ".claude" / "settings.json"
@@ -699,6 +732,9 @@ def _claude_hook(
         made=made,
         events=[BATCH_EVENT[0]] + (names if gates else []),
         gone=[] if gates else names,
+        allow=asks_rules(home) if gates and not remove else (),
+        allow_owned=(owned or {}).get(ALLOW_KEY, []),
+        allow_made=allow_made,
     )
     return Step("Claude Code", status, settings, note, "hooks")
 
@@ -857,10 +893,17 @@ def link(
     steps.append(
         _install_skill("Claude Code", home / ".claude" / "skills" / "faildex", dry_run, home)
     )
+    allowed = list((owned or {}).get(ALLOW_KEY, []))  # what link owns, until a write says
     if "claude" in off:
         found = []
         step = _claude_hook(
-            home, True, dry_run, owned, found=found, made=made.setdefault(HOOK_FILES[0], [])
+            home,
+            True,
+            dry_run,
+            owned,
+            found=found,
+            made=made.setdefault(HOOK_FILES[0], []),
+            allow_made=allowed,
         )
         steps.append(_off(step, CLAUDE_OFF))
         steps += _left("Claude Code", step.where, found, program)
@@ -870,13 +913,14 @@ def link(
             home,
             False,
             dry_run,
-            None,
+            owned,
             program,
             adopt,
             refresh_every,
             found,
             made=made.setdefault(HOOK_FILES[0], []),
             gates=not gates_off,
+            allow_made=allowed,
         )
         steps.append(step)
         steps += _left("Claude Code", step.where, found, program)
@@ -1021,6 +1065,8 @@ def link(
             record["gates"] = False
         if grok_entry:
             record["grok"] = _grok_record(grok_entry)
+        if allowed:
+            record[ALLOW_KEY] = allowed
         state = home / ".faildex-link.json"
         try:
             state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -1142,7 +1188,8 @@ def unlink(
             steps.append(Step("Claude Code", "skipped", claude, _claude_md_note(claude)))
 
     found = []
-    step = _claude_hook(home, True, dry_run, owned, found=found)
+    allowed = list((owned or {}).get(ALLOW_KEY, []))
+    step = _claude_hook(home, True, dry_run, owned, found=found, allow_made=allowed)
     steps.append(step)
     steps += _left("Claude Code", step.where, found, program)
     if not dry_run and step.status != "skipped" and not step.where.is_symlink():
@@ -1187,7 +1234,7 @@ def unlink(
                     folder.rmdir()
                 except OSError:
                     pass  # A user file added after link keeps its containing folders.
-        _keep_skipped(home, owned, steps, grok_kept)
+        _keep_skipped(home, owned, steps, grok_kept, allowed)
     return steps
 
 
@@ -1316,11 +1363,14 @@ def _what_is_left(agent: str, path: Path) -> list[Step]:
     return steps
 
 
-def _keep_skipped(home: Path, owned: dict, steps: list[Step], grok: list | None = None) -> None:
+def _keep_skipped(
+    home: Path, owned: dict, steps: list[Step], grok: list | None = None, allowed: list | None = None
+) -> None:
     """After --remove, the record keeps only what link made and could not take out (left
-    alone, say read-only), and the line end link added to CLAUDE.md when that was left
-    alone, so a later --remove can still clean them up; with nothing left, the record
-    goes. Backups are not tracked after --remove: they all stay."""
+    alone, say read-only), the line end link added to CLAUDE.md when that was left
+    alone, and the permission rules link added that are still in a settings file left
+    alone (`allowed`), so a later --remove can still clean them up; with nothing left,
+    the record goes. Backups are not tracked after --remove: they all stay."""
     state = home / ".faildex-link.json"
     skipped = set()
     claude_skipped = any(
@@ -1337,7 +1387,7 @@ def _keep_skipped(home: Path, owned: dict, steps: list[Step], grok: list | None 
     if _read_only(state):
         steps.append(Step("faildex", "skipped", state, RECORD_UNSAFE, "record"))
         return
-    if not skipped and not joined and not grok:
+    if not skipped and not joined and not grok and not allowed:
         try:
             state.unlink()
         except OSError:
@@ -1360,6 +1410,8 @@ def _keep_skipped(home: Path, owned: dict, steps: list[Step], grok: list | None 
         record["joined"] = joined
     if grok:
         record["grok"] = _grok_record(grok)
+    if allowed:
+        record[ALLOW_KEY] = allowed
     try:
         state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     except OSError:
