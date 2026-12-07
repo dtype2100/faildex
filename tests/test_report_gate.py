@@ -263,6 +263,17 @@ CASES = [
         False,
         None,
     ),
+    # review r2 of #83 (p3): only a Markdown heading ('#' x 1-6 and white space) ends it
+    ("issue numbers", "핵심요약\n#83 머지했다\n#84 열었다\n#85 남았다\n\n" + PAD, True, rg.MATCHED),
+    (
+        "an issue number between bullets",
+        "핵심요약\n- 고쳤다\n#83 PR 열었다\n- 남았다\n\n" + PAD,
+        True,
+        rg.MATCHED,
+    ),
+    ("seven #", "핵심요약\n1. 고침\n2. 확인\n####### 셋째\n\n" + PAD, True, rg.MATCHED),
+    ("an empty heading", "핵심요약\n1. 고침\n2. 확인\n##\n3. 남음\n" + PAD, False, None),
+    ("a heading after a tab", "핵심요약\n1. 고침\n2. 확인\n#\t남은 일\n3.\n" + PAD, False, None),
     (
         "three lines then a table",
         "핵심요약\n1. 고침\n2. 확인\n3. 남음\n\n| 항목 | 결과 |\n|---|---|\n" + PAD,
@@ -620,6 +631,17 @@ def test_check_reads_a_message_file_with_a_byte_order_mark(capsys, monkeypatch, 
     answer.write_bytes(("핵심요약\r\n" + SUMMARY + PAD).encode("utf-8-sig"))
     code, out = _run(capsys, "check", "--report", "--message-file", str(answer))
     assert code == 0 and "summary-first: pass" in out
+
+
+def test_check_strips_the_byte_order_mark_for_any_pattern(capsys, monkeypatch, tmp_path):
+    """Review r1 of #83 (agy): the starter pattern allows a BOM itself; a pattern that does
+    not shows that the command, not the pattern, drops it."""
+    monkeypatch.chdir(tmp_path)
+    _write([_gate(id="plain", pattern=r"\A핵심요약", min_chars=0)])
+    answer = tmp_path / "bom.md"
+    answer.write_bytes("핵심요약\n1. a\n".encode("utf-8-sig"))
+    code, out = _run(capsys, "check", "--report", "--message-file", str(answer))
+    assert code == 0 and "plain: pass" in out
 
 
 def test_check_without_a_file_of_gates(capsys, monkeypatch, tmp_path):
