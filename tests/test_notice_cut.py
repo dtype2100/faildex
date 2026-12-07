@@ -183,3 +183,59 @@ def test_a_console_that_cannot_write_the_ellipsis_gets_three_dots(store, monkeyp
     console.flush()
     out = raw.getvalue().decode("ascii")
     assert f"`{shown_sig(error_signature(TEST_ERROR))[:-1]}...`" in out
+
+
+# `faildex rules --auto`: a tool argument error whose list of names is cut in the key ------
+
+FIELD_NAMES = ["page", "kind", "ref", "frame", "timeout", "modifiers"]
+
+
+def _field_error(names: list[str]) -> str:
+    listed = ", ".join(f"`{name}`" for name in names)
+    return f"invalid arguments for act: action: unknown field `action`, expected one of {listed}"
+
+
+def _auto_store(base: Path, lists: list[list[str]]) -> Path:
+    logs = base / "logs"
+    for n, names in enumerate(lists):
+        for name in ("a", "b", "c"):
+            claude(
+                logs / f"{name}{n}.jsonl",
+                f"sess-{name}{n}",
+                [tool("mcp__pages__act", _field_error(names), action="click")],
+                day=f"2026-11-2{n}",
+            )
+    out = base / "store"
+    assert main(["ingest", "--claude", str(logs), "--store", str(out)]) == 0
+    return out
+
+
+def test_the_auto_list_shows_a_cut_key_and_approves_the_key(tmp_path, capsys):
+    import re
+
+    key = error_signature(_field_error(FIELD_NAMES))
+    assert len(key) == MAX_SIG and shown_sig(key) != key
+    store = _auto_store(tmp_path, [FIELD_NAMES])
+    rules = tmp_path / "rules.md"
+    capsys.readouterr()
+    assert main(["rules", "--auto", "--store", str(store), "--to", str(rules)]) == 0
+    out = capsys.readouterr().out
+    assert f"fails with `{shown_sig(key)}`" in out and f"`{key}`" not in out
+    list_id = re.search(r"\(list ([0-9a-f]{8})\)", out).group(1)
+    argv = ["rules", "--auto", "--approve", "--expect", list_id, "--store", str(store)]
+    assert main([*argv, "--to", str(rules)]) == 0
+    written = rules.read_text(encoding="utf-8")
+    assert f"fails with `{key}`" in written and "…" not in written
+
+
+def test_a_conflict_on_a_cut_key_is_shown_to_its_last_whole_word(tmp_path, capsys):
+    """Two lists of names that the cut makes one key: a conflict, told as people read it."""
+    longer = [*FIELD_NAMES, "button"]
+    key = error_signature(_field_error(FIELD_NAMES))
+    assert error_signature(_field_error(longer)) == key
+    store = _auto_store(tmp_path, [FIELD_NAMES, longer])
+    capsys.readouterr()
+    main(["rules", "--auto", "--store", str(store), "--to", str(tmp_path / "rules.md")])
+    out = capsys.readouterr().out
+    conflicts = next(line for line in out.splitlines() if "`" + shown_sig(key) + "`" in line)
+    assert f"`{key}`" not in out and "conflict" in conflicts.lower()

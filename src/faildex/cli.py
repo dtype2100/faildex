@@ -253,7 +253,8 @@ def _auto_rules(args: argparse.Namespace) -> int:
     lines.append("")
     lines.append(t("auto.left_out", reasons=", ".join(reasons)))
     if picks.conflicts:
-        lines.append(t("auto.conflicts", sigs="; ".join(f"`{sig}`" for sig in picks.conflicts)))
+        shown = "; ".join(f"`{shown_sig(sig)}`" for sig in picks.conflicts)
+        lines.append(t("auto.conflicts", sigs=shown))
     if picks.picked:
         command = (
             f"faildex rules --auto --approve --expect {picks.list_id}{store_suffix}"
