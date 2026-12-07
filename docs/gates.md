@@ -367,7 +367,8 @@ key, how many earlier instructions, how many conversations) and tells the agent:
 
 Once the request has come in 3 or more instructions over 2 or more conversations, the
 note also asks the agent to ask you, once, whether to record it as a correction, and
-gives it the commands, words included: `faildex repeat confirm KEY --text "핵심요약"`. If
+gives it the commands, words included and single-quoted for the shell, so a backtick
+or `$` in them runs nothing: `faildex repeat confirm KEY --text '핵심요약'`. If
 you agree, the agent runs it: faildex makes `--text` normal again and records nothing
 unless it gives KEY (exit code 1 otherwise), as the index keeps no words and no
 conversation log is read again. Every instruction of that key gets a `review` event
@@ -395,7 +396,8 @@ or a command stopped at any point leaves nothing half done past the next run, an
 event ids come from what they are about, an event sent twice is loaded once. A
 `repeat.json` change stays in the outbox while an entry before it waits, so a replay
 never puts back what a later change took away. The hook waits at most 0.2 s for the
-lock and takes at most 1 s in all, apart from the gates' start; the index keeps at most
+lock and takes at most 1 s in all, apart from the gates' start: past that it begins
+nothing new (no replay step, no event, no clean-up), and what is left waits in the outbox; the index keeps at most
 20,000 lines (then the oldest go, down to 15,000). `faildex findings --scan-prompts [--days
 N]` fills the index from your Claude Code logs of the last N days (30 by default; not
 conversations run in a temporary folder) and lists the requests sent in two or more
@@ -415,9 +417,9 @@ At Stop the list is checked, and the first of these that holds blocks the report
 
 | Reason | When |
 |---|---|
-| `asks_missing` | No file, not JSON, or no items. It blocks once; still missing at the next Stop, the report goes (escaped, `missing`), as the session may not be allowed to write there |
+| `asks_missing` | No file, not JSON (or nested too deep), or no items. It blocks once per instruction; still missing at the next Stop, the report goes (escaped, `missing`), as the session may not be allowed to write there, and a missing list never blocks again in that instruction, whatever else blocks |
 | `asks_invalid` | Not 1 to 50 items each with a unique id `R1` to `R99`, a status of the four, a one-line `text` of at most 120 characters, and a `note` of at most 200 (required when narrowed or dropped) |
-| `asks_removed` | An id the list had at the first Stop of the instruction is gone |
+| `asks_removed` | An id the list had at the first Stop that found a list is gone (its ids in the right form count even when other fields were not) |
 | `asks_open` | An item is still `todo` |
 | `asks_silent` | An item narrowed or dropped that the report does not own up to: a line of the report must hold its id (`R2` is not `R20`) and one of `narrowed`, `dropped`, `skipped`, `omitted`, `reduced`, `줄임`, `줄였`, `줄여`, `축소`, `뺌`, `뺐`, `빼고`, `제외`, `생략` |
 
