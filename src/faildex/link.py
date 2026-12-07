@@ -47,7 +47,9 @@ PLUGIN = "faildex-rules"
 MCP_CONFIG = "mcp_config.json"
 # The agents faildex link gives a hook, as `faildex link --no-hooks` names them.
 HOOK_AGENTS = ("claude", "codex", "cursor")
-CLAUDE_OFF = "hooks off (faildex link --hooks turns them on): no notice after a failed tool call, no gates"
+CLAUDE_OFF = (
+    "hooks off (faildex link --hooks turns them on): no notice after a failed tool call, no gates"
+)
 SESSION_OFF = (
     "hooks off (faildex link --hooks turns them on): rules are not loaded at session start"
 )
@@ -160,7 +162,6 @@ MCP_OTHERS = "faildex's server taken out; the rest is yours (changed by you; lef
 MCP_INVALID = "not valid JSON; left alone"
 MANIFEST_KEPT = "kept while other plugin files stay, so --remove can run again"
 PLUGIN_READ_ONLY = "read-only; left alone"
-NOT_LINKS = "not made by faildex link; left alone"
 
 
 def _read_only(path: Path) -> bool:
@@ -221,6 +222,26 @@ def _grok_mine(owned: dict | None, target: Path) -> dict | None:
     return entry if entry and entry["path"] == str(target) else None
 
 
+def _grok_elsewhere(owned: dict | None, target: Path) -> dict | None:
+    """The record of what link made for Grok at another path (another $GROK_HOME, or one
+    not found this run), while something is still there: kept, so a later --remove under
+    that grok home can tell it."""
+    entry = (owned or {}).get("grok")
+    if not entry or entry["path"] == str(target):
+        return None
+    there = Path(entry["path"])
+    return entry if there.is_symlink() or there.exists() else None
+
+
+def _grok_entry(target: Path, mode: str, mine: dict | None, made_dir: bool, **more) -> dict:
+    """What link records of what it wrote at `target`: the path, how, and whether it made
+    the `rules` folder too (then --remove takes the folder out when nothing else is in it)."""
+    entry = {"path": str(target), "mode": mode, **more}
+    if made_dir or (mine or {}).get("made_dir") is True:
+        entry["made_dir"] = True
+    return entry
+
+
 def _link_grok(
     home: Path, rules: Path, dry_run: bool, owned: dict | None
 ) -> tuple[Step, dict | None]:
@@ -232,22 +253,22 @@ def _link_grok(
     grok = _grok_home(home)
     target = grok / "rules" / GROK_FILE
     mine = _grok_mine(owned, target)
+    other = _grok_elsewhere(owned, target)
     if not grok.is_dir():
-        return Step("Grok", "skipped", grok, GROK_ABSENT), None
+        return Step("Grok", "skipped", grok, GROK_ABSENT), other
     if _under_symlink(target.parent, grok):
-        return Step("Grok", "skipped", target, SYMLINK), mine
+        return Step("Grok", "skipped", target, SYMLINK), mine or other
     copy = None
     if target.is_symlink():
         if _resolved(target) == rules:
-            return Step("Grok", "already", target, f"-> {rules}"), {
-                "path": str(target),
-                "mode": "link",
-            }
+            return Step("Grok", "already", target, f"-> {rules}"), _grok_entry(
+                target, "link", mine, False
+            )
         if not (mine and mine["mode"] == "link"):
-            return Step("Grok", "skipped", target, SYMLINK), None
+            return Step("Grok", "skipped", target, SYMLINK), other
     elif target.exists():
         if not (mine and mine["mode"] == "copy"):
-            return Step("Grok", "skipped", target, REGULAR_FILE), None
+            return Step("Grok", "skipped", target, REGULAR_FILE), other
         try:
             if _digest(target.read_bytes()) != mine.get("hash"):
                 return Step("Grok", "skipped", target, CHANGED), mine
@@ -259,8 +280,11 @@ def _link_grok(
     if dry_run:
         status = "would update" if target.is_symlink() or copy else "would link"
         return Step("Grok", status, target, f"-> {rules}"), mine
+    made_dir = False
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.parent.is_dir():
+            target.parent.mkdir()
+            made_dir = True
         updating = target.is_symlink()
         if updating:
             target.unlink()
@@ -268,17 +292,21 @@ def _link_grok(
             try:
                 target.symlink_to(rules)
                 status = "updated" if updating else "linked"
-                return Step("Grok", status, target, f"-> {rules}"), {
-                    "path": str(target),
-                    "mode": "link",
-                }
+                return Step("Grok", status, target, f"-> {rules}"), _grok_entry(
+                    target, "link", mine, made_dir
+                )
             except OSError:
                 copy = _grok_copy(rules)
         target.write_bytes(copy)
-        entry = {"path": str(target), "mode": "copy", "hash": _digest(copy)}
+        entry = _grok_entry(target, "copy", mine, made_dir, hash=_digest(copy))
         return Step("Grok", "copied", target, GROK_COPY), entry
     except (OSError, UnicodeDecodeError):
-        return Step("Grok", "skipped", target, GROK_UNSAFE), mine
+        if made_dir:
+            try:
+                target.parent.rmdir()
+            except OSError:
+                pass
+        return Step("Grok", "skipped", target, GROK_UNSAFE), mine or other
 
 
 def _unlink_grok(
@@ -286,32 +314,40 @@ def _unlink_grok(
 ) -> tuple[Step, dict | None]:
     """Take out the rules link made for Grok: (the step, the record to keep, if any). A
     link to the rules file, or the one link recorded, goes; a copy goes only while it is
-    as link wrote it (its recorded digest). Anything else stays."""
+    as link wrote it (its recorded digest). Anything else stays. The `rules` folder goes
+    too when link made it and nothing else is in it. A record of another path that still
+    holds something is kept (`_grok_elsewhere`)."""
     grok = _grok_home(home)
     target = grok / "rules" / GROK_FILE
     mine = _grok_mine(owned, target)
+    other = _grok_elsewhere(owned, target)
     if not target.is_symlink() and not target.exists():
-        return Step("Grok", "absent", target), None
+        return Step("Grok", "absent", target), other
     if _under_symlink(target.parent, grok):
-        return Step("Grok", "skipped", target, SYMLINK), mine
+        return Step("Grok", "skipped", target, SYMLINK), mine or other
     if target.is_symlink():
         if not (_resolved(target) == rules or (mine and mine["mode"] == "link")):
-            return Step("Grok", "skipped", target, NOT_LINKS), None
+            return Step("Grok", "skipped", target, NOT_LINKS), other
     else:
         if not (mine and mine["mode"] == "copy"):
-            return Step("Grok", "skipped", target, NOT_LINKS), None
+            return Step("Grok", "skipped", target, NOT_LINKS), other
         try:
             if _digest(target.read_bytes()) != mine.get("hash"):
                 return Step("Grok", "skipped", target, CHANGED), mine
         except OSError:
             return Step("Grok", "skipped", target, GROK_UNSAFE), mine
     if dry_run:
-        return Step("Grok", "would remove", target), None
+        return Step("Grok", "would remove", target), other
     try:
         target.unlink()
     except OSError:
         return Step("Grok", "skipped", target, GROK_UNSAFE), mine
-    return Step("Grok", "removed", target), None
+    if mine and mine.get("made_dir") is True and not target.parent.is_symlink():
+        try:
+            target.parent.rmdir()  # only an empty folder goes
+        except OSError:
+            pass
+    return Step("Grok", "removed", target), other
 
 
 def _check_grok(home: Path, rules: Path) -> Step:
@@ -399,6 +435,7 @@ def _ownership(home: Path) -> dict[str, list[str]] | None:
         and isinstance(grok.get("path"), str)
         and grok.get("mode") in ("link", "copy")
         and (grok["mode"] == "link" or isinstance(grok.get("hash"), str))
+        and grok.get("made_dir", True) is True
     ):
         raise ValueError("invalid faildex link ownership file")
     # Former settings files are not link's to delete; each backup record is checked

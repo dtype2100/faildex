@@ -80,7 +80,7 @@ def test_a_link_is_made_and_recorded(home, rules, tmp_path):
     target = _target(home / ".grok")
     assert step.status == "linked" and step.where == target
     assert target.is_symlink() and target.resolve() == rules.resolve()
-    assert _record(home)["grok"] == {"path": str(target), "mode": "link"}
+    assert _record(home)["grok"] == {"path": str(target), "mode": "link", "made_dir": True}
     assert _grok(link(rules, home)).status == "already"
 
 
@@ -140,7 +140,12 @@ def test_without_links_a_copy_is_made_said_and_recorded(home, rules, monkeypatch
     assert step.status == "copied" and "copy" in step.note
     assert not target.is_symlink() and "- a rule" in target.read_text()
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
-    assert _record(home)["grok"] == {"path": str(target), "mode": "copy", "hash": digest}
+    assert _record(home)["grok"] == {
+        "path": str(target),
+        "mode": "copy",
+        "hash": digest,
+        "made_dir": True,
+    }
     # Approved rules reach the copy on the next link, while it is as link wrote it.
     rules.write_text(rules.read_text() + "- another rule\n")
     assert _grok(link(rules, home)).status == "copied"
@@ -215,3 +220,55 @@ def test_the_command_line_says_it(home, rules, tmp_path, capsys):
     assert "linked" in line and "faildex-rules.md" in line
     assert main(["--lang", "ko", "link", "--remove", "--rules", str(rules)]) == 0
     assert not _target(home / ".grok").is_symlink()
+
+
+def test_a_grok_record_outlives_a_run_that_finds_no_grok(home, rules, tmp_path, monkeypatch):
+    """A copy made under one $GROK_HOME stays removable after a link run without it
+    (review r1 P2-5): the record is kept while its file is still there."""
+    elsewhere = tmp_path / "grok-elsewhere"
+    elsewhere.mkdir()
+    _no_links(monkeypatch)
+    monkeypatch.setenv("GROK_HOME", str(elsewhere))
+    assert _grok(link(rules, home)).status == "copied"
+    entry = _record(home)["grok"]
+    monkeypatch.delenv("GROK_HOME")
+    assert _grok(link(rules, home)).status == "skipped"  # no ~/.grok
+    assert _record(home)["grok"] == entry
+    monkeypatch.setenv("GROK_HOME", str(elsewhere))
+    assert _grok(unlink(rules, home)).status == "removed"
+    assert not _target(elsewhere).exists()
+
+
+def test_a_grok_record_whose_file_is_gone_is_dropped(home, rules, tmp_path, monkeypatch):
+    elsewhere = tmp_path / "grok-elsewhere"
+    elsewhere.mkdir()
+    _no_links(monkeypatch)
+    monkeypatch.setenv("GROK_HOME", str(elsewhere))
+    link(rules, home)
+    _target(elsewhere).unlink()
+    monkeypatch.delenv("GROK_HOME")
+    link(rules, home)
+    assert "grok" not in _record(home)
+
+
+def test_remove_takes_out_the_rules_folder_link_made_when_empty(home, rules, monkeypatch):
+    (home / ".grok").mkdir()
+    _no_links(monkeypatch)
+    link(rules, home)
+    assert _record(home)["grok"]["made_dir"] is True
+    assert _grok(unlink(rules, home)).status == "removed"
+    assert not (home / ".grok" / "rules").exists() and (home / ".grok").is_dir()
+
+
+def test_a_rules_folder_that_was_there_or_holds_more_stays(home, rules, monkeypatch):
+    _no_links(monkeypatch)
+    (home / ".grok" / "rules").mkdir(parents=True)
+    link(rules, home)
+    assert "made_dir" not in _record(home)["grok"]
+    unlink(rules, home)
+    assert (home / ".grok" / "rules").is_dir()  # it was there before link
+    (home / ".grok" / "rules").rmdir()
+    link(rules, home)
+    (home / ".grok" / "rules" / "mine.md").write_text("x\n")
+    unlink(rules, home)
+    assert (home / ".grok" / "rules" / "mine.md").exists()
