@@ -819,7 +819,7 @@ def _report_check(chosen: list, message_file: Path) -> int:
     from faildex import reportgate as rg
 
     try:
-        answer = message_file.read_text(encoding="utf-8")
+        answer = message_file.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as err:
         print(t("err.prefix", message=t("gate.report.unreadable", path=message_file, error=err)))
         return 1

@@ -134,6 +134,8 @@ INVALID = [
     ("locale flag in the pattern", [_gate(pattern="(?L)a")], "pattern"),
     ("id with a trailing newline", [_gate(id="summary-first\n")], "id"),
     ("finding with a trailing newline", [_gate(finding="0123456789abcdef\n")], "finding"),
+    # review r2 (G4): a lone surrogate has no UTF-8, so it could not be hashed
+    ("pattern with a lone surrogate", [_gate(pattern="x\ud800")], "surrogate"),
 ]
 
 
@@ -227,6 +229,46 @@ CASES = [
     ("crlf", ("핵심요약\n\n" + SUMMARY + PAD).replace("\n", "\r\n"), True, rg.MATCHED),
     ("colon and blank line", "  **핵심 요약:**\n\n" + SUMMARY + PAD, True, rg.MATCHED),
     ("long lines", "# 핵심요약\n" + ("1. " + "a" * 120 + "\n") * 3 + PAD, True, rg.MATCHED),
+    # review r2 (G1): a byte order mark first, and lines of NBSP or ideographic space only
+    ("byte order mark", "\ufeff핵심요약\n" + SUMMARY + PAD, True, rg.MATCHED),
+    (
+        "nbsp and ideographic space lines",
+        "핵심요약\n\u00a0\n첫 줄\n\u3000\u3000\n둘째 줄\n \u00a0\r\n셋째 줄\n\n" + PAD,
+        True,
+        rg.MATCHED,
+    ),
+    ("ideographic space in the head", "# 핵심\u3000요약\n" + SUMMARY + PAD, True, rg.MATCHED),
+    (
+        "white space lines are not summary lines",
+        "핵심요약\n첫 줄\n\u00a0\n\u3000\n둘째 줄\n\n## 작업내용\n" + PAD,
+        False,
+        None,
+    ),
+    # review r2 (G2): the three lines come before the next heading or table
+    (
+        "one-line summary then a heading",
+        "핵심요약: 한 줄 요약\n\n## 작업내용\n" + PAD,
+        False,
+        None,
+    ),
+    (
+        "two lines then a heading",
+        "## 핵심요약\n1. 고침\n2. 확인\n### 남은 일\n3. 없음\n" + PAD,
+        False,
+        None,
+    ),
+    (
+        "two lines then a table",
+        "핵심요약\n1. 고침\n2. 확인\n\n| 항목 | 결과 |\n|---|---|\n| a | b |\n" + PAD,
+        False,
+        None,
+    ),
+    (
+        "three lines then a table",
+        "핵심요약\n1. 고침\n2. 확인\n3. 남음\n\n| 항목 | 결과 |\n|---|---|\n" + PAD,
+        True,
+        rg.MATCHED,
+    ),
 ]
 
 
@@ -331,6 +373,18 @@ def test_a_child_that_never_reads_is_stopped_without_a_thread_error(monkeypatch)
     (result,) = rg.check("a" * rg.ALL_CHARS, gates, deadline=time.monotonic() + 0.3)
     assert result.skipped and result.reason == rg.TIMEOUT_REASON
     assert raised == [] and threading.active_count() == before
+
+
+def test_a_lone_surrogate_in_a_pattern_neither_stops_load_nor_spec_hash():
+    _write([_gate(id="fine")])
+    (fine,) = rg.load(_home()).gates
+    rg.write_trust(_home(), [fine])
+    _write([_gate(id="fine", pattern="x\ud800"), _gate(id="other")])
+    loaded = rg.load(_home())
+    assert loaded.gates == [] and loaded.found
+    assert "gate fine" in loaded.error and "\\ud800" in loaded.error
+    odd = rg.ReportGate(id="odd", pattern="x\ud800", message="m")
+    assert len(rg.spec_hash(odd)) == 64 and rg.spec_hash(odd) != rg.spec_hash(fine)
 
 
 def test_an_answer_with_a_lone_surrogate_is_checked():
@@ -557,6 +611,15 @@ def test_check_exit_codes(capsys, monkeypatch, tmp_path):
     assert code == 1 and "none.md" in out
     code, out = _run(capsys, "check", "--report", "--message-file", str(bad), "other")
     assert code == 1 and "other" in out
+
+
+def test_check_reads_a_message_file_with_a_byte_order_mark(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _run(capsys, "init", "--report")
+    answer = tmp_path / "bom.md"
+    answer.write_bytes(("핵심요약\r\n" + SUMMARY + PAD).encode("utf-8-sig"))
+    code, out = _run(capsys, "check", "--report", "--message-file", str(answer))
+    assert code == 0 and "summary-first: pass" in out
 
 
 def test_check_without_a_file_of_gates(capsys, monkeypatch, tmp_path):

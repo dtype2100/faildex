@@ -40,7 +40,7 @@ leaves the file as it is when it is there already:
   "gates": [
     {
       "id": "summary-first",
-      "pattern": "\\A\\s*(?:[#*>][ \\t]*)*핵심[ \\t]*요약[^\\n]*\\n(?:[ \\t\\r]*\\n)*(?:[ \\t]*\\S[^\\n]*(?:\\n(?:[ \\t\\r]*\\n)*|\\Z)){3}",
+      "pattern": "\\A\\ufeff?\\s*(?:[#*>][^\\S\\n]*)*핵심[^\\S\\n]*요약[^\\n]*\\n(?:[^\\S\\n]*\\n)*(?:[^\\S\\n]*[^\\s#|][^\\n]*(?:\\n(?:[^\\S\\n]*\\n)*|\\Z)){3}",
       "flags": [],
       "scope": "head",
       "head_chars": 1500,
@@ -52,12 +52,14 @@ leaves the file as it is when it is there already:
 ```
 
 **`summary-first` is for reports written in Korean.** It passes when the first line that
-is not empty (leading white space, `#`, `*` and `>` aside) starts with 핵심요약 ("key
-summary", with or without a space) and at least three lines that are not empty follow it,
+is not empty (a byte order mark, leading white space, `#`, `*` and `>` aside) starts with
+핵심요약 ("key summary", with or without a space) and three lines that are not empty follow
+it before the next heading (a line starting with `#`) or table line (starting with `|`),
 with or without blank lines between them, the third starting within the first 1,500
-characters. A summary in the middle of the report, or a summary line with fewer than three
-lines after it, fails. If you work in another language, change the pattern or remove the
-gate.
+characters. A line of white space only, no-break and ideographic spaces included, is
+blank. A summary in the middle of the report, or a summary with fewer than three lines
+before the first heading or table, fails: a one-line summary followed by `## 작업내용`
+does. If you work in another language, change the pattern or remove the gate.
 
 Each gate has these keys. Any other key, a repeated `id`, or one bad value makes the
 whole file invalid: then no report gate is checked, and `faildex gate list --report` says
@@ -75,8 +77,8 @@ why.
 | `must` | `match` (default): the pattern must be found; `not_match`: it must not be |
 | `finding` | optional: the key of the finding this gate answers (16 hexadecimal characters). When the same correction comes back although this gate exists, the repeat notice says the gate has a gap |
 
-`faildex gate check --report --message-file FILE` checks the text of a file as if it
-were the agent's answer, against every gate trusted or not, and prints each verdict. It
+`faildex gate check --report --message-file FILE` checks the text of a file (UTF-8, a
+byte order mark at its start ignored) as if it were the agent's answer, against every gate trusted or not, and prints each verdict. It
 exits 0 when no gate failed and 1 when one did; use it to try a pattern before you trust
 it. Gates that are not trusted are marked: the Stop hook skips them.
 
@@ -108,8 +110,9 @@ None of them needs a git repository. `--json` lists the gates as JSON.
 
 - **A pattern sees only the form of the answer.** It can tell that the answer opens with
   a heading and three lines; it cannot tell whether those lines are a true summary. A
-  one-line summary followed by three paragraphs passes `summary-first`, and the agent can
-  satisfy it with empty words. What the answer says is still yours to judge.
+  one-line summary followed by three paragraphs without a heading between passes
+  `summary-first`, and the agent can satisfy it with empty words. What the answer says is
+  still yours to judge.
 - **A slow pattern is skipped, not trusted to finish.** All the gates of one check run in
   a separate Python process (`python -I`) that is stopped after 2 seconds, or sooner when
   the Stop hook has less time left. A gate that did not finish is skipped and blocks

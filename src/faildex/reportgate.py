@@ -72,12 +72,14 @@ PLAN = "plan mode"
 TIMEOUT_REASON = "timeout"
 ERROR = "error"
 
-# For reports written in Korean: the first line that is not empty (white space, '#', '*'
-# and '>' aside) starts with 핵심요약, and at least three lines that are not empty follow it,
-# blank lines (also with Windows line ends) allowed before and between them.
+# For reports written in Korean: the first line that is not empty (a byte order mark,
+# white space, '#', '*' and '>' aside) starts with 핵심요약, and three lines that are not
+# empty follow it before the next heading (a line starting with '#') or table line ('|').
+# A line of white space only (also NBSP, ideographic space or a Windows line end) is blank;
+# blank lines are allowed before and between the three.
 STARTER_PATTERN = (
-    r"\A\s*(?:[#*>][ \t]*)*핵심[ \t]*요약[^\n]*\n"
-    r"(?:[ \t\r]*\n)*(?:[ \t]*\S[^\n]*(?:\n(?:[ \t\r]*\n)*|\Z)){3}"
+    r"\A\ufeff?\s*(?:[#*>][^\S\n]*)*핵심[^\S\n]*요약[^\n]*\n"
+    r"(?:[^\S\n]*\n)*(?:[^\S\n]*[^\s#|][^\n]*(?:\n(?:[^\S\n]*\n)*|\Z)){3}"
 )
 STARTER_HEAD_CHARS = 1500
 
@@ -205,6 +207,12 @@ def _gate(entry: object, number: int) -> ReportGate:
     pattern = entry.get("pattern")
     if not isinstance(pattern, str) or not 1 <= len(pattern) <= MAX_PATTERN:
         raise ReportGateError(f"{where}: pattern must be text of 1 to {MAX_PATTERN} characters")
+    try:  # a lone surrogate ("\ud800" in the JSON) has no UTF-8: it could not be hashed
+        pattern.encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise ReportGateError(
+            f"{where}: pattern has a lone surrogate (\\u{ord(err.object[err.start]):04x})"
+        ) from err
     flags = entry.get("flags", [])
     if (
         not isinstance(flags, list)
@@ -278,8 +286,10 @@ def parse(data: object) -> list[ReportGate]:
 
 def spec_hash(gate: ReportGate) -> str:
     """sha256 of the definition (defaults filled, flags sorted), key order aside, serialized
-    as the project gates' spec hash is."""
-    return hashlib.sha256(gates_module._canonical(gate.spec())).hexdigest()
+    as the project gates' spec hash is. A lone surrogate, which `load` never lets through,
+    is hashed as its UTF-8-like bytes instead of raising."""
+    text = json.dumps(gate.spec(), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def trust_hash(gate: ReportGate) -> str:
