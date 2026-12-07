@@ -1413,6 +1413,16 @@ def _quiet_batch() -> bool:
         return False
 
 
+def _on_terminal() -> bool:
+    """Whether stdin is a terminal (or cannot tell): an agent's hook gets a pipe."""
+    import sys
+
+    try:
+        return sys.stdin is None or sys.stdin.isatty()
+    except Exception:  # noqa: BLE001 - a closed or odd stream: leave it to the hook
+        return True
+
+
 def _agent_word(argv: list[str]) -> str:
     """The `--agent` of a hook line as written (`claude` when not given)."""
     for i, word in enumerate(argv):
@@ -1771,7 +1781,13 @@ def main(argv: list[str] | None = None) -> int:
     from faildex.i18n import resolve, use
 
     argv = sys.argv[1:] if argv is None else list(argv)
-    if _command_word(argv) == "hook" and _agent_word(argv) == "claude" and _quiet_batch():
+    if (
+        _command_word(argv) == "hook"
+        and _agent_word(argv) == "claude"
+        and not {"-h", "--help"} & set(argv)  # help is printed, stdin never read
+        and not _on_terminal()  # a person typing: never wait for the end of stdin here
+        and _quiet_batch()
+    ):
         return 0  # a batch of tool calls with no error: nothing to say, nothing to count
     option = _lang_option(argv)
     if _command_word(argv) == "hook":

@@ -358,3 +358,43 @@ def test_a_batch_with_a_tool_error_still_reaches_the_hook(store):
 def test_a_failure_is_not_taken_for_a_quiet_batch(store):
     probe, said = _probe(_failed("Read", READ_ERROR, session="sess-new"), store)
     assert "faildex.hook" in probe["loaded"] and json.loads(said)["systemMessage"]
+
+
+# The quiet batch check never waits on a terminal (review r2 P1) ---------------------------
+
+
+class _Unread(io.StringIO):
+    """A stdin that must not be read: a terminal waits for Ctrl-D there."""
+
+    def __init__(self, text: str = "", tty: bool = False):
+        super().__init__(text)
+        self.tty = tty
+        self.reads = 0
+
+    def isatty(self) -> bool:
+        return self.tty
+
+    def read(self, *args):
+        self.reads += 1
+        raise OSError("stdin was read")
+
+
+@pytest.mark.parametrize("word", ["--help", "-h"])
+def test_hook_help_reads_no_stdin(monkeypatch, capsys, word):
+    stdin = _Unread(_batch(("Edit", "updated")))
+    monkeypatch.setattr(sys, "stdin", stdin)
+    with pytest.raises(SystemExit) as done:
+        main(["hook", "--agent", "claude", word])
+    assert done.value.code == 0 and "--agent" in capsys.readouterr().out
+    assert stdin.reads == 0
+
+
+def test_a_terminal_on_stdin_skips_the_quiet_batch_check(monkeypatch):
+    from faildex import cli
+
+    asked = []
+    monkeypatch.setattr(cli, "_quiet_batch", lambda: asked.append(1) or True)
+    monkeypatch.setattr(sys, "stdin", _Unread(tty=True))
+    monkeypatch.setattr(cli, "_hook_arguments", lambda argv, parser, sub: 0)
+    assert main(["hook", "--agent", "claude"]) == 0
+    assert asked == []
