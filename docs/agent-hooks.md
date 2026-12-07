@@ -1,9 +1,13 @@
 # Agent hooks
 
 Run `faildex link` after installing faildex. For Claude Code it adds the hook that
-speaks right after a failed shell call (`PostToolUseFailure`; see the README). For
+speaks right after a failed tool call (`PostToolUseFailure` with matcher `*`, and
+`PostToolBatch` for the file-editing errors that come in no `PostToolUseFailure`; see
+[notices after other tools](#notices-after-other-tools)), and the gates' `UserPromptSubmit`
+and `Stop` hooks (see [below](#claude-codes-gate-hooks-userpromptsubmit-and-stop)). For
 Codex and Cursor it adds one user hook that loads the approved rules when a session
-starts. It installs no hook that runs before a shell command, for any agent, and
+starts. For Grok Build it links the rules into Grok's global rules folder (see
+[Grok Build](#grok-build)). It installs no hook that runs before a shell command, for any agent, and
 takes out the faildex ones an earlier version's `faildex link` wrote (Codex `PreToolUse`, Cursor
 `beforeShellExecution`). It keeps other integrations and makes a timestamped
 `<file>.faildex-backup-<number>` copy before changing an existing file and records it in
@@ -59,13 +63,13 @@ own is never replaced, and both stay, reported. `faildex link
 agents to limit it (`--no-hooks cursor`, of `claude`, `codex` and `cursor`). It takes
 the faildex hooks link wrote out of those agents' files, keeping any other hook, and records the
 choice in `~/.faildex-link.json`, so a later `faildex link` keeps them off until
-`faildex link --hooks`; `faildex link --remove` forgets it. Without its hook, Claude
-Code gets no notice after a failed shell call (the rules and the skill still load), and
-Codex and Cursor get no rules at session start (only the skill).
+`faildex link --hooks`; `faildex link --remove` forgets it. Without its hooks, Claude
+Code gets no notice after a failed tool call and no gates (the rules and the skill
+still load), and Codex and Cursor get no rules at session start (only the skill).
 
 | Agent | File | Hook |
 | --- | --- | --- |
-| Claude Code | `~/.claude/settings.json` | `PostToolUseFailure` with `Bash` → `additionalContext` and `systemMessage` |
+| Claude Code | `~/.claude/settings.json` | `PostToolUseFailure` with `*` and `PostToolBatch` → `additionalContext` and `systemMessage`; `UserPromptSubmit` and `Stop` → the gates |
 | Codex | `~/.codex/hooks.json` | `SessionStart` → `hookSpecificOutput.additionalContext` |
 | Cursor | `~/.cursor/hooks.json` | `sessionStart` → `additional_context` |
 
@@ -80,6 +84,31 @@ faildex-owned links and files. Evidence lines are omitted from session context. 
 command encodes the path as one shell-safe token, so Windows shell differences
 and spaces or special characters in home directories do not change its meaning.
 This encoding is not encryption.
+
+An earlier `faildex link` wrote the Claude Code hook under matcher `Bash`. `faildex link`
+moves its own hook from there to one entry with matcher `*`, so it is never installed
+twice; another tool's hook that shared that `Bash` entry stays under `Bash`, and a
+hand-written `faildex hook` stays where it is (`--adopt` moves it like link's own).
+
+## Notices after other tools
+
+The Claude Code hook answers a failed call of any tool, not only `Bash`: a `Read` of a
+file that does not exist, an MCP tool that returned an error (`mcp__<server>__<tool>`),
+an `Edit` whose text was not found. It keys the failure as `faildex ingest` keys the
+same call in a transcript (the error, normalized, under the tool's full name) and looks
+it up in the store, or in the index (format 5 has a `tools` part for this), leaving
+out the session it runs in. The notice has the shape of the one after a shell command,
+with the tool in place of the command: the MCP tool is named by its last part (`act`).
+A failure no other session had gets nothing, as for a shell command. `--log` lines carry `tool`, the full tool name (`Bash` for a shell command), with
+`command` holding the template or the short tool name.
+
+Claude Code sends no `PostToolUseFailure` when `Edit`, `Write`, `MultiEdit` or
+`NotebookEdit` refuses its input (the text to replace is not in the file, the file was
+not read first). Those errors reach only `PostToolBatch`, as a `tool_response` wrapped
+in `<tool_use_error>`, after the batch of calls the model made at once. faildex
+link installs the hook there too (timeout 5); for each such error in the batch it
+looks up the same key, and gives one notice for the batch. A batch with no such error
+gets nothing, nor does any other tool's result there, failed or not.
 
 An event before a shell command (Codex `PreToolUse`, Cursor `beforeShellExecution`,
 or a Claude Code `PreToolUse` from an earlier setup) gets no answer: nothing for Claude
@@ -128,11 +157,38 @@ Official protocol references, checked 2026-11-19:
 Cursor Cloud does not load user-home hooks or support `sessionStart`; this setup
 targets local sessions.
 
+## Grok Build
+
+Grok Build loads every `.md` file in `<grok home>/rules/` as a global rule, in every
+folder; the grok home is `$GROK_HOME`, else `~/.grok`. When that folder exists,
+`faildex link` makes `<grok home>/rules/faildex-rules.md` a symbolic link to the rules
+file (creating `rules/`); without a grok home it does nothing for Grok and says so.
+Where no link can be made (Windows without the right to make one), it writes a copy and
+says so; the next `faildex link` refreshes the copy while it is as link wrote it, so
+newly approved rules reach Grok. A file of yours at that path, a link to another file,
+a copy you changed, and a `rules` folder that is itself a symbolic link are left alone,
+with a message. What link made is recorded in the `grok` entry of
+`~/.faildex-link.json` (path, `link` or `copy`, and the copy's SHA-256), and
+`faildex link --remove` takes out only that: the link while it points at the rules
+file, the copy while its bytes match the recorded hash. `faildex link --check` lists it.
+
+Checked with `grok inspect --json`: the linked file appears under `projectInstructions`
+with `scope: global`. Grok lists it only when `$GROK_HOME` is outside an untrusted git
+project; a grok home inside such a checkout is not read for rules.
+
 ## Claude Code's gate hooks: UserPromptSubmit and Stop
 
-Gates (see [gates.md](gates.md)) use two more Claude Code hook events. They are set per
-project, never by `faildex link`, which keeps managing `PostToolUseFailure` only and does
-not touch them. `faildex gate init --hooks local` adds them to the project's
+Gates (see [gates.md](gates.md)) use two more Claude Code hook events. `faildex link`
+adds them to `~/.claude/settings.json`, so the gates run in every project (a project
+with no trusted gate does nothing at either event), with the timeouts below.
+`faildex link --no-gates` leaves them out, takes out the ones link wrote and is
+remembered in `~/.faildex-link.json`, so a later `faildex link` keeps them out until
+`faildex link --gates`. `--no-hooks claude` leaves out every Claude Code hook, these
+included, and `--remove` takes them out with the rest. As with the notice hook, a
+hand-written `faildex hook` there stays and is listed as `not managed`, and other
+tools' hooks on the same events stay.
+
+For one project instead, `faildex gate init --hooks local` adds them to the project's
 `.claude/settings.local.json` with this faildex's full path, `--hooks project` to its
 `.claude/settings.json` with `faildex` by name, and `--hooks print` (the default) only
 prints them. Every other entry stays; running it again adds nothing twice, and a settings
@@ -176,7 +232,7 @@ keeps it current. In `~/.claude/settings.json`:
 
     {"type": "command", "command": "faildex hook --refresh-every 10", "timeout": 5}
 
-The hook runs only after a failed shell call (`PostToolUseFailure`), so only failed
+The hook runs only after a failed tool call (`PostToolUseFailure`), so only failed
 calls count, and whether the store is older than a day is checked when a failure
 comes. 10 failed calls keep about the pace of 200 calls: in the public Claude Code
 logs, 65 of 1,415 shell calls failed.
@@ -239,7 +295,8 @@ count and every one of its failures (sessions, calls, recoveries, fixes, evidenc
 with the failed calls and the recoveries of each session, so the hook can leave out
 the session it runs in, and the errors of the shell itself (a glob that matched
 nothing, a word starting with `=`) pooled across every call, which the hook counts
-whatever the command (index format 3; an index of an older format is rebuilt). It holds data, not sentences; the hook
+whatever the command, and, under `tools`, the failures of each tool other than a shell
+command, by its full name (index format 5; an index of an older format is rebuilt). It holds data, not sentences; the hook
 builds its notice from it with the same functions as from the store, so any
 `--min-sessions` gives what the store would. The file is written to a temporary file in
 the same folder, flushed to disk and renamed over the old one, so a reader sees the
@@ -300,5 +357,5 @@ by the next day.
 
 `faildex link --refresh-every 10` gives the Claude Code hook it installs that option
 (a later `faildex link` keeps it, as it keeps the option you add by hand to that hook). Under `PostToolUseFailure` the hook runs
-only after a failed shell call, so only failed calls count. The Codex and Cursor hooks
+only after a failed tool call, so only failed calls count. The Codex and Cursor hooks
 run only at session start, where the option does nothing.
