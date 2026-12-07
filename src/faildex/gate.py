@@ -303,13 +303,18 @@ def trust_path(path: Path | None = None) -> Path:
 
 
 def read_trust(path: Path | None = None) -> dict:
-    """The trust record (`{"version": 1, "projects": {...}}`); empty when missing or damaged."""
+    """The trust record (`{"version": 1, "projects": {...}}`); empty when missing or damaged.
+    Every other top-level key (the report gates' `report_gates`, reportgate.py) is kept as
+    it is, and `projects` is filled with `{}` when it is missing or not an object, so a
+    writer that replaces the file whole keeps the other part."""
     try:
         data = read_json(trust_path(path), TRUST_LIMIT)
     except (OSError, Unreadable):
         return {"version": 1, "projects": {}}
-    if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
+    if not isinstance(data, dict):
         return {"version": 1, "projects": {}}
+    if not isinstance(data.get("projects"), dict):
+        data["projects"] = {}
     return data
 
 

@@ -114,7 +114,8 @@ def _check_options(args) -> None:
         wrong.append("--report")
     if args.report and args.hooks is not None and "--hooks" not in wrong:
         wrong.append("--hooks")
-    if args.report and args.events is not None and "--events" not in wrong:
+    report_events = args.report and args.events is not None and args.action != "trust"
+    if report_events and "--events" not in wrong:
         wrong.append("--events")
     if args.message_file is not None and not (args.report and args.action == "check"):
         wrong.append("--message-file")
@@ -712,7 +713,7 @@ def report(args) -> int:
     if args.action == "list":
         return _report_list(loaded, args.json)
     if args.action == "trust":
-        return _report_trust(home, chosen)
+        return _report_trust(home, chosen, args.events)
     return _report_check(chosen, args.message_file)
 
 
@@ -729,6 +730,7 @@ def _report_init(path: Path) -> int:
         print(t("err.prefix", message=t("gate.init.failed", path=path, error=err)))
         return 1
     print(t("gate.report.made", path=path, id=rg.STARTER_ID))
+    print(t("gate.report.korean", id=rg.STARTER_ID))
     print()
     print(t("gate.report.next"))
     return 0
@@ -761,7 +763,34 @@ def _report_list(loaded, as_json: bool) -> int:
     return 0
 
 
-def _report_trust(home: Path, chosen: list) -> int:
+def report_trust(home: Path, gates: list, *, events: Path | None = None) -> list:
+    """Trust the report `gates` as they are now in `home`'s trust record, without the
+    terminal check `faildex gate trust --report` makes, and append a `gate_trusted` event
+    (gate `user:<id>`, project null) for each. Returns the entries written."""
+    from faildex import reportgate as rg
+
+    written = rg.write_trust(home, gates)
+    for gate, entry in zip(gates, written):
+        ev.append(
+            ev.event(
+                "gate_trusted",
+                ts=entry["trusted_at"],
+                project=None,
+                gate=gate.key,
+                trust_sha256=entry["spec_hash"],
+                origin="user",
+                finding=gate.finding,
+                replay=None,
+                replayed=0,
+                missing=0,
+                adoption_id=None,
+            ),
+            events,
+        )
+    return written
+
+
+def _report_trust(home: Path, chosen: list, events: Path | None) -> int:
     from faildex import reportgate as rg
 
     if not sys.stdin.isatty():
@@ -776,7 +805,7 @@ def _report_trust(home: Path, chosen: list) -> int:
     if not fresh:
         return 0
     try:
-        rg.write_trust(home, fresh)
+        report_trust(home, fresh, events=events)
     except OSError as err:
         print(t("err.prefix", message=err))
         return 1

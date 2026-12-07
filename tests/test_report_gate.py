@@ -62,6 +62,12 @@ def test_the_starter_follows_the_contract():
     assert rg.load(_home()).error is None
 
 
+def test_the_documented_starter_is_the_one_init_writes():
+    doc = (Path(__file__).parent.parent / "docs" / "report-gates.md").read_text(encoding="utf-8")
+    block = doc[doc.index("```json\n") + 8 :]
+    assert json.loads(block[: block.index("```")]) == rg.starter()
+
+
 VALID = [
     ("starter", [STARTER]),
     ("defaults only", [{"id": "a", "pattern": "x", "message": "Say x."}]),
@@ -370,6 +376,40 @@ def test_trust_keeps_the_project_gates_and_writes_user_keys():
     assert json.loads(trust.read_text(encoding="utf-8"))["report_gates"] == record["report_gates"]
 
 
+def test_a_trust_record_with_only_report_gates_keeps_them_when_a_project_gate_is_trusted():
+    _trusted([STARTER])
+    trust = rg.trust_path(_home())
+    record = json.loads(trust.read_text(encoding="utf-8"))
+    del record["projects"]
+    trust.write_text(json.dumps(record), encoding="utf-8")
+    from faildex import gate as gates_module
+
+    gate = gates_module.Gate("x", ("true",), ("*",))
+    gates_module.write_trust("abc123def456", gate, "e" * 64, path=trust)
+    after = json.loads(trust.read_text(encoding="utf-8"))
+    assert after["report_gates"] == record["report_gates"]
+    assert after["projects"]["abc123def456"]["x"]["trust_sha256"] == "e" * 64
+    assert rg.load(_home()).gates[0].trusted
+
+
+def test_trust_writes_a_gate_trusted_event(capsys, monkeypatch, tmp_path):
+    from faildex.eventlog import read_events
+
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, True)
+    _write([_gate(finding="0123456789abcdef")])
+    log = tmp_path / "events.jsonl"
+    assert _run(capsys, "trust", "--report", "--events", str(log))[0] == 0
+    (event,) = read_events(log)
+    (gate,) = rg.load(_home()).gates
+    assert event["event"] == "gate_trusted" and event["gate"] == "user:summary-first"
+    assert event["project"] is None and event["origin"] == "user"
+    assert event["trust_sha256"] == rg.trust_hash(gate)
+    assert event["finding"] == "0123456789abcdef"
+    assert _run(capsys, "trust", "--report", "--events", str(log))[0] == 0  # already: no event
+    assert len(read_events(log)) == 1
+
+
 def test_a_damaged_trust_record_trusts_nothing():
     _trusted([STARTER])
     rg.trust_path(_home()).write_text("{broken", encoding="utf-8")
@@ -417,6 +457,7 @@ def test_init_twice_keeps_the_file(capsys, monkeypatch, tmp_path):
     code, out = _run(capsys, "init", "--report")
     path = rg.gates_path(_home())
     assert code == 0 and str(path) in out and "summary-first" in out
+    assert "for reports written in Korean" in out
     assert json.loads(path.read_text(encoding="utf-8")) == rg.starter()
     path.write_text(path.read_text(encoding="utf-8").replace("1500", "1200"), encoding="utf-8")
     edited = path.read_text(encoding="utf-8")
@@ -504,7 +545,7 @@ def test_korean_output(capsys, monkeypatch, tmp_path):
         ["check", "--report"],
         ["check", "--message-file", "a.md"],
         ["list", "--report", "x"],
-        ["trust", "--report", "--events", "e.jsonl"],
+        ["list", "--report", "--events", "e.jsonl"],
     ],
 )
 def test_options_that_do_not_go_together(argv, capsys, monkeypatch, tmp_path):
