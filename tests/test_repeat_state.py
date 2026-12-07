@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from faildex import eventlog, repeat
 from faildex import events as ev
-from faildex import repeat
 from faildex import review as rv
 
 SUMMARY = "핵심 요약."
@@ -46,16 +46,9 @@ def log_path():
 
 
 def loaded(name):
-    """The events of a kind, one per event id (as the log loads them), read from the file
-    itself: this branch's log reader does not know every new kind yet."""
-    if not log_path().exists():
-        return []
-    found = {}
-    for line in log_path().read_text(encoding="utf-8").splitlines():
-        event = json.loads(line)
-        if event["event"] == name:
-            found.setdefault(event["event_id"], event)
-    return list(found.values())
+    """The events of a kind as the log reader loads them: one per event id, and only
+    those that pass its checks (contract v5.3 U)."""
+    return [e for e in eventlog.read_events(log_path()) if e["event"] == name]
 
 
 def intents():
