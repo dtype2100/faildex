@@ -414,7 +414,8 @@ def test_confirmed_counts_sentence_keys_not_finding_keys(tmp_path, capsys):
 def test_repeat_json_is_read_as_repeat_settings_reads_it():
     """Review r1 of #83: a byte order mark is skipped; a file nested too deep or over 1 MiB
     counts 0 and does not stop the command."""
-    from faildex.intents import REPEAT_LIMIT, confirmed_requests
+    from faildex.intents import confirmed_requests
+    from faildex.repeat import CONFIG_LIMIT as REPEAT_LIMIT  # K7: repeat.settings() reads it
 
     path = Path.home() / ".faildex" / "repeat.json"
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -416,32 +416,14 @@ def stop_checks(events_path: Path | None, intent_id: str) -> list[dict]:
     return found  # read_events gives them in eventlog.order_key order
 
 
-REPEAT_FILE = Path(".faildex") / "repeat.json"
-REPEAT_LIMIT = 1024 * 1024  # repeat.CONFIG_LIMIT: a larger file reads as empty
-_KEY = re.compile(r"[0-9a-f]{16}")
-
-
 def confirmed_requests(home: Path | None = None) -> int:
     """How many sentence keys the user confirmed as a correction (`faildex repeat confirm`):
     the keys of `confirmed` in `home`/.faildex/repeat.json (contract K: one per sentence
-    key, however many share a finding key). Read by the rules of W1's repeat.settings(): a
-    byte order mark is skipped; no file, one over 1 MiB, or one that does not parse
-    (nested too deep included) counts 0."""
-    path = (home or Path.home()) / REPEAT_FILE
-    try:
-        if path.stat().st_size > REPEAT_LIMIT:
-            return 0
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, RecursionError):
-        return 0
-    confirmed = data.get("confirmed") if isinstance(data, dict) else None
-    if not isinstance(confirmed, dict):
-        return 0
-    return sum(
-        1
-        for key, finding in confirmed.items()
-        if _KEY.fullmatch(key) and isinstance(finding, str) and _KEY.fullmatch(finding)
-    )
+    key, however many share a finding key), read by `repeat.settings()` itself (K7): no
+    file, one over 1 MiB, a FIFO, or one that does not parse counts 0."""
+    from faildex import repeat
+
+    return len(repeat.settings(home)["confirmed"])
 
 
 def request_repeats(events_path: Path | None, home: Path | None = None) -> tuple[int, int]:
