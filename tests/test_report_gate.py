@@ -686,3 +686,18 @@ def test_options_that_do_not_go_together(argv, capsys, monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as stop:
         main(["gate", *argv])
     assert stop.value.code == 2
+
+
+def test_a_heading_cut_by_the_end_of_the_head_is_not_a_summary_line():
+    """K5 (PR #84 round, Claude P2-2): the head ends at 1,500 characters; a heading whose
+    '#' are all that is left of it there is a heading, not the third summary line."""
+    gates = _trusted([STARTER])
+    lead = "핵심요약\n1. 고침\n2. "
+    filler = "확" * (rg.STARTER_HEAD_CHARS - len(lead) - len("\n##"))
+    answer = lead + filler + "\n## 작업내용\n" + PAD
+    assert answer[: rg.STARTER_HEAD_CHARS].endswith("\n##")
+    (result,) = rg.check(answer, gates)
+    assert result.passed is False
+    whole = lead + "확인\n3. 남음\n## 작업내용\n" + PAD  # the third line there: it passes
+    (result,) = rg.check(whole, gates)
+    assert result.passed is True
