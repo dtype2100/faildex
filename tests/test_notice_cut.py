@@ -154,7 +154,7 @@ def test_the_agent_s_rule_and_a_rules_file_keep_the_key(store, tmp_path, capsys)
     assert rules.read_text(encoding="utf-8") == written
 
 
-@pytest.mark.parametrize(("lang", "words"), [("en", "fails with"), ("ko", "")])
+@pytest.mark.parametrize(("lang", "words"), [("en", "fails with"), ("ko", "오류로 실패할 때")])
 def test_check_shows_a_cut_key_to_its_last_whole_word(store, capsys, lang, words):
     key = error_signature(TEST_ERROR)
     assert len(key) == MAX_SIG and not key.endswith(" ")
@@ -183,6 +183,19 @@ def test_a_console_that_cannot_write_the_ellipsis_gets_three_dots(store, monkeyp
     console.flush()
     out = raw.getvalue().decode("ascii")
     assert f"`{shown_sig(error_signature(TEST_ERROR))[:-1]}...`" in out
+
+
+def test_the_mcp_server_s_rule_keeps_the_key(store):
+    """MCP answers carry the rule as rules files keep it: the key, not the shown text."""
+    from faildex import mcp_server
+
+    key = error_signature(TEST_ERROR)
+    (found,) = mcp_server.preflight(store, TEST_COMMAND)["known_failures"]
+    assert f"fails with `{key}`" in found["rule"] and "…" not in found["rule"]
+    assert f"fails with `{key}`" in mcp_server.evidence(store, key)["rule"]
+    rules = [item["rule"] for item in mcp_server.recurring(store)]
+    assert any(f"fails with `{CUT_KEY}`" in rule for rule in rules)
+    assert not any("…" in rule for rule in rules)
 
 
 # `faildex rules --auto`: a tool argument error whose list of names is cut in the key ------
@@ -239,3 +252,4 @@ def test_a_conflict_on_a_cut_key_is_shown_to_its_last_whole_word(tmp_path, capsy
     out = capsys.readouterr().out
     conflicts = next(line for line in out.splitlines() if "`" + shown_sig(key) + "`" in line)
     assert f"`{key}`" not in out and "conflict" in conflicts.lower()
+
