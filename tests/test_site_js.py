@@ -161,7 +161,7 @@ def test_the_notice_demo_gives_the_hook_s_notice_for_a_line(public_copy):
     finally:
         db.close()
     out = subprocess.run(["node", str(site / "check.mjs"), "--lines", *lines],
-                         capture_output=True, text=True, check=True, timeout=300)
+                         capture_output=True, text=True, encoding="utf-8", check=True, timeout=300)
     shown = json.loads(out.stdout)["lines"]
     timeout = "command timed out after <n> milliseconds"
     for line in lines:
@@ -206,7 +206,7 @@ def test_the_page_shows_the_rule_approving_the_failure_writes(public_copy, tmp_p
         written = approve(items, [number], tmp_path / "rules.md")
     finally:
         db.close()
-    out = subprocess.run(["node", str(SITE / "check.mjs"), "rg"], capture_output=True, text=True,
+    out = subprocess.run(["node", str(SITE / "check.mjs"), "rg"], capture_output=True, text=True, encoding="utf-8",
                          check=True, timeout=300)
     shown = next(n for n in json.loads(out.stdout)["notices"]["rg"] if n["known_failure"] == sig)
     assert written == [shown["rule"]]
@@ -233,7 +233,7 @@ def test_the_page_lists_each_way_out_with_its_real_number_of_calls(public_copy):
     finally:
         db.close()
     out = subprocess.run(["node", str(SITE / "check.mjs"), "--paths", *keys], capture_output=True,
-                         text=True, check=True, timeout=300)
+                         text=True, encoding="utf-8", check=True, timeout=300)
     shown = json.loads(out.stdout)["paths"]
     for key in keys:
         cli = Counter(
@@ -259,7 +259,7 @@ def test_check_mjs_reads_the_cli_s_command_counts(public_copy):
         data = export(db)
     finally:
         db.close()
-    out = subprocess.run(["node", str(SITE / "check.mjs")], capture_output=True, text=True,
+    out = subprocess.run(["node", str(SITE / "check.mjs")], capture_output=True, text=True, encoding="utf-8",
                          check=True, timeout=300)
     assert json.loads(out.stdout)["failure_commands"] == data["failure_commands"]
 

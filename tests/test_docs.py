@@ -56,7 +56,12 @@ def test_relate_webassembly_reaches_the_same_numbers(results, tmp_path):
     if not (site / "data.json").is_file():
         pytest.skip("run `make site` first")
     out = subprocess.run(
-        ["node", str(site / "check.mjs")], capture_output=True, text=True, check=True, timeout=120
+        ["node", str(site / "check.mjs")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",  # node writes UTF-8, whatever the locale (Windows)
+        check=True,
+        timeout=120,
     )
     total = json.loads(out.stdout)["scores"][-1]
     both, _ = results
@@ -112,6 +117,7 @@ def test_the_browser_demo_says_what_the_hook_says_after_a_failure(public_copy):
         ["node", str(site / "check.mjs"), *commands],
         capture_output=True,
         text=True,
+        encoding="utf-8",  # node writes UTF-8, whatever the locale (Windows)
         check=True,
         timeout=300,
     )
