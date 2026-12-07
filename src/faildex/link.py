@@ -148,7 +148,9 @@ BACKUP_UNDELETABLE = "could not delete this old backup; kept"
 PLUGIN_REMOVE_UNSAFE = "could not remove this Antigravity plugin file; left alone"
 CHANGED = "changed by you; left alone"
 GROK_ABSENT = "Grok is not installed (no $GROK_HOME or ~/.grok folder)"
-GROK_COPY = "rules copy, since links are not allowed here; run faildex link again after approving rules"
+GROK_COPY = (
+    "rules copy, since links are not allowed here; run faildex link again after approving rules"
+)
 GROK_UNSAFE = "could not write the Grok rules file; left alone"
 SYMLINK = "a symlink is there; left alone"
 REGULAR_FILE = "a regular file is there; not replaced"
