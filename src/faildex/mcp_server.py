@@ -24,6 +24,7 @@ from pydantic import Field
 from faildex.insight import (
     Failure,
     attach_templates,
+    below_threshold,
     failures,
     proposals,
     template_generation,
@@ -57,13 +58,26 @@ def preflight(store: Path, command: str, min_sessions: int = 2) -> dict:
     try:
         _, pairs = warnings_for_line(db, command, min_sessions)
         attach_templates(db, store, [item for _, item in pairs], generation)
+        below = [] if pairs else below_threshold(db, command)
     finally:
         db.close()
-    return {
+    found = {
         "command": pairs[0][0] if pairs else (templates[0] if templates else None),
         "commands": templates,
         "known_failures": [{**_summary(item), "command": t} for t, item in pairs[:5]],
     }
+    if below:
+        # Failures on record that warn about nothing (`faildex check` says the same): the
+        # first command of the line that has any, counted as `insight.below_threshold`.
+        first = below[0]
+        found["below_threshold"] = {
+            "failures": first.failures,
+            "sessions": first.sessions,
+            "rate": first.rate,
+        }
+        if first.command != found["command"]:
+            found["below_threshold"]["command"] = first.command
+    return found
 
 
 def evidence(store: Path, failure: str) -> dict:

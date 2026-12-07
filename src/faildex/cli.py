@@ -564,7 +564,13 @@ def _check_link_options(args: argparse.Namespace, parser) -> None:
 
 
 def _check(args: argparse.Namespace) -> int:
-    from faildex.insight import attach_templates, template_generation, warnings_for_line
+    from faildex.insight import (
+        MIN_RATE,
+        attach_templates,
+        below_threshold,
+        template_generation,
+        warnings_for_line,
+    )
 
     generation = template_generation(args.store)  # before the store is opened
     db = _open(args)
@@ -575,12 +581,25 @@ def _check(args: argparse.Namespace) -> int:
     _note_if_public(db, args.store)
     db.close()
     from faildex.i18n import current
+    # Nothing to warn about is not the same as nothing on record: say which it is.
+    below = [] if pairs else below_threshold(db, args.command_line)
 
     for _, item in pairs[: args.top]:
         print(item.rule(lang=current()))
     return 0
 
 
+    for found in below:
+        print(
+            t(
+                "check.below",
+                failures=found.failures,
+                min_sessions=args.min_sessions,
+                min_rate=f"{MIN_RATE * 100:g}",
+                sessions=found.sessions,
+                rate=found.shown_rate,
+            )
+        )
 def _hook(args: argparse.Namespace) -> int:
     """Whatever goes wrong, the hook answers as it does when it has nothing to say."""
     import sys

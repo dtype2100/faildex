@@ -433,6 +433,44 @@ def select(
     ]
 
 
+@dataclass
+class Below:
+    """One command of a line whose failures are on record but warn about none: how many
+    failed calls, in how many sessions, of how many runs (`faildex check` says so)."""
+
+    command: str
+    failures: int
+    sessions: int
+    runs: int
+
+    @property
+    def rate(self) -> float | None:
+        """Failed calls per 100 runs, to one decimal; None with no run on record."""
+        return round(self.failures / self.runs * 100, 1) if self.runs else None
+
+    @property
+    def shown_rate(self) -> str:
+        return "n/a" if self.rate is None else f"{self.rate}%"
+
+
+def below_threshold(db, line: str) -> list[Below]:
+    """For each command of `line` (each part of a compound line on its own), its failures
+    on record pooled: the failed calls summed, the sessions as a union, and its runs. Only
+    commands with a failure come back; a failure of the shell itself is pooled across
+    commands and left out here. Asked only when nothing on the line warns."""
+    from faildex.normalize import command_templates, shell_sig
+
+    found = []
+    for template in command_templates(line):
+        items = [item for item in failures(db, template).values() if shell_sig(item.sig) is None]
+        if not items:
+            continue
+        sessions = set().union(*(item.sessions for item in items))
+        calls = sum(item.calls for item in items)
+        found.append(Below(template, calls, len(sessions), runs_of(db, template)))
+    return found
+
+
 def warnings_for_line(
     db, line: str, min_sessions: int = 2
 ) -> tuple[list[str], list[tuple[str, Failure]]]:
