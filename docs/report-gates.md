@@ -40,7 +40,7 @@ leaves the file as it is when it is there already:
   "gates": [
     {
       "id": "summary-first",
-      "pattern": "\\A\\ufeff?\\s*(?:[#*>][^\\S\\n]*)*핵심[^\\S\\n]*요약[^\\n]*\\n(?:[^\\S\\n]*\\n)*(?:[^\\S\\n]*(?!#{1,6}\\s)[^\\s|][^\\n]*(?:\\n(?:[^\\S\\n]*\\n)*|\\Z)){3}",
+      "pattern": "\\A\\ufeff?\\s*(?:[#*>][^\\S\\n]*)*핵심[^\\S\\n]*요약[^\\n]*\\n(?:[^\\S\\n]*\\n)*(?:[^\\S\\n]*(?!#{1,6}(?:\\s|\\Z))[^\\s|][^\\n]*(?:\\n(?:[^\\S\\n]*\\n)*|\\Z)){3}",
       "flags": [],
       "scope": "head",
       "head_chars": 1500,

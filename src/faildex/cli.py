@@ -1425,7 +1425,10 @@ def _quiet_batch() -> bool:
 
 def _asks_help(argv: list[str]) -> bool:
     """Whether argparse will print help: `-h`, `--help` or a prefix of it it takes for it
-    (`--hel`; no other option of faildex starts with `--h`)."""
+    (`--hel`; no other option of `faildex hook`, or of the top parser, starts with `--h`;
+    `link --hooks` and `report --hook-log` do, but this is asked of a hook line only).
+    A short-option bundle such as `-hh` is not seen: the hook then waits on stdin as
+    any hook does."""
     return any(
         word == "-h" or (word.startswith("--h") and "--help".startswith(word)) for word in argv
     )
@@ -1847,8 +1850,14 @@ def _run_command(args: argparse.Namespace, option: str | None) -> int:
     """Pick the store a command reads when none is named, then run the command."""
     args.lang_option = option
     args.store_given = getattr(args, "store", None) is not None
-    reads_store = not (args.command == "intent" and args.action == "recent")
-    if getattr(args, "scenario", False):
+    # `findings --scan-prompts` reads the agents' own logs, never a store: none is made
+    # ready for it, and the options it refuses (`--scenario`) are refused before any is
+    # built (review of PR #82 round 3, K3). So for `--days`, refused without it.
+    scans = args.command == "findings" and (
+        getattr(args, "scan_prompts", False) or getattr(args, "days", None) is not None
+    )
+    reads_store = not (args.command == "intent" and args.action == "recent") and not scans
+    if getattr(args, "scenario", False) and not scans:
         from faildex import scenario
 
         args.store = scenario.store()  # the synthetic scenario's own store, in the cache

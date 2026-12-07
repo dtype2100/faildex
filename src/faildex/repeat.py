@@ -47,6 +47,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import tempfile
 import time
 import unicodedata
@@ -141,6 +142,46 @@ def sentence_key(text: str) -> str | None:
     return key_of(normalize(text))
 
 
+# Small files of faildex's own -------------------------------------------------------------------
+
+
+class TooLarge(OSError):
+    """A file larger than the most read of it."""
+
+
+def read_small(path: Path, limit: int) -> bytes:
+    """The bytes of a regular file of at most `limit` bytes. Opened without blocking first
+    and checked to be a regular file, as `gate.read_json` does, so a FIFO put in its place
+    makes no hook wait (PR #82 round 3, K3). OSError when it is missing, not a regular
+    file or cannot be read; TooLarge past `limit`."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"{path}: not a regular file")
+        if info.st_size > limit:
+            raise TooLarge(f"{path}: larger than {limit} bytes")
+        chunks, size = [], 0
+        while size <= limit:
+            block = os.read(fd, min(1 << 20, limit + 1 - size))
+            if not block:
+                break
+            chunks.append(block)
+            size += len(block)
+    finally:
+        os.close(fd)
+    if size > limit:
+        raise TooLarge(f"{path}: larger than {limit} bytes")
+    return b"".join(chunks)
+
+
+def read_small_json(path: Path, limit: int = CONFIG_LIMIT):
+    """The JSON of a small file of faildex's own (`read_small`), a BOM allowed. OSError
+    when it cannot be read; ValueError or RecursionError when it is not JSON."""
+    return json.loads(read_small(path, limit).decode("utf-8-sig"))
+
+
 # Settings: ~/.faildex/repeat.json -------------------------------------------------------------
 
 
@@ -148,10 +189,7 @@ def settings(home: Path | None = None) -> dict:
     """{"ignore": [...], "confirmed": {key: finding key}, ...}; parts that are missing or
     not valid read as empty (other keys are kept as they are)."""
     try:
-        path = settings_path(home)
-        if path.stat().st_size > CONFIG_LIMIT:
-            return {"ignore": [], "confirmed": {}}
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = read_small_json(settings_path(home))
     except (OSError, ValueError, RecursionError):
         return {"ignore": [], "confirmed": {}}
     if not isinstance(data, dict):
@@ -201,10 +239,7 @@ def _write_settings(home: Path | None, data: dict) -> None:
 def agent_prefixes(home: Path | None = None) -> tuple[str, ...]:
     """`agent_prompt_prefixes` of `.faildex/config.json` in `home`: no other file is read."""
     try:
-        path = faildex_home(home) / "config.json"
-        if path.stat().st_size > CONFIG_LIMIT:
-            return ()
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = read_small_json(faildex_home(home) / "config.json")
     except (OSError, ValueError, RecursionError):
         return ()
     listed = data.get("agent_prompt_prefixes") if isinstance(data, dict) else None
@@ -751,9 +786,7 @@ def gap_gate(finding: str, cwd: object, home: Path | None = None) -> str | None:
         except Exception:  # noqa: BLE001, S110 - a gate file in error names no gate
             pass
     try:
-        data = json.loads(
-            (faildex_home(home) / "report-gates.json").read_text(encoding="utf-8-sig")
-        )
+        data = read_small_json(faildex_home(home) / "report-gates.json")
         for gate in data.get("gates", []):
             if isinstance(gate, dict) and gate.get("finding") == finding and isinstance(gate.get("id"), str):
                 return f"user:{gate['id']}"

@@ -169,3 +169,24 @@ def test_scan_counts_the_prefixes_once_and_survives_a_broken_cwd(logs, monkeypat
     assert main(["findings", "--scan-prompts"]) == 0
     assert len(calls) == 1
     assert "3 instruction(s), 3 conversation(s)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--scan-prompts"], ["--scan-prompts", "--scenario"], ["--scan-prompts", "--days", "5"], ["--days", "5"]],
+)
+def test_scan_makes_no_store_ready(monkeypatch, capsys, argv):
+    """K3 (PR #82 round 3, agy P2-1): the scan reads the agents' logs, never a store, so
+    none is made ready for it (a read-only cache folder must not fail it), and the
+    options it refuses are refused before the scenario's store is built."""
+    from faildex import scenario, store
+
+    def refused(*args, **kwargs):
+        raise AssertionError("a store was made ready")
+
+    monkeypatch.setenv("FAILDEX_STORE", "")
+    monkeypatch.setattr(store, "default_store", refused)
+    monkeypatch.setattr(store, "public_store", refused)
+    monkeypatch.setattr(scenario, "store", refused)
+    code = main(["findings", *argv])
+    assert code == (0 if argv in (["--scan-prompts"], ["--scan-prompts", "--days", "5"]) else 2)

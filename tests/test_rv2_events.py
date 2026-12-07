@@ -70,6 +70,7 @@ def report_caught(eid, when, prompt_id, stop_seq, runs_to_pass, event_seq=1):
 
 
 def report_escaped(eid, when, prompt_id, stop_seq, reason, event_seq=1):
+    """As gatehook writes it: the trust hash of the definition that blocked (K6)."""
     return event(
         "gate_escaped",
         eid,
@@ -77,6 +78,7 @@ def report_escaped(eid, when, prompt_id, stop_seq, reason, event_seq=1):
         **session_fields(prompt_id),
         project=None,
         gate=REPORT,
+        trust_sha256="a" * 64,
         stop_seq=stop_seq,
         event_seq=event_seq,
         reason=reason,
@@ -246,11 +248,24 @@ def test_exempt_closes_a_report_gate_and_the_asks_check_as_escaped(tmp_path):
             attempt=1,
             blocked=True,
         ),
-        asks("asks_escaped", 4, ts(2), "q8", 2, reason="exempt", items=["R1"]),
+        # as #82 writes them (K6): with the intent and the attempt the list was blocked at
+        asks(
+            "asks_escaped",
+            4,
+            ts(2),
+            "q8",
+            2,
+            intent=intent("q8"),
+            items=["R1"],
+            reason="exempt",
+            attempt=1,
+        ),
         failed(5, ts(1), "q9", 1, 1),
         escaped(6, ts(2), "q9", 2, "exempt"),
     ]
     assert clean(lines[1])["reason"] == "exempt" and clean(lines[3])["reason"] == "exempt"
+    assert clean(lines[1])["trust_sha256"] == "a" * 64
+    assert clean(lines[3])["items"] == ["R1"]  # taken with the fields #82 adds (intent, attempt)
     assert clean(lines[5]) is None
     assert clean(escaped(6, ts(2), "q9", 2, "cap"))["reason"] == "cap"
     assert clean(asks("asks_escaped", 7, ts(2), "q8", 2, reason="exempted")) is None
@@ -399,7 +414,8 @@ def test_confirmed_counts_sentence_keys_not_finding_keys(tmp_path, capsys):
 def test_repeat_json_is_read_as_repeat_settings_reads_it():
     """Review r1 of #83: a byte order mark is skipped; a file nested too deep or over 1 MiB
     counts 0 and does not stop the command."""
-    from faildex.intents import REPEAT_LIMIT, confirmed_requests
+    from faildex.intents import confirmed_requests
+    from faildex.repeat import CONFIG_LIMIT as REPEAT_LIMIT  # K7: repeat.settings() reads it
 
     path = Path.home() / ".faildex" / "repeat.json"
     path.parent.mkdir(parents=True, exist_ok=True)

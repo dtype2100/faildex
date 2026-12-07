@@ -204,6 +204,31 @@ included, and `--remove` takes them out with the rest. As with the notice hook, 
 hand-written `faildex hook` there stays and is listed as `not managed`, and other
 tools' hooks on the same events stay.
 
+With the gate hooks, link also adds rules to `permissions.allow` in the same file:
+the hook asks the agent to write its requirement list under `~/.faildex/asks`
+([gates.md](gates.md#requirement-lists)), outside the project, where Claude Code would
+otherwise ask the person on every instruction (or, in a session that cannot ask, refuse
+the write). Each rule is the folder's absolute path, in Claude Code's `//` form:
+
+```json
+{"permissions": {"allow": ["Edit(//Users/you/.faildex/asks/**)", "Read(//Users/you/.faildex/asks/**)"]}}
+```
+
+`Edit` covers `Write` too. When a symlink above the folder leads elsewhere (say
+`~/.faildex` kept on another disk), the same two rules for the path it resolves to come
+too, since Claude Code applies an allow rule only when both paths match it. On Windows
+the drive is written `//c/...`, as Claude Code matches it. No rule is added when the
+list folder itself is a symlink, or resolves to your home or a folder above it: a rule
+there would let the agent write far more than its lists (`/` would give `Edit(//**)`).
+Link then says so in one line, and Claude Code asks before each list is written. A path
+with a glob character (`*`, `?`, `[`, `]`), or the root of a file system or a drive,
+gets no rule either. Link records the rules it added in `~/.faildex-link.json` and
+takes out only those: with `--no-gates`, `--no-hooks claude` or `--remove`, or when the
+folder moved. A rule of the same text you wrote yourself stays yours, and stays. When
+the record cannot be written, link takes the rules it just added out again, so none is
+left that no later run would know as its own; with `settings.json` gone, the record
+forgets the rules it had.
+
 For one project instead, `faildex gate init --hooks local` adds them to the project's
 `.claude/settings.local.json` with this faildex's full path, `--hooks project` to its
 `.claude/settings.json` with `faildex` by name, and `--hooks print` (the default) only
