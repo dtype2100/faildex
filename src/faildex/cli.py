@@ -534,6 +534,7 @@ def _link(args: argparse.Namespace) -> int:
         hooks_off=hooks_off,
         adopt=args.adopt,
         refresh_every=args.refresh_every,
+        gates=False if args.no_gates else True if args.gates else None,
     )
     print(render(steps))
     if reason == "unsafe":
@@ -554,6 +555,8 @@ def _check_link_options(args: argparse.Namespace, parser) -> None:
             ("--refresh-every", args.refresh_every is not None),
             ("--no-hooks", args.no_hooks is not None),
             ("--hooks", args.hooks),
+            ("--no-gates", args.no_gates),
+            ("--gates", args.gates),
         )
         if given
     ]
@@ -578,17 +581,14 @@ def _check(args: argparse.Namespace) -> int:
         return 1
     _, pairs = warnings_for_line(db, args.command_line, args.min_sessions)
     attach_templates(db, args.store, [item for _, item in pairs], generation)
+    # Nothing to warn about is not the same as nothing on record: say which it is.
+    below = [] if pairs else below_threshold(db, args.command_line)
     _note_if_public(db, args.store)
     db.close()
     from faildex.i18n import current
-    # Nothing to warn about is not the same as nothing on record: say which it is.
-    below = [] if pairs else below_threshold(db, args.command_line)
 
     for _, item in pairs[: args.top]:
         print(item.rule(lang=current()))
-    return 0
-
-
     for found in below:
         print(
             t(
@@ -600,6 +600,9 @@ def _check(args: argparse.Namespace) -> int:
                 rate=found.shown_rate,
             )
         )
+    return 0
+
+
 def _hook(args: argparse.Namespace) -> int:
     """Whatever goes wrong, the hook answers as it does when it has nothing to say."""
     import sys
@@ -1493,6 +1496,9 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
         help=t("opt.link.no_hooks"),
     )
     hooks.add_argument("--hooks", action="store_true", help=t("opt.link.hooks"))
+    gates = linker.add_mutually_exclusive_group()
+    gates.add_argument("--no-gates", action="store_true", help=t("opt.link.no_gates"))
+    gates.add_argument("--gates", action="store_true", help=t("opt.link.gates"))
     linker.add_argument("--adopt", action="store_true", help=t("opt.link.adopt"))
     linker.add_argument(
         "--refresh-every", type=_positive, default=None, metavar="N", help=t("opt.link.refresh")

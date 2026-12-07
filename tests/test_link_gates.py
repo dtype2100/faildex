@@ -1,0 +1,155 @@
+"""`faildex link` gives Claude Code's user settings the rest of faildex's hook: PostToolBatch
+(file-editing errors that come in no PostToolUseFailure) and the Stop gate's
+UserPromptSubmit and Stop, so the gates run in every project and outside any.
+`--no-gates` leaves the gate hooks out and is remembered; `--gates` brings them back;
+`--no-hooks claude` leaves out every one; `--remove` takes them all out. Other tools'
+hooks stay.
+
+Every test works in a temporary home; none touches the real one.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from faildex.agent_hooks import CLAUDE_TIMEOUTS
+from faildex.cli import main
+from faildex.gatecli import HOOK_TIMEOUTS
+from faildex.link import check, link, unlink
+
+OTHER = {"type": "command", "command": "herdr hook", "timeout": 3}
+COMMAND = "faildex hook --agent claude"
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
+def _settings(home: Path) -> Path:
+    return home / ".claude" / "settings.json"
+
+
+def _hooks(home: Path) -> dict:
+    return json.loads(_settings(home).read_text()).get("hooks", {})
+
+
+def _ours(home: Path) -> dict[str, list[int]]:
+    """Each event's faildex hooks, by their timeout."""
+    return {
+        event: [
+            hook["timeout"]
+            for group in groups
+            for hook in group["hooks"]
+            if hook["command"].endswith("hook --agent claude")
+        ]
+        for event, groups in _hooks(home).items()
+    }
+
+
+def _record(home: Path) -> dict:
+    return json.loads((home / ".faildex-link.json").read_text())
+
+
+ALL = {"PostToolUseFailure": [5], "PostToolBatch": [5], "UserPromptSubmit": [30], "Stop": [600]}
+NO_GATES = {"PostToolUseFailure": [5], "PostToolBatch": [5]}
+
+
+def test_the_timeouts_are_the_gate_commands_own():
+    assert CLAUDE_TIMEOUTS == {"PostToolBatch": 5, **dict(HOOK_TIMEOUTS)}
+    assert dict(HOOK_TIMEOUTS) == {"UserPromptSubmit": 30, "Stop": 600}
+
+
+def test_link_puts_in_every_event_once(home, tmp_path):
+    link(tmp_path / "rules.md", home)
+    assert _ours(home) == ALL
+    for event in ("PostToolBatch", "UserPromptSubmit", "Stop"):
+        (group,) = _hooks(home)[event]
+        assert set(group) == {"hooks"}  # no matcher on these events
+    before = _settings(home).read_bytes()
+    link(tmp_path / "rules.md", home)
+    assert _settings(home).read_bytes() == before
+
+
+def test_other_tools_hooks_on_the_same_events_stay(home, tmp_path):
+    path = _settings(home)
+    path.parent.mkdir()
+    original = {"Stop": [{"hooks": [OTHER]}], "UserPromptSubmit": [{"hooks": [OTHER]}]}
+    path.write_text(json.dumps({"hooks": original}))
+    link(tmp_path / "rules.md", home)
+    assert _hooks(home)["Stop"][0] == {"hooks": [OTHER]}
+    assert _hooks(home)["UserPromptSubmit"][0] == {"hooks": [OTHER]}
+    assert _ours(home) == ALL
+    unlink(tmp_path / "rules.md", home)
+    assert _hooks(home) == original
+
+
+def test_no_gates_is_remembered_and_gates_brings_them_back(home, tmp_path):
+    rules = tmp_path / "rules.md"
+    link(rules, home)
+    link(rules, home, gates=False)  # takes out the gate hooks link wrote
+    assert _ours(home) == NO_GATES and _record(home)["gates"] is False
+    link(rules, home)  # a later plain link keeps the choice
+    assert _ours(home) == NO_GATES and _record(home)["gates"] is False
+    link(rules, home, gates=True)
+    assert _ours(home) == ALL and "gates" not in _record(home)
+
+
+def test_no_hooks_for_claude_leaves_out_every_one(home, tmp_path):
+    rules = tmp_path / "rules.md"
+    link(rules, home)
+    link(rules, home, hooks_off={"claude"})
+    assert _hooks(home) == {} if _settings(home).exists() else True
+    assert all(not timeouts for timeouts in _ours(home).values())
+
+
+def test_a_hand_written_gate_hook_stays_and_gets_no_copy_beside_it(home, tmp_path):
+    mine = {"type": "command", "command": "faildex hook --store /s", "timeout": 600}
+    path = _settings(home)
+    path.parent.mkdir()
+    path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [mine]}]}}))
+    steps = link(tmp_path / "rules.md", home)
+    assert _hooks(home)["Stop"] == [{"hooks": [mine]}]
+    assert any(s.status == "not managed" and s.note.startswith("Stop: ") for s in steps)
+
+
+def test_a_link_gate_hook_keeps_its_options(home, tmp_path):
+    mine = {
+        "type": "command",
+        "command": "/old/faildex hook --agent claude --store /s",
+        "timeout": 600,
+    }
+    path = _settings(home)
+    path.parent.mkdir()
+    path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [mine]}]}}))
+    link(tmp_path / "rules.md", home)
+    assert _hooks(home)["Stop"] == [{"hooks": [{**mine, "command": f"{COMMAND} --store /s"}]}]
+
+
+def test_link_check_lists_them(home, tmp_path):
+    link(tmp_path / "rules.md", home)
+    notes = [s.note for s in check(tmp_path / "rules.md", home) if s.status == "managed"]
+    for event in ALL:
+        assert any(note.startswith(f"{event}: ") for note in notes), event
+
+
+def test_the_command_line(home, tmp_path, capsys):
+    rules = ["--rules", str(tmp_path / "rules.md")]
+    assert main(["link", *rules, "--no-gates"]) == 0
+    assert _ours(home) == NO_GATES
+    assert main(["link", *rules]) == 0
+    assert _ours(home) == NO_GATES
+    assert main(["link", *rules, "--gates"]) == 0
+    assert _ours(home) == ALL
+    capsys.readouterr()
+    for wrong in (["--gates", "--no-gates"], ["--remove", "--no-gates"]):
+        with pytest.raises(SystemExit) as done:
+            main(["link", *rules, *wrong])
+        assert done.value.code == 2
+    assert main(["link", *rules, "--remove"]) == 0
+    assert all(not timeouts for timeouts in _ours(home).values())

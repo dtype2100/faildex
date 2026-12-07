@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from faildex.gatecli import HOOK_TIMEOUTS
 from faildex.rulesfile import write
 
 # A path made of these characters alone means the same to every shell a hook runner uses.
@@ -227,7 +228,9 @@ def _same(hook: dict, group: dict | None, command: str) -> tuple[str, str, str]:
     return command, json.dumps(rest, sort_keys=True), json.dumps(where, sort_keys=True)
 
 
-def _plain(agent: str, hook: dict, group: dict | None, kept: list[str]) -> bool:
+def _plain(
+    agent: str, hook: dict, group: dict | None, kept: list[str], event: str | None = None
+) -> bool:
     """A link hook with no option of its own, in the shape `faildex link` writes it: the
     hook `--adopt` may replace."""
     rest = {key: value for key, value in hook.items() if key != "command"}
@@ -236,6 +239,8 @@ def _plain(agent: str, hook: dict, group: dict | None, kept: list[str]) -> bool:
         return False
     if agent == "cursor":
         return group is None and rest == {}
+    if agent == "claude" and event in CLAUDE_TIMEOUTS:  # no matcher on these events
+        return rest == {"type": "command", "timeout": CLAUDE_TIMEOUTS[event]} and where == {}
     shape = {"type": "command", "timeout": 5}
     return rest == shape and where == ({"matcher": CLAUDE_MATCHER} if agent == "claude" else {})
 
@@ -279,7 +284,7 @@ def _manage(
         if plan is not None and not plan[2]:
             if plan[0]:
                 linked.add(_same(hook, group, canonical(plan[1])))
-                own = own or not _plain(agent, hook, group, plan[1])
+                own = own or not _plain(agent, hook, group, plan[1], event)
             else:
                 hand.add(canonical(plan[1]))
         return hook
@@ -477,6 +482,11 @@ def inventory(
         return hook
 
     _walk(entries_of(before), scan)
+    if agent == "claude":  # the other events link gives the hook (CLAUDE_TIMEOUTS)
+        for event in CLAUDE_TIMEOUTS:
+            seen = []
+            _manage(entries_of(event), "claude", event, program, False, [], None, None, seen)
+            out += [(event, command, item) for command, item in seen]
     return out
 
 
@@ -580,6 +590,13 @@ def configure(
 CLAUDE_EVENT = "PostToolUseFailure"
 CLAUDE_MATCHER = "*"  # every tool: shell, file tools and MCP tools
 OLD_MATCHER = "Bash"  # what link wrote before: after a failed shell call only
+# The other Claude Code events faildex's hook answers, each in a group of its own with no
+# matcher, and the timeout link gives it: PostToolBatch for the file-editing errors that
+# come in no PostToolUseFailure (hook.py), and the Stop gate's two events (gatehook.py),
+# with the very timeouts `faildex gate init --hooks` writes for them.
+BATCH_EVENT = ("PostToolBatch", 5)
+GATE_EVENTS = tuple(HOOK_TIMEOUTS)
+CLAUDE_TIMEOUTS = dict((BATCH_EVENT, *GATE_EVENTS))
 CLAUDE_ARGS = "hook --agent claude"  # after the program; shell-safe tokens only, as above
 WOULD = {"installed": "would install", "moved": "would move", "updated": "would update"}
 
@@ -745,6 +762,43 @@ def _before(
     return kept, list(moving.values()), gone
 
 
+def _events(
+    hooks: dict,
+    events: Iterable[str],
+    gone: Iterable[str],
+    program: str,
+    adopt: bool,
+    left: list,
+) -> bool:
+    """faildex's hook under each of `events` (of CLAUDE_TIMEOUTS) in `hooks`, in a group
+    of its own with no matcher, the one link wrote before brought up to date in place
+    (`_manage`); the link hooks under each of `gone` taken out. Other hooks stay; a faildex
+    hook left as it is goes into `left`. Whether a hook was added."""
+    added = False
+    for event in gone:
+        kept, ours = _split(_groups(hooks, event), _taker("claude", "tool", event, left))
+        if ours:
+            if kept:
+                hooks[event] = kept
+            else:
+                hooks.pop(event, None)
+    for event in events:
+        here: list[Found] = []
+        groups, managed = _manage(_groups(hooks, event), "claude", event, program, adopt, here)
+        if not managed and not here:
+            entry = {
+                "type": "command",
+                "command": _command(program, "claude", []),
+                "timeout": CLAUDE_TIMEOUTS[event],
+            }
+            groups = groups + [{"hooks": [entry]}]
+            added = True
+        if groups:
+            hooks[event] = groups
+        left.extend(here)
+    return added
+
+
 def configure_claude(
     path: Path,
     remove: bool,
@@ -754,6 +808,8 @@ def configure_claude(
     refresh_every: int | None = None,
     found: list | None = None,
     made: list | None = None,
+    events: Iterable[str] = (),
+    gone: Iterable[str] = (),
 ) -> tuple[str, str]:
     """Put faildex's hook under PostToolUseFailure in Claude Code's settings.json, or take
     it out of PostToolUseFailure and PreToolUse. Return (status, note). The hook starts
@@ -771,6 +827,10 @@ def configure_claude(
     file. A symlink, invalid JSON or an unexpected shape is left alone, with the reason.
     The file is never deleted, even when a removal leaves nothing else in it; each backup
     made here goes into `made` with its identity (`_backup`).
+
+    `events` (of CLAUDE_TIMEOUTS) get faildex's hook too, and the link hooks under each
+    of `gone` go (`_events`), in the same write. Taking hooks out takes the link hooks
+    under every one of CLAUDE_TIMEOUTS as well.
     """
     if path.is_symlink():
         return "skipped", "settings.json is a symlink; left alone"
@@ -803,8 +863,10 @@ def configure_claude(
                     hooks[event] = kept
                 else:
                     hooks.pop(event, None)
-            if (post_ours or pre_ours) and not hooks:
-                data.pop("hooks")  # it held only faildex's hook
+            had = bool(hooks)
+            _events(hooks, (), CLAUDE_TIMEOUTS, program, False, left)
+            if (post_ours or pre_ours or had) and not hooks:
+                data.pop("hooks")  # it held only faildex's hooks
         else:
             pre_kept, moving, pre_gone = _before(pre, post, program, refresh_every, left)
             if pre_gone:  # faildex no longer runs before a Claude Code call
@@ -840,6 +902,7 @@ def configure_claude(
                 status = "moved" if moving else "updated"
             if post:
                 hooks[CLAUDE_EVENT] = post
+            _events(hooks, events, gone, program, adopt, here)
             left = here + left
         if found is not None:
             found.extend(left)

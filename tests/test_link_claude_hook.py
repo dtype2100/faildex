@@ -14,7 +14,14 @@ from faildex.cli import main
 from faildex.link import link, unlink
 
 OURS = {"type": "command", "command": "faildex hook --agent claude", "timeout": 5}
-INSTALLED = {"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [OURS]}]}}
+# The other events link gives the hook: PostToolBatch (file-editing errors), and the Stop
+# gate's UserPromptSubmit and Stop with `gate init --hooks`'s timeouts.
+EVENTS = {
+    "PostToolBatch": [{"hooks": [OURS]}],
+    "UserPromptSubmit": [{"hooks": [{**OURS, "timeout": 30}]}],
+    "Stop": [{"hooks": [{**OURS, "timeout": 600}]}],
+}
+INSTALLED = {"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [OURS]}], **EVENTS}}
 OTHER = {"type": "command", "command": "herdr hook", "timeout": 3}
 
 
@@ -84,7 +91,13 @@ def test_other_keys_and_hooks_are_kept_in_order_and_a_backup_is_made(home, tmp_p
     assert _link(home, tmp_path).status == "installed"
     data = json.loads(path.read_text())
     assert list(data) == ["model", "hooks", "permissions"]
-    assert list(data["hooks"]) == ["PreToolUse", "PostToolUseFailure", "Stop"]
+    assert list(data["hooks"]) == [
+        "PreToolUse",
+        "PostToolUseFailure",
+        "Stop",
+        "PostToolBatch",
+        "UserPromptSubmit",
+    ]
     assert data["hooks"]["PostToolUseFailure"] == [
         {"matcher": "Edit", "hooks": [OTHER]},
         {"matcher": "*", "hooks": [OURS]},
@@ -93,7 +106,8 @@ def test_other_keys_and_hooks_are_kept_in_order_and_a_backup_is_made(home, tmp_p
         k: v for k, v in original.items() if k != "hooks"
     }
     assert data["hooks"]["PreToolUse"] == original["hooks"]["PreToolUse"]
-    assert data["hooks"]["Stop"] == original["hooks"]["Stop"]
+    # Another tool's Stop hook stays first; faildex's comes in a group of its own after it.
+    assert data["hooks"]["Stop"] == original["hooks"]["Stop"] + EVENTS["Stop"]
     (backup,) = _backups(home)
     assert backup.read_bytes() == before
 
@@ -151,7 +165,7 @@ def test_a_pre_tool_use_link_hook_stays_beside_a_hand_written_one_after_failure(
     """Review r2: it goes only as an exact copy of a link hook after a failure."""
     post = [{"matcher": "Bash", "hooks": [{"command": "faildex hook --log /l"}]}]
     pre = [{"matcher": "Bash", "hooks": [OTHER, {"command": "faildex hook --agent claude"}]}]
-    path = _write(home, {"hooks": {"PreToolUse": pre, "PostToolUseFailure": post}})
+    path = _write(home, {"hooks": {"PreToolUse": pre, "PostToolUseFailure": post, **EVENTS}})
     before = path.read_bytes()
     steps = link(tmp_path / "rules.md", home)
     assert _step(steps).status == "already" and path.read_bytes() == before
@@ -170,6 +184,7 @@ def test_a_pre_tool_use_link_hook_goes_as_a_copy_of_the_link_hook_after_failure(
             "PostToolUseFailure": [
                 {"matcher": "*", "hooks": [{"command": "faildex hook --agent claude"}]}
             ],
+            **EVENTS,
         }
     }
     assert len(_backups(home)) == 1
@@ -183,6 +198,7 @@ def test_hand_written_hooks_under_both_events_stay(home, tmp_path):
             "PostToolUseFailure": [
                 {"matcher": "Bash", "hooks": [{"command": "faildex hook --log /l"}]}
             ],
+            **EVENTS,
         }
     }
     path = _write(home, both)
@@ -193,7 +209,8 @@ def test_hand_written_hooks_under_both_events_stay(home, tmp_path):
 
 def test_only_post_tool_use_failure_is_already(home, tmp_path):
     path = _write(
-        home, {"hooks": {"PostToolUseFailure": [{"hooks": [{"command": "faildex hook"}]}]}}
+        home,
+        {"hooks": {"PostToolUseFailure": [{"hooks": [{"command": "faildex hook"}]}], **EVENTS}},
     )
     before = path.read_bytes()
     assert _link(home, tmp_path).status == "already"

@@ -6,8 +6,9 @@ when to ask faildex (before retrying a failed command, when asked what keeps
 going wrong). This module wires both in, and takes them out again:
 
 - Claude Code: an `@<file>` import line in `~/.claude/CLAUDE.md`, the skill at
-  `~/.claude/skills/faildex/SKILL.md`, and the hook after a failed shell call
-  (PostToolUseFailure) in `~/.claude/settings.json`.
+  `~/.claude/skills/faildex/SKILL.md`, and in `~/.claude/settings.json` the hook after
+  any failed tool call (PostToolUseFailure, matcher "*", and PostToolBatch) and the Stop
+  gate's hooks (UserPromptSubmit, Stop; `--no-gates` leaves them out).
 - Antigravity: a plugin at `~/.gemini/config/plugins/faildex-rules/` whose
   `rules/AGENTS.md` is a link to the file, whose `skills/faildex/SKILL.md` is
   the skill (Antigravity loads plugin rules and skills in every workspace), and whose
@@ -245,6 +246,8 @@ def _ownership(home: Path) -> dict[str, list[str]] | None:
         raise ValueError("invalid faildex link ownership file")
     if "mcp_server" in data and not isinstance(data["mcp_server"], dict):
         raise ValueError("invalid faildex link ownership file")
+    if "gates" in data and data["gates"] is not False:
+        raise ValueError("invalid faildex link ownership file")
     # Former settings files are not link's to delete; each backup record is checked
     # entry by entry when pruning, and one that does not hold is simply not used.
     data["files"] = [name for name in data["files"] if name in files]
@@ -444,18 +447,30 @@ def _claude_hook(
     refresh_every: int | None = None,
     found: list | None = None,
     made: list | None = None,
+    gates: bool = True,
 ) -> Step:
-    """faildex's PostToolUseFailure hook in ~/.claude/settings.json (`configure_claude`);
-    the file itself stays, whatever is left in it."""
-    from faildex.agent_hooks import configure_claude
+    """faildex's PostToolUseFailure hook in ~/.claude/settings.json (`configure_claude`),
+    with its PostToolBatch hook and, with `gates`, its UserPromptSubmit and Stop hooks
+    (without, link's own hooks there go); the file itself stays, whatever is left in it."""
+    from faildex.agent_hooks import BATCH_EVENT, GATE_EVENTS, configure_claude
 
     settings = home / ".claude" / "settings.json"
     if _symlink_path(settings, home):
         return Step(
             "Claude Code", "skipped", settings, "settings.json is a symlink; left alone", "hooks"
         )
+    names = [event for event, _ in GATE_EVENTS]
     status, note = configure_claude(
-        settings, remove, dry_run, program, adopt, refresh_every, found, made=made
+        settings,
+        remove,
+        dry_run,
+        program,
+        adopt,
+        refresh_every,
+        found,
+        made=made,
+        events=[BATCH_EVENT[0]] + (names if gates else []),
+        gone=[] if gates else names,
     )
     return Step("Claude Code", status, settings, note, "hooks")
 
@@ -541,9 +556,15 @@ def link(
     hooks_off: Iterable[str] | None = None,
     adopt: bool = False,
     refresh_every: int | None = None,
+    gates: bool | None = None,
 ) -> list[Step]:
     """Wire faildex into every agent found under `home`; hooks and the Antigravity MCP
     server start `program` (`faildex` by name, or the path `hook_program` gives).
+
+    Claude Code gets the hook after a failed call (PostToolUseFailure, PostToolBatch) and,
+    unless `gates` is False, the Stop gate's hooks (UserPromptSubmit, Stop) in its user
+    settings, so the gates run in every project and outside any. `gates` None keeps what
+    the last link chose (`"gates": false` in `~/.faildex-link.json`).
 
     A faildex hook an earlier `faildex link` wrote is brought up to date, its --store,
     --log and --refresh-every kept; one written by hand, or with other options, stays and
@@ -559,6 +580,7 @@ def link(
     rules = rules.expanduser().resolve()
     owned = _ownership(home)
     off = set((owned or {}).get("hooks_off", []) if hooks_off is None else hooks_off)
+    gates_off = (owned or {}).get("gates") is False if gates is None else not gates
     if not off <= set(HOOK_AGENTS):
         raise ValueError(f"no faildex hooks for {', '.join(sorted(off - set(HOOK_AGENTS)))}")
     files, dirs = _link_paths()
@@ -626,6 +648,7 @@ def link(
             refresh_every,
             found,
             made=made.setdefault(HOOK_FILES[0], []),
+            gates=not gates_off,
         )
         steps.append(step)
         steps += _left("Claude Code", step.where, found, program)
@@ -762,6 +785,8 @@ def link(
             record["joined"] = joined
         if off:
             record["hooks_off"] = sorted(off)
+        if gates_off:
+            record["gates"] = False
         state = home / ".faildex-link.json"
         try:
             state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")

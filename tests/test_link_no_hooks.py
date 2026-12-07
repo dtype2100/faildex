@@ -31,6 +31,11 @@ def _home(tmp_path: Path) -> Path:
     return home
 
 
+# faildex link's Claude Code hooks: after a failed call (PostToolUseFailure, PostToolBatch)
+# and the Stop gate's (UserPromptSubmit, Stop); one session-start hook for Codex and Cursor.
+ON = {FILES[0]: 4, FILES[1]: 1, FILES[2]: 1}
+
+
 def _ours(home: Path) -> dict[str, int]:
     """How many faildex hooks each hook file holds."""
     return {
@@ -73,16 +78,16 @@ def test_hooks_turns_them_back_on_and_they_stay_on(tmp_path):
     rules = tmp_path / "rules.md"
     link(rules, home, hooks_off=ALL)
     steps = link(rules, home, hooks_off=set())
-    assert set(_ours(home).values()) == {1}
+    assert _ours(home) == ON
     assert {status for status, _ in _hook_steps(steps).values()} == {"installed"}
     link(rules, home)
-    assert set(_ours(home).values()) == {1}
+    assert _ours(home) == ON
 
 
 def test_no_hooks_for_one_agent_leaves_the_others(tmp_path):
     home = _home(tmp_path)
     link(tmp_path / "rules.md", home, hooks_off={"cursor"})
-    assert _ours(home) == {FILES[0]: 1, FILES[1]: 1, FILES[2]: 0}
+    assert _ours(home) == {FILES[0]: 4, FILES[1]: 1, FILES[2]: 0}
 
 
 def test_no_hooks_after_a_link_takes_ours_out_and_keeps_the_others(tmp_path):
@@ -143,11 +148,11 @@ def test_the_command_line(capsys):
     assert "faildex link --hooks" in out
     assert set(_ours(home).values()) == {0}
     assert main(["link", "--no-hooks", "cursor"]) == 0
-    assert _ours(home) == {FILES[0]: 1, FILES[1]: 1, FILES[2]: 0}
+    assert _ours(home) == {FILES[0]: 4, FILES[1]: 1, FILES[2]: 0}
     assert main(["link"]) == 0
     assert _ours(home)[FILES[2]] == 0
     assert main(["link", "--hooks"]) == 0
-    assert set(_ours(home).values()) == {1}
+    assert _ours(home) == ON
 
 
 def test_hooks_and_no_hooks_together_are_refused():
