@@ -281,7 +281,7 @@ class Index:
     def __init__(self, data: dict):
         self._commands = data["commands"]
         self._shell = data["shell"]
-        self._tools = data["tools"]
+        self._tools = data.get("tools", {})  # `load` checks it; one built by hand may lack it
         self._gates = data["gates"]
 
     def gate_records(self, gate: str, sig: str) -> list[dict]:

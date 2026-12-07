@@ -15,7 +15,7 @@ def test_the_index_lists_gate_failures_by_signature(tmp_path):
     _ingest("--claude", _logs(tmp_path / "logs"), "--events", _events(tmp_path / "e.jsonl"),
             "--store", store)
     data = json.loads(index.beside(store).read_text(encoding="utf-8"))
-    assert data["version"] == 4
+    assert data["version"] == 5  # 5 added `tools`
     rows = data["gates"][GATE_KEY][SIG]
     assert rows == [
         {"intent": intent("p1"), "ts": "2026-12-06T08:00:00Z", "status": "caught",

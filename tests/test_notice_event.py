@@ -42,7 +42,7 @@ def test_a_notice_given_adds_one_notice_event(seeded, monkeypatch, capsys, tmp_p
     assert with_event and with_event == without
     strip = [{k: v for k, v in e.items() if k != "ts"} for e in _lines(log)]
     assert strip == [{k: v for k, v in e.items() if k != "ts"} for e in _lines(log_off)]
-    assert set(_lines(log)[0]) == {"ts", "command", "warnings", "event"}
+    assert set(_lines(log)[0]) == {"ts", "command", "warnings", "event", "tool"}
     (notice,) = _lines(events)
     assert set(notice) == {"v", "event", "event_id", "ts", "agent", "session_id", "prompt_id",
                            "permission_mode", "tool_use_id"}

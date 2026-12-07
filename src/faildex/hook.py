@@ -312,13 +312,14 @@ def _precedent(source, record, min_sessions: int):
     from faildex.normalize import shell_sig
 
     key, _ = record.failure
-    shell = shell_sig(key) if record.tool in SHELL_TOOLS else None
-    if record.tool not in SHELL_TOOLS:
+    tool = getattr(record, "tool", "Bash")  # a record made without one is a shell call
+    shell = shell_sig(key) if tool in SHELL_TOOLS else None
+    if tool not in SHELL_TOOLS:
         # A tool that is not a shell, by its full name: its failures ran no command.
         if hasattr(source, "tool_failures"):
-            items = source.tool_failures(record.tool)
+            items = source.tool_failures(tool)
         else:
-            items = tool_failures(source, record.tool).values()
+            items = tool_failures(source, tool).values()
         item = next((item for item in items if item.sig == key), None)
     elif shell:
         # The shell stopped the line before any program ran (a glob that matched
@@ -369,8 +370,9 @@ def _post_warning(source, record, min_sessions: int) -> tuple[str, str] | None:
     from faildex.normalize import shell_sig
 
     step = not record.compound
-    if record.tool not in SHELL_TOOLS:
-        subject = tool_name(record.tool)
+    tool = getattr(record, "tool", "Bash")
+    if tool not in SHELL_TOOLS:
+        subject = tool_name(tool)
     else:
         subject = "zsh" if shell_sig(record.failure[0]) else record.command
     context = "\n".join(
