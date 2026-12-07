@@ -158,6 +158,7 @@ SYMLINK = "a symlink is there; left alone"
 REGULAR_FILE = "a regular file is there; not replaced"
 NOT_LINKS = "not made by faildex link; left alone"
 GROK_FILE = "faildex-rules.md"
+OLD_MATCHER_NOTE = "PostToolUseFailure: matcher Bash, the old matcher: no notice after other tools; run faildex link"
 MCP_OTHERS = "faildex's server taken out; the rest is yours (changed by you; left alone)"
 MCP_INVALID = "not valid JSON; left alone"
 MANIFEST_KEPT = "kept while other plugin files stay, so --remove can run again"
@@ -1341,9 +1342,11 @@ def _check_skill(agent: str, dest: Path) -> Step:
 
 
 def _check_hooks(agent: str, kind: str, path: Path, program: str) -> list[Step]:
-    from faildex.agent_hooks import backups, inventory
+    from faildex.agent_hooks import backups, inventory, on_old_matcher
 
     steps = []
+    if kind == "claude" and path.exists() and not path.is_symlink() and on_old_matcher(path):
+        steps.append(Step(agent, "differs", path, OLD_MATCHER_NOTE, "hooks"))
     if path.exists() and not path.is_symlink():
         try:
             found = inventory(kind, path, program)

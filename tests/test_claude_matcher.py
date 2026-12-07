@@ -141,3 +141,48 @@ def test_remove_takes_out_the_every_tool_hook(tmp_path):
     )
     assert configure_claude(path, True, False)[0] == "removed"
     assert _post(path) == [{"matcher": "*", "hooks": [OTHER]}]
+
+
+# `faildex link --check` (review r1 P2-1, P2-4) ------------------------------------------
+
+
+def _home_with(tmp_path: Path, hooks: dict) -> Path:
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps({"hooks": hooks}))
+    return home
+
+
+def test_check_says_an_install_under_the_old_matcher_needs_a_link(tmp_path, monkeypatch, capsys):
+    from faildex.cli import main
+    from faildex.link import OLD_MATCHER_NOTE, check, link
+
+    home = _home_with(tmp_path, {"PostToolUseFailure": [{"matcher": "Bash", "hooks": [OURS]}]})
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    rules = tmp_path / "rules.md"
+    old = [s for s in check(rules, home) if s.note == OLD_MATCHER_NOTE]
+    assert [(s.agent, s.status) for s in old] == [("Claude Code", "differs")]
+    assert "run faildex link" in OLD_MATCHER_NOTE
+    assert main(["--lang", "ko", "link", "--check", "--rules", str(rules)]) == 0
+    assert "예전 matcher Bash" in capsys.readouterr().out
+    link(rules, home)
+    assert not [s for s in check(rules, home) if s.note == OLD_MATCHER_NOTE]
+
+
+@pytest.mark.parametrize("event", ["Stop", "UserPromptSubmit", "PostToolBatch"])
+def test_check_shows_a_second_link_hook_as_it_is_on_disk(tmp_path, event):
+    from faildex.agent_hooks import CLAUDE_TIMEOUTS, inventory
+
+    timeout = CLAUDE_TIMEOUTS[event]
+    first = {"type": "command", "command": "faildex hook --agent claude", "timeout": timeout}
+    second = {**first, "command": "/gone/faildex hook --agent claude --store /b"}
+    path = _settings(tmp_path, {"hooks": {event: [{"hooks": [first, second]}]}})
+    found = {command: item for name, command, item in inventory("claude", path) if name == event}
+    assert set(found) == {first["command"], second["command"]}
+    item = found[second["command"]]
+    assert (item.reason, item.command, item.program) == (
+        "several",
+        second["command"],
+        "/gone/faildex",
+    )

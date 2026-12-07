@@ -460,14 +460,20 @@ def inventory(
             raise ValueError("hook event must contain objects")
         return copy.deepcopy(entries)
 
-    seen: list = []
-    encoded = None if agent == "claude" else "token"
-    _manage(entries_of(current), agent, current, program, False, [], encoded, None, seen)
-    out = []
-    for command, item in seen:
-        if item is not None and item.command != command:  # "several": shown as rewritten
-            item = Found(current, command, _hook_words(command)[0], item.reason, item.not_kept)
-        out.append((current, command, item))  # each hook as it is on disk
+    def as_on_disk(event: str, encoded: str | None) -> list:
+        """(event, command, verdict) of each faildex hook under `event`, as `_manage`
+        judges it, each with its command and program as on disk: a "several" verdict
+        carries the command as link would rewrite it, so it is put back."""
+        seen: list = []
+        _manage(entries_of(event), agent, event, program, False, [], encoded, None, seen)
+        out = []
+        for command, item in seen:
+            if item is not None and item.command != command:
+                item = Found(event, command, _hook_words(command)[0], item.reason, item.not_kept)
+            out.append((event, command, item))
+        return out
+
+    out = as_on_disk(current, None if agent == "claude" else "token")
     # What stays before a call is judged against what is after one, hook by hook: `_before`
     # gives a verdict for each link hook it walks, in the order this walk meets them.
     verdicts: list = []
@@ -492,10 +498,26 @@ def inventory(
     _walk(entries_of(before), scan)
     if agent == "claude":  # the other events link gives the hook (CLAUDE_TIMEOUTS)
         for event in CLAUDE_TIMEOUTS:
-            seen = []
-            _manage(entries_of(event), "claude", event, program, False, [], None, None, seen)
-            out += [(event, command, item) for command, item in seen]
+            out += as_on_disk(event, None)
     return out
+
+
+def on_old_matcher(path: Path) -> bool:
+    """Whether a link hook in Claude Code's settings still runs under matcher `Bash` only
+    (what an earlier `faildex link` wrote): no notice after other tools until `faildex
+    link` moves it (`_widen`). Read only; False when the file cannot be read as hooks."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        groups = data["hooks"][CLAUDE_EVENT]
+        return any(
+            isinstance(group, dict)
+            and {key: value for key, value in group.items() if key != "hooks"}
+            == {"matcher": OLD_MATCHER}
+            and any(_linked(hook) for hook in _children(group) if isinstance(hook, dict))
+            for group in groups
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
 
 
 def configure(
