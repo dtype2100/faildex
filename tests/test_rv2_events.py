@@ -357,6 +357,34 @@ def test_confirmed_counts_sentence_keys_not_finding_keys(tmp_path, capsys):
     assert "repeated requests: 1, confirmed: 0" in capsys.readouterr().out
 
 
+def test_repeat_json_is_read_as_repeat_settings_reads_it():
+    """Review r1 of #83: a byte order mark is skipped; a file nested too deep or over 1 MiB
+    counts 0 and does not stop the command."""
+    from faildex.intents import REPEAT_LIMIT, confirmed_requests
+
+    path = Path.home() / ".faildex" / "repeat.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    good = json.dumps({"ignore": [], "confirmed": {KEY: FINDING}})
+    path.write_bytes(good.encode("utf-8-sig"))
+    assert confirmed_requests() == 1
+    path.write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+    assert confirmed_requests() == 0
+    path.write_text(good[:-1] + "," + '"pad": "' + "x" * REPEAT_LIMIT + '"}', encoding="utf-8")
+    assert path.stat().st_size > REPEAT_LIMIT and confirmed_requests() == 0
+
+
+def test_deeply_nested_repeat_json_does_not_stop_report_repeats(tmp_path, capsys):
+    path = Path.home() / ".faildex" / "repeat.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+    events = write(tmp_path / "events.jsonl", _events())
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store), "--events", str(events)]) == 0
+    capsys.readouterr()
+    assert main(["report", "--repeats", "--store", str(store), "--events", str(events)]) == 0
+    assert "repeated requests: 1, confirmed: 0" in capsys.readouterr().out
+
+
 def test_without_the_new_events_the_outputs_are_as_before(tmp_path, capsys):
     old = [
         e
