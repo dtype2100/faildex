@@ -978,6 +978,8 @@ def _check_report_options(args: argparse.Namespace, parser: argparse.ArgumentPar
     given = (args.split, args.key, args.hook_log)
     if args.repeats and any(value is not None for value in given):
         parser.error(t("err.repeat_options"))
+    if args.events is not None and not args.repeats:
+        parser.error(t("err.repeat_events"))
 
 
 def _check_intent_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -1039,7 +1041,8 @@ def _repeats(args: argparse.Namespace) -> int:
         if not args.scenario:
             from faildex.eventlog import default_path
 
-            requests = intents.render_request_repeats(*intents.request_repeats(default_path()))
+            counts = intents.request_repeats(args.events or default_path())
+            requests = intents.render_request_repeats(*counts)
             if requests:
                 _say(requests)
         if not recorded and any(args.all or row["repeats"] for row in rows):
@@ -1512,6 +1515,9 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     report.add_argument("--by-loop", action="store_true", help=t("opt.report.by_loop"))
     report.add_argument("--all", action="store_true", help=t("opt.report.all"))
     report.add_argument("--scenario", action="store_true", help=t("opt.scenario"))
+    report.add_argument(
+        "--events", type=_path, default=None, metavar="FILE", help=t("opt.report.events")
+    )
     report.set_defaults(run=_report)
 
     intent = add("intent")

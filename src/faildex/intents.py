@@ -397,7 +397,7 @@ def stop_checks(events_path: Path | None, intent_id: str) -> list[dict]:
     """The report gate and requirement-list events of one instruction in the event log, in
     the order its Stops wrote them (stop_seq, event_seq). Empty when there are none or the
     log cannot be read."""
-    from faildex.eventlog import ASKS_EVENTS, USER_GATE, read_events
+    from faildex.eventlog import ASKS_STOP_EVENTS, USER_GATE, read_events
     from faildex.eventlog import intent_id as make_id
 
     if events_path is None:
@@ -409,7 +409,7 @@ def stop_checks(events_path: Path | None, intent_id: str) -> list[dict]:
         if make_id(event["agent"], event["session_id"], event["prompt_id"]) != intent_id:
             continue
         report = str(event.get("gate", "")).startswith(USER_GATE)
-        if event["event"] in ASKS_EVENTS or (
+        if event["event"] in ASKS_STOP_EVENTS or (
             report and event["event"] in ("gate_failed", "gate_caught", "gate_escaped")
         ):
             found.append(event)

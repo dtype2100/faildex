@@ -214,6 +214,11 @@ def test_asks_and_repeat_events_are_read():
     blocked = clean(_events()[3])
     assert blocked["reason"] == "asks_open" and blocked["items"] == ["R2", "R3"]
     assert clean({**_events()[3], "reason": "asks_other"}) is None
+    no_attempt = dict(_events()[3])
+    del no_attempt["attempt"]
+    assert clean(no_attempt) is None  # attempt is required on asks_blocked only
+    assert clean(_events()[6])["items"] == []  # an empty list of ids is a list
+    assert "project" not in clean(_events()[3])  # no gate fields on asks events
     assert "items" not in clean({**_events()[3], "items": ["R2", "x"]})
     assert clean(_events()[7])["reason"] == "missing"
     seen = clean(_events()[10])
@@ -249,7 +254,7 @@ def test_report_and_asks_events_become_gates_and_gate_failures(tmp_path):
     }
     assert gates["builtin:asks"] == {
         "id": "builtin:asks",
-        "name": "builtin:asks",
+        "name": "asks",
         "kind": "builtin",
         "origin": "builtin",
         "first_seen": ts(3),
@@ -286,15 +291,13 @@ def test_mixed_events_in_any_order_give_one_projection(tmp_path):
 
 
 def _outputs(tmp_path, capsys, lines, name):
-    from pathlib import Path
 
     events = write(tmp_path / name / "events.jsonl", lines)
     store = tmp_path / name / "store"
     assert main(["ingest", "--store", str(store), "--events", str(events)]) == 0
-    home_log = Path.home() / ".faildex" / "events.jsonl"
-    write(home_log, lines)
     capsys.readouterr()
-    assert main(["report", "--repeats", "--all", "--store", str(store)]) == 0
+    argv = ["report", "--repeats", "--all", "--store", str(store), "--events", str(events)]
+    assert main(argv) == 0
     repeats = capsys.readouterr().out
     assert (
         main(["intent", "show", intent("q2"), "--store", str(store), "--events", str(events)]) == 0
@@ -306,7 +309,7 @@ def _outputs(tmp_path, capsys, lines, name):
 def test_report_repeats_and_intent_show_read_the_new_events(tmp_path, capsys):
     repeats, show = _outputs(tmp_path, capsys, _events(), "a")
     assert f"{REPORT}: summary-first" in repeats
-    assert "builtin:asks: asks_open" in repeats and "builtin:asks: asks_missing" in repeats
+    assert "asks: asks_open" in repeats and "asks: asks_missing" in repeats
     assert "repeated requests: 1, confirmed: 1" in repeats
     assert "Stop checks of this instruction (4, in order):" in show
     lines = show[show.index("Stop checks") :].splitlines()[1:5]

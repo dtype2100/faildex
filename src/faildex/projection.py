@@ -6,7 +6,7 @@ New nodes (no raw text in any of them):
     LoopStyle    id = in / on / out / unknown                  how the person worked
     Gate         id = "<project hash>:<gate id>"               a deterministic check
                  id = "user:<id>"                              a report gate (no project)
-                 id = "builtin:asks"                           the requirement-list check
+                 id = "builtin:asks", name "asks"              the requirement-list check
     GateFailure  id = "<intent>:<gate key>"                    that gate failing in that instruction
     AgentReview  id = "<intent>:agent:<reviewer>:<round>"      an agent review that raised findings
     HumanReview  id = "<intent>:human:<event id>"              a person's review that did
@@ -43,7 +43,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 
 from faildex.eventlog import (
-    ASKS_EVENTS,
+    ASKS_STOP_EVENTS,
     SEVERITIES,
     STOP_EVENTS,
     intent_id,
@@ -325,7 +325,7 @@ _AS_GATE = {"asks_blocked": "gate_failed", "asks_caught": "gate_caught", "asks_e
 
 
 def _gate_key(event: dict) -> str:
-    if event["event"] in ASKS_EVENTS:
+    if event["event"] in ASKS_STOP_EVENTS:
         return ASKS_GATE
     if event.get("project") is None:  # a report gate: user:<id>
         return event["gate"]
@@ -383,7 +383,7 @@ def project_events(events: list[dict]) -> dict:
         props = {
             "id": key,
             "project": found[0].get("project"),
-            "name": found[0].get("gate", key),
+            "name": "asks" if key == ASKS_GATE else found[0]["gate"],
             "first_seen": min(e["ts"] for e in found),
         }
         if key == ASKS_GATE:

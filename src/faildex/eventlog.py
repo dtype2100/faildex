@@ -33,8 +33,10 @@ from pathlib import Path
 STOP_EVENTS = frozenset(
     {"gate_failed", "gate_caught", "gate_escaped", "gate_flaky", "gate_error", "gate_changed"}
 )
-ASKS_EVENTS = frozenset({"asks_blocked", "asks_caught", "asks_escaped"})
-SESSION_EVENTS = STOP_EVENTS | ASKS_EVENTS | {"notice"}
+# The requirement-list check's Stop events: ordered with the gate events by (stop_seq,
+# event_seq), but they name no gate and no project (contract v5.3 U).
+ASKS_STOP_EVENTS = frozenset({"asks_blocked", "asks_caught", "asks_escaped"})
+SESSION_EVENTS = STOP_EVENTS | ASKS_STOP_EVENTS | {"notice"}
 EVENTS = SESSION_EVENTS | {"gate_trusted", "review", "prompt_repeat"}
 USER_GATE = "user:"  # a report gate's name in events and in the graph: user:<id>
 ASKS_REASONS = ("asks_missing", "asks_invalid", "asks_open", "asks_removed", "asks_silent")
@@ -220,7 +222,7 @@ _REQUIRED = {
     "gate_changed": ("project", "gate"),
     "gate_trusted": ("project", "gate"),
     "review": ("kind", "reviewer", "intent", "findings"),
-    "asks_blocked": ("reason", "stop_seq"),
+    "asks_blocked": ("reason", "stop_seq", "attempt"),
     "asks_caught": ("stop_seq",),
     "asks_escaped": ("reason", "stop_seq"),
     "prompt_repeat": ("intent", "key"),
@@ -339,7 +341,7 @@ def order_key(event: dict) -> tuple:
     `(ts, event_id)`, reviews by `(intent_ts, ts, event_id)`. Events of different kinds
     are never compared for a state, so their relative order only has to be fixed."""
     name = event["event"]
-    if name in STOP_EVENTS or name in ASKS_EVENTS:
+    if name in STOP_EVENTS or name in ASKS_STOP_EVENTS:
         group = (0, event["agent"], event["session_id"], event["prompt_id"])
         return (*group, event.get("stop_seq", 0), event.get("event_seq", 0), event["event_id"])
     if name == "notice":
