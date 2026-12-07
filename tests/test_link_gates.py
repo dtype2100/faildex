@@ -153,3 +153,79 @@ def test_the_command_line(home, tmp_path, capsys):
         assert done.value.code == 2
     assert main(["link", *rules, "--remove"]) == 0
     assert all(not timeouts for timeouts in _ours(home).values())
+
+
+# The PostToolBatch hook answers from the store the hook after a failure names (review r1 P1)
+
+
+def _failure_hook(home: Path, command: str, matcher: str = "Bash") -> None:
+    path = _settings(home)
+    path.parent.mkdir(exist_ok=True)
+    hook = {"type": "command", "command": command, "timeout": 5}
+    path.write_text(
+        json.dumps({"hooks": {"PostToolUseFailure": [{"matcher": matcher, "hooks": [hook]}]}})
+    )
+
+
+def _batch_command(home: Path) -> str:
+    (group,) = _hooks(home)["PostToolBatch"]
+    (hook,) = group["hooks"]
+    return hook["command"]
+
+
+def test_the_batch_hook_carries_the_store_and_log_but_not_the_refresh(home, tmp_path):
+    _failure_hook(home, "faildex hook --agent claude --store /s --log /l.jsonl --refresh-every 10")
+    rules = tmp_path / "rules.md"
+    link(rules, home)
+    assert _batch_command(home).endswith(" hook --agent claude --store /s --log /l.jsonl")
+    before = _settings(home).read_bytes()
+    link(rules, home)
+    assert _settings(home).read_bytes() == before
+
+
+def test_a_batch_hook_already_there_follows_the_failure_hook(home, tmp_path):
+    rules = tmp_path / "rules.md"
+    link(rules, home)
+    assert _batch_command(home).endswith(" hook --agent claude")
+    data = json.loads(_settings(home).read_text())
+    (group,) = data["hooks"]["PostToolUseFailure"]
+    group["hooks"][0]["command"] += " --store=/t"
+    _settings(home).write_text(json.dumps(data))
+    link(rules, home)
+    assert _batch_command(home).endswith(" hook --agent claude --store=/t")
+    assert len(_hooks(home)["PostToolBatch"]) == 1
+
+
+def test_a_hand_written_failure_hook_lends_nothing(home, tmp_path):
+    _failure_hook(home, "faildex hook --store /s")  # no --agent: not link's
+    link(tmp_path / "rules.md", home)
+    assert _batch_command(home).endswith(" hook --agent claude")
+
+
+def test_the_carried_store_gives_the_edit_notice(home, tmp_path, monkeypatch, capsys):
+    """End to end: an old install with its own store, `faildex link`, then the PostToolBatch
+    hook as written, given an Edit error that the store has from other sessions."""
+    import io
+    import sys
+
+    from test_tool_failure import EDIT_ERROR, _batch, make_store
+
+    from faildex.agent_hooks import _hook_words
+
+    made = tmp_path / "made"
+    made.mkdir()
+    store = make_store(made)
+    log = tmp_path / "hook.jsonl"
+    _failure_hook(
+        home, f"faildex hook --agent claude --store {store.as_posix()} --log {log.as_posix()}"
+    )
+    link(tmp_path / "rules.md", home)
+    words = _hook_words(_batch_command(home))
+    assert words[words.index("--store") + 1] == store.as_posix()
+    capsys.readouterr()  # the ingest's own lines
+    monkeypatch.setattr(sys, "stdin", io.StringIO(_batch(("Edit", EDIT_ERROR))))
+    assert main(words[1:]) == 0
+    said = json.loads(capsys.readouterr().out)
+    assert said["hookSpecificOutput"]["hookEventName"] == "PostToolBatch"
+    (line,) = [json.loads(x) for x in log.read_text().splitlines()]
+    assert line["tool"] == "Edit"

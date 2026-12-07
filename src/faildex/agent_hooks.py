@@ -80,6 +80,9 @@ def _without(entries: list, drop) -> list:
 
 # The options of a faildex hook that `faildex link` carries over when it rewrites the hook.
 KEPT = ("--store", "--log", "--refresh-every")
+# What the PostToolBatch hook takes from the link hook after a failure: it answers from the
+# same store and notes in the same log, but counts nothing, so no --refresh-every.
+CARRIED = ("--store", "--log")
 # How many of its own backups of a hooks file `faildex link` keeps.
 BACKUPS_KEPT = 3
 
@@ -255,6 +258,7 @@ def _manage(
     encoded: str | None = None,
     refresh_every: int | None = None,
     seen: list | None = None,
+    carry: list[str] | None = None,
 ) -> tuple[list, bool]:
     """`entries` with every faildex hook `faildex link` manages rewritten to start `program`
     in the current form, its kept options as they were, where it is (its group, matcher,
@@ -269,10 +273,14 @@ def _manage(
     Any other is left ("conflict").
 
     A hook left as it is goes into `found`; `seen` gets (command as it was, its Found or
-    None) for every faildex hook. Return the entries and whether a managed hook is in them."""
+    None) for every faildex hook. With `carry`, a managed hook's CARRIED options are those,
+    as written, in place of its own. Return the entries and whether a managed hook is in
+    them."""
     kind = "tool" if encoded is None else "session-start"
 
     def canonical(kept: list[str]) -> str:
+        if carry is not None:
+            kept = [text for text in kept if _option_name(text) not in CARRIED] + carry
         return _command(program, agent, kept, encoded, refresh_every)
 
     linked, hand = set(), set()
@@ -769,11 +777,13 @@ def _events(
     program: str,
     adopt: bool,
     left: list,
+    carry: list[str] | None = None,
 ) -> bool:
     """faildex's hook under each of `events` (of CLAUDE_TIMEOUTS) in `hooks`, in a group
     of its own with no matcher, the one link wrote before brought up to date in place
     (`_manage`); the link hooks under each of `gone` taken out. Other hooks stay; a faildex
-    hook left as it is goes into `left`. Whether a hook was added."""
+    hook left as it is goes into `left`. The PostToolBatch hook gets `carry`, the CARRIED
+    options of the link hook after a failure (`_carried`). Whether a hook was added."""
     added = False
     for event in gone:
         kept, ours = _split(_groups(hooks, event), _taker("claude", "tool", event, left))
@@ -784,11 +794,14 @@ def _events(
                 hooks.pop(event, None)
     for event in events:
         here: list[Found] = []
-        groups, managed = _manage(_groups(hooks, event), "claude", event, program, adopt, here)
+        given = carry if event == BATCH_EVENT[0] else None
+        groups, managed = _manage(
+            _groups(hooks, event), "claude", event, program, adopt, here, carry=given
+        )
         if not managed and not here:
             entry = {
                 "type": "command",
-                "command": _command(program, "claude", []),
+                "command": _command(program, "claude", given or []),
                 "timeout": CLAUDE_TIMEOUTS[event],
             }
             groups = groups + [{"hooks": [entry]}]
@@ -797,6 +810,21 @@ def _events(
             hooks[event] = groups
         left.extend(here)
     return added
+
+
+def _carried(groups: list) -> list[str] | None:
+    """The CARRIED options, as written, of the first link hook in `groups` (after a
+    failure); None when no link hook is there."""
+    found: list[list[str]] = []
+
+    def visit(hook: dict, group):
+        plan = _plan(hook.get("command"), "claude", "tool")
+        if plan is not None and plan[0] and not plan[2]:
+            found.append([text for text in plan[1] if _option_name(text) in CARRIED])
+        return hook
+
+    _walk(groups, visit)
+    return found[0] if found else None
 
 
 def configure_claude(
@@ -902,7 +930,7 @@ def configure_claude(
                 status = "moved" if moving else "updated"
             if post:
                 hooks[CLAUDE_EVENT] = post
-            _events(hooks, events, gone, program, adopt, here)
+            _events(hooks, events, gone, program, adopt, here, carry=_carried(post))
             left = here + left
         if found is not None:
             found.extend(left)

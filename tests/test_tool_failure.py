@@ -33,7 +33,11 @@ SESSION = "sess-me"
 def store(tmp_path_factory):
     """Read, the MCP tool and Edit each failed the same way in sessions a, b and c; the
     hook runs in session `me`, which had the Read failure too."""
-    base = tmp_path_factory.mktemp("tools")
+    return make_store(tmp_path_factory.mktemp("tools"))
+
+
+def make_store(base: Path) -> Path:
+    """The store of the `store` fixture, made in `base`."""
     logs = base / "logs"
     for name in ("a", "b", "c"):
         claude(
