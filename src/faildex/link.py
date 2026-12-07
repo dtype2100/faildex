@@ -1500,8 +1500,13 @@ def check(rules: Path, home: Path | None = None, program: str = "faildex") -> li
             status = "present" if _resolved(target) == rules else "differs"
             steps.append(Step("Antigravity", status, target, f"-> {_resolved(target)}"))
         elif target.exists():
-            status = "present" if _is_copy(target, rules) else "differs"
-            steps.append(Step("Antigravity", status, target, "rules copy"))
+            # present only as the copy link would write now, byte for byte, as Grok's
+            # copy is checked (PR #85 review, K8): not edited, not out of date
+            try:
+                same = target.read_bytes() == _expected(_AGENTS_COPY, rules, "faildex")
+            except OSError:
+                same = False
+            steps.append(Step("Antigravity", "present" if same else "differs", target, "rules copy"))
         else:
             steps.append(Step("Antigravity", "absent", target))
         steps.append(_check_skill("Antigravity", plugin / "skills" / "faildex" / "SKILL.md"))

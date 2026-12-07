@@ -1418,7 +1418,10 @@ def _quiet_batch() -> bool:
 
 def _asks_help(argv: list[str]) -> bool:
     """Whether argparse will print help: `-h`, `--help` or a prefix of it it takes for it
-    (`--hel`; no other option of faildex starts with `--h`)."""
+    (`--hel`; no other option of `faildex hook`, or of the top parser, starts with `--h`;
+    `link --hooks` and `report --hook-log` do, but this is asked of a hook line only).
+    A short-option bundle such as `-hh` is not seen: the hook then waits on stdin as
+    any hook does."""
     return any(
         word == "-h" or (word.startswith("--h") and "--help".startswith(word)) for word in argv
     )

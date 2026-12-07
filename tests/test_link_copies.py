@@ -396,3 +396,31 @@ def test_a_broken_mcp_file_stays_as_it_is_and_is_reported(home, tmp_path, capsys
     assert _mcp(home).read_bytes() == b'{"mcpServers": {broken\n'
     assert "not valid JSON; left alone" in _row(out, "Antigravity", "mcp_config.json")
     assert (home / PLUGIN / "plugin.json").exists()
+
+
+def test_check_tells_an_antigravity_copy_from_an_edited_or_stale_one(home, tmp_path, monkeypatch):
+    """K8 (PR #85 review, Claude P2-3): as Grok's copy, the Antigravity rules copy is
+    `present` only when its bytes are what link would write now."""
+    from faildex.link import check, link
+
+    def refuse(self, *args, **kwargs):
+        raise OSError("no symlinks here")
+
+    monkeypatch.setattr(Path, "symlink_to", refuse)
+    rules = tmp_path / "rules.md"
+    rules.write_text("# Rules\n\n- one\n", encoding="utf-8")
+    link(rules, home)
+    target = home / PLUGIN / "rules" / "AGENTS.md"
+    assert not target.is_symlink()
+
+    def status():
+        (step,) = [s for s in check(rules, home) if s.agent == "Antigravity" and s.where == target]
+        return step.status
+
+    assert status() == "present"
+    rules.write_text("# Rules\n\n- one\n- two\n", encoding="utf-8")
+    assert status() == "differs"  # out of date: link would refresh it
+    link(rules, home)
+    assert status() == "present"
+    target.write_text(target.read_text(encoding="utf-8") + "my note\n", encoding="utf-8")
+    assert status() == "differs"  # edited
