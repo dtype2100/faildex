@@ -47,7 +47,10 @@ Which faildex hooks are link's: every hook an earlier `faildex link` wrote has `
 right after `hook`. Such a hook with no options other than `--store`, `--log` and
 `--refresh-every` is link's to update, move or take out; link rewrites it to start this
 faildex in the current form, those options kept as written, and drops only an exact copy
-of it. Any other faildex hook is left where it is, in every case (`link`, `--no-hooks`,
+of it. This holds for every event link manages, the gate hooks included: a
+`faildex hook --agent claude --log ...` you wrote yourself under `Stop` counts as link's,
+and `--no-gates` or `--remove` takes it out; leave out `--agent` to keep a hook of your
+own. Any other faildex hook is left where it is, in every case (`link`, `--no-hooks`,
 `--remove`), and listed as `not managed` with the reason: written by hand, an option
 link does not carry over, or a second link hook with other options (both run; keep one
 by hand). `faildex link --adopt` takes hand-written hooks over too, keeping those three
@@ -98,17 +101,26 @@ an `Edit` whose text was not found. It keys the failure as `faildex ingest` keys
 same call in a transcript (the error, normalized, under the tool's full name) and looks
 it up in the store, or in the index (format 5 has a `tools` part for this), leaving
 out the session it runs in. The notice has the shape of the one after a shell command,
-with the tool in place of the command: the MCP tool is named by its last part (`act`).
-A failure no other session had gets nothing, as for a shell command. `--log` lines carry `tool`, the full tool name (`Bash` for a shell command), with
-`command` holding the template or the short tool name.
+with the tool in place of the command. An MCP tool is named by its last part (`act`) in
+the notice's first line and in the `--log` line's `command`, and by its full name
+(`mcp__srv__act`) in the rule below that line and in the one-line notice you see, so two
+servers' tools of the same name stay apart. A failure no other session had gets
+nothing, as for a shell command. `--log` lines carry `tool`, the full tool name (`Bash`
+for a shell command), with `command` holding the template or the short tool name.
 
 Claude Code sends no `PostToolUseFailure` when `Edit`, `Write`, `MultiEdit` or
 `NotebookEdit` refuses its input (the text to replace is not in the file, the file was
 not read first). Those errors reach only `PostToolBatch`, as a `tool_response` wrapped
 in `<tool_use_error>`, after the batch of calls the model made at once. faildex
-link installs the hook there too (timeout 5); for each such error in the batch it
-looks up the same key, and gives one notice for the batch. A batch with no such error
-gets nothing, nor does any other tool's result there, failed or not.
+link installs the hook there too (timeout 5), with the `--store` and `--log` of its
+hook after a failure (not `--refresh-every`: a batch counts nothing); for each such error
+in the batch it looks up the same key, and gives one notice for the batch, with a
+`notice` event for each failed call it told about, so Edit notices count in caught and
+escaped as the others do. A batch with no such error gets nothing, nor does any other
+tool's result there, failed or not; the hook sees that before it loads anything more than
+its command line. `faildex link --check` says when the hook after a failure still runs
+under the old matcher `Bash`, which means no notice after other tools until `faildex link`
+runs again.
 
 An event before a shell command (Codex `PreToolUse`, Cursor `beforeShellExecution`,
 or a Claude Code `PreToolUse` from an earlier setup) gets no answer: nothing for Claude
@@ -162,15 +174,18 @@ targets local sessions.
 Grok Build loads every `.md` file in `<grok home>/rules/` as a global rule, in every
 folder; the grok home is `$GROK_HOME`, else `~/.grok`. When that folder exists,
 `faildex link` makes `<grok home>/rules/faildex-rules.md` a symbolic link to the rules
-file (creating `rules/`); without a grok home it does nothing for Grok and says so.
+file (creating `rules/`); without a grok home it does nothing for Grok and says so, and
+keeps the record of what it made under another grok home while that is still there.
 Where no link can be made (Windows without the right to make one), it writes a copy and
 says so; the next `faildex link` refreshes the copy while it is as link wrote it, so
 newly approved rules reach Grok. A file of yours at that path, a link to another file,
 a copy you changed, and a `rules` folder that is itself a symbolic link are left alone,
 with a message. What link made is recorded in the `grok` entry of
-`~/.faildex-link.json` (path, `link` or `copy`, and the copy's SHA-256), and
-`faildex link --remove` takes out only that: the link while it points at the rules
-file, the copy while its bytes match the recorded hash. `faildex link --check` lists it.
+`~/.faildex-link.json` (path, `link` or `copy`, the copy's SHA-256, and whether it made
+`rules/`), and `faildex link --remove` takes out only that: a link to the rules file or
+the link it recorded at that path, wherever that now points (only the link goes, never
+what it points at), the copy while its bytes match the recorded hash, and then `rules/`
+if link made it and nothing else is in it. `faildex link --check` lists it.
 
 Checked with `grok inspect --json`: the linked file appears under `projectInstructions`
 with `scope: global`. Grok lists it only when `$GROK_HOME` is outside an untrusted git
