@@ -136,7 +136,7 @@ faildex rules --approve 1 3 --to ~/faildex-rules.md
 faildex link
 ```
 
-바뀌는 것: 이 컴퓨터에 있는 에이전트마다 설치합니다. Claude Code에는 `~/.claude/CLAUDE.md`에 규칙 파일을 가져오는 `@` 한 줄, `~/.claude/skills/faildex/`의 스킬, `~/.claude/settings.json`에 6단계 훅과 게이트 훅(`UserPromptSubmit`·`Stop`, 신뢰한 게이트가 없는 프로젝트에서는 아무것도 하지 않음)과 에이전트가 `~/.faildex/asks`의 요구 목록을 묻지 않고 읽고 쓰게 하는 `permissions.allow`의 `Edit`·`Read` 규칙(`faildex link --no-gates`는 이것들을 모두 빼고 `--gates` 전까지 그 선택을 기억합니다), Grok Build에는 그 홈(`$GROK_HOME`, 없으면 `~/.grok`)의 `rules/faildex-rules.md`에 규칙 파일을 가리키는 심볼릭 링크(링크를 만들 수 없으면 복사본), Antigravity에는 규칙, 스킬, faildex MCP 서버를 담은 `faildex-rules` 플러그인, Codex와 Cursor에는 스킬과 `hooks.json`에 세션 시작 때 규칙을 불러오는 훅을 넣습니다(이전 버전의 `faildex link`가 쓴 셸 명령 전 faildex 훅은 지웁니다). `~/faildex-rules.md`가 없으면 만들기 때문에 승인 전에 실행해도 되고, 추가한 것을 `~/.faildex-link.json`에 적어 둡니다. 훅과 MCP 서버는 `faildex link`를 실행한 faildex의 전체 경로로 faildex를 부르므로(Windows에서는 이름으로), macOS 데스크톱 앱처럼 셸의 PATH 없이 시작한 앱도 faildex를 찾습니다. faildex를 옮겼으면 `faildex link`를 다시 실행하세요. faildex 훅 없이 규칙과 스킬만 연결하려면 `faildex link --no-hooks`를 실행합니다(에이전트를 지정할 수도 있습니다: `--no-hooks cursor`). 다음 실행도 `faildex link --hooks` 전까지 훅을 넣지 않습니다. Codex와 Cursor는 훅이 없으면 세션 시작 때 규칙도 받지 않습니다. Codex에서는 새 세션을 열기 전에 `/hooks`에서 새 훅을 검토하고 신뢰합니다.
+바뀌는 것: 이 컴퓨터에 있는 에이전트마다 설치합니다. Claude Code에는 `~/.claude/CLAUDE.md`에 규칙 파일을 가져오는 `@` 한 줄, `~/.claude/skills/faildex/`의 스킬, `~/.claude/settings.json`에 6단계 훅과 게이트 훅(`UserPromptSubmit`·`Stop`: 게이트 파일이 없는 프로젝트에서 프로젝트 게이트는 아무것도 검사하지 않지만, 같은 훅이 아래에 설명한 반복 요청 알림, 보고문 게이트, 요구 목록을 어느 폴더에서나 돌림)과 에이전트가 `~/.faildex/asks`의 요구 목록을 묻지 않고 읽고 쓰게 하는 `permissions.allow`의 `Edit`·`Read` 규칙(그 폴더 자체가 심볼릭 링크이면 넣지 않음. `faildex link --no-gates`는 이것들을 모두 빼고 `--gates` 전까지 그 선택을 기억합니다), Grok Build에는 그 홈(`$GROK_HOME`, 없으면 `~/.grok`)의 `rules/faildex-rules.md`에 규칙 파일을 가리키는 심볼릭 링크(링크를 만들 수 없으면 복사본), Antigravity에는 규칙, 스킬, faildex MCP 서버를 담은 `faildex-rules` 플러그인, Codex와 Cursor에는 스킬과 `hooks.json`에 세션 시작 때 규칙을 불러오는 훅을 넣습니다(이전 버전의 `faildex link`가 쓴 셸 명령 전 faildex 훅은 지웁니다). `~/faildex-rules.md`가 없으면 만들기 때문에 승인 전에 실행해도 되고, 추가한 것을 `~/.faildex-link.json`에 적어 둡니다. 훅과 MCP 서버는 `faildex link`를 실행한 faildex의 전체 경로로 faildex를 부르므로(Windows에서는 이름으로), macOS 데스크톱 앱처럼 셸의 PATH 없이 시작한 앱도 faildex를 찾습니다. faildex를 옮겼으면 `faildex link`를 다시 실행하세요. faildex 훅 없이 규칙과 스킬만 연결하려면 `faildex link --no-hooks`를 실행합니다(에이전트를 지정할 수도 있습니다: `--no-hooks cursor`). 다음 실행도 `faildex link --hooks` 전까지 훅을 넣지 않습니다. Codex와 Cursor는 훅이 없으면 세션 시작 때 규칙도 받지 않습니다. Codex에서는 새 세션을 열기 전에 `/hooks`에서 새 훅을 검토하고 신뢰합니다.
 
 업데이트하거나 옮긴 뒤에는 `faildex link`를 다시 실행하세요. 이전 `faildex link`가 쓴 훅(모두 `--agent`가 있음)은 새 faildex를 부르도록 바뀌고, `--store`, `--log`, `--refresh-every`는 그대로 남으며, 똑같은 중복만 지웁니다. 직접 쓴 faildex 훅이나 다른 옵션이 붙은 훅은 제자리에 그대로 두고(`--no-hooks`, `--remove`에서도) `관리 밖`으로 보여 주며, 그 훅이 부르는 faildex가 없으면 경고합니다. `faildex link --adopt`는 손으로 쓴 훅을 이 세 옵션을 유지한 채 관리 모양으로 바꾸되, 옵션이 다른 훅이 사라지게 되면 바꾸지 않습니다(먼저 `--dry-run`으로 확인). Codex·Cursor에서 `faildex link`가 손으로 쓴 훅 옆에 넣은 기본 훅은 이때 그 훅에 자리를 내주지만, 자기 옵션이 있는 link 훅은 바꾸지 않습니다. `faildex link --check`는 에이전트마다 faildex가 어디에 무엇을 두었는지(훅, 가져오기 줄, 스킬, Antigravity 플러그인, 백업) 보여 주고 아무것도 바꾸지 않습니다. `faildex link --refresh-every 10`은 Claude Code 훅에 `--refresh-every 10`을 붙입니다. link가 훅 파일을 바꿀 때마다 옆에 백업(`<파일>.faildex-backup-<숫자>`)을 남기고 `~/.faildex-link.json`에 정체(inode, 크기, 시각)와 함께 기록하며, 기록한 것 중 가장 최근 3개만 두되 오래된 것은 정체가 그대로일 때만 지웁니다. 이름만 백업처럼 생긴 파일은 지우지 않고, 기록이 없던 예전 버전의 백업도 남깁니다(원하면 직접 지우세요).
 
@@ -152,7 +152,7 @@ faildex link
     {"type": "command", "command": "faildex hook", "timeout": 5}]}]}}
 ```
 
-바뀌는 것: 그 뒤에 시작한 Claude Code 세션부터(이미 실행 중인 세션에서는 `/hooks`에서 새 훅을 검토합니다) 도구 호출이 실패한 직후(셸 명령, `Read`, `Edit`, MCP 도구), 다른 세션에서 같은 명령이나 도구가 같은 실패를 겪었으면 Claude에게 그 사실과 기록된 복구 방법을 알리고 화면에 한 줄 안내를 띄웁니다. 다른 대화 2개 이상(`--min-sessions`, 세션과 그 서브에이전트는 하나로 셈)에서 겪었을 때 말하고, 지금 세션과 그 서브에이전트는 세지 않습니다. 셸 자체의 오류(맞는 파일이 없는 glob, `=`로 시작하는 단어)는 `faildex check`처럼 줄이 어떤 명령을 실행했든 같은 실패로 셉니다.
+바뀌는 것: 그 뒤에 시작한 Claude Code 세션부터(이미 실행 중인 세션에서는 `/hooks`에서 새 훅을 검토합니다) 도구 호출이 실패한 직후(셸 명령, `Read`, `Edit`, MCP 도구), 다른 세션에서 같은 명령이나 도구가 같은 실패를 겪었으면 Claude에게 그 사실과 셸 명령이면 기록된 복구 방법을 알리고(파일 도구와 MCP 도구는 복구를 세지 않음) 화면에 한 줄 안내를 띄웁니다. 다른 대화 2개 이상(`--min-sessions`, 세션과 그 서브에이전트는 하나로 셈)에서 겪었을 때 말하고, 지금 세션과 그 서브에이전트는 세지 않습니다. 셸 자체의 오류(맞는 파일이 없는 glob, `=`로 시작하는 단어)는 `faildex check`처럼 줄이 어떤 명령을 실행했든 같은 실패로 셉니다.
 
 범위: 모든 도구의 실패한 호출이며, 스킬, 플러그인, 서브에이전트가 실행한 것도 포함합니다. 0이 아닌 종료 코드로 끝난 셸 호출, 오류를 돌려준 파일 도구(없는 파일의 `Read`), 오류를 돌려준 MCP 도구(전체 이름 `mcp__<서버>__<도구>`로 구분), 입력을 거부한 `Edit`·`Write`(바꿀 글을 찾지 못함, 먼저 읽지 않음)입니다. 마지막 것은 Claude Code가 호출 묶음이 끝난 뒤에만 알려 주므로 `faildex link`가 함께 설치하는 `PostToolBatch` 훅으로 받습니다. 파이프나 `; echo`로 가린 실패는 종료 코드가 0이라 훅에 닿지 않습니다. 자세한 내용은 [docs/agent-hooks.md](docs/agent-hooks.md#notices-after-other-tools). 그런 반복 실패는 `faildex rules`에서 승인하면 세션이 시작될 때 규칙으로 전달됩니다. Codex와 Cursor는 세션 시작 때 규칙만 받습니다. `faildex link`는 어떤 에이전트에도 셸 명령 전 훅을 넣지 않고, 이전 버전의 `faildex link`가 쓴 것은 지웁니다. 실패 직후 알림은 이 둘에게는 범위 밖입니다(Cursor에는 faildex가 쓰지 않는 `postToolUseFailure`가 있고, Codex에는 실패 이벤트가 없습니다).
 
@@ -183,7 +183,7 @@ faildex rules
 faildex rules --approve 1 3 --to ~/faildex-rules.md
 ```
 
-바뀌는 것: ingest 뒤에는 자동 목록과 번호가 바뀌므로 먼저 봅니다. 승인한 규칙은 연결된 에이전트마다 다음 세션부터 적용되고, `faildex link`를 다시 하지 않아도 됩니다. Windows에서 Antigravity가 링크 대신 사본을 받았다면 다시 실행합니다.
+바뀌는 것: ingest 뒤에는 자동 목록과 번호가 바뀌므로 먼저 봅니다. 승인한 규칙은 연결된 에이전트마다 다음 세션부터 적용되고, `faildex link`를 다시 하지 않아도 됩니다. 에이전트가 링크 대신 사본을 받았다면(Windows의 Antigravity, 링크를 만들 수 없던 Grok Build) 다시 실행합니다.
 
 ### 내 기록의 반복 현황 보기
 
@@ -281,7 +281,7 @@ faildex report --repeats --by-loop
 
 ### 되풀이해 요청하는 것 잡기 (Claude Code)
 
-같은 `UserPromptSubmit`·`Stop` 훅으로 돌며, git 저장소 안이든 밖이든, 게이트 파일이 없어도 어느 폴더에서나 동작합니다. id·키·수만 남기고, 지시와 보고의 글은 대화에만 있습니다. 자세한 내용은 [docs/gates.md](docs/gates.md#repeated-requests-and-requirement-lists)와 [docs/report-gates.md](docs/report-gates.md).
+같은 `UserPromptSubmit`·`Stop` 훅으로 돌며, git 저장소 안이든 밖이든, 게이트 파일이 없어도 어느 폴더에서나 동작합니다. 요청 색인에는 id·키·수만 남고 글은 남지 않습니다. 글이 남는 곳은 두 군데입니다. 요청을 확정하면 그 정규화한 글이 `~/.faildex/events.jsonl`의 `review` 사건에 들어가고, 에이전트가 쓰는 요구 목록에는 항목마다 `text`와 `note`가 있으며 7일 뒤 지워집니다. 자세한 내용은 [docs/gates.md](docs/gates.md#repeated-requests-and-requirement-lists)와 [docs/report-gates.md](docs/report-gates.md).
 
 **1. 되풀이한 요청을 알아채게 하고, 동의하면 기록하기**
 ```bash
@@ -289,7 +289,7 @@ faildex findings --scan-prompts
 faildex repeat confirm 69eec9466b6e9332 --text 'putthesummaryfirst'
 faildex repeat ignore 69eec9466b6e9332
 ```
-바뀌는 것: 지시마다 정규화(공백·문장부호·대소문자 제거)해 16자리 16진수 키와 id만 `~/.faildex/prompt-keys.jsonl`에 남기고 글은 남기지 않습니다. 나중 지시에서 같은 요청을 보내면 에이전트가 답하기 전에 그 사실을 듣고, 대화 2개 이상에 걸쳐 지시 3개 이상이 되면 그 요청이 답을 고치라는 뜻인지 한 번 묻습니다. 동의하면 에이전트가 알림에 나온 `repeat confirm` 줄을 실행합니다(글이 키와 맞는지 확인하고, 다르면 종료 코드 1). 그 요청이 나온 모든 지시에 내 지적으로 `review` 사건이 쓰이고, 이후 지시는 바로 기록됩니다. `repeat ignore`는 그 요청 알림을 끕니다. `findings --scan-prompts [--days N]`은 최근 N일(기본 30일)의 Claude Code 기록으로 색인을 채우고 두 번 이상 보낸 요청을 보여 주며, 글은 화면에만 나옵니다.
+바뀌는 것: 지시를 정규화(공백·문장부호·대소문자 제거)해 그 전체가 2–200자이면 16자리 16진수 키와 id만 `~/.faildex/prompt-keys.jsonl`에 남기고 글은 남기지 않습니다. `<`, `[`, `/`로 시작하는 줄, `ok`·`진행` 같은 진행 응답, `~/.faildex/config.json`의 `agent_prompt_prefixes`로 시작하는 지시는 빼고 셉니다. 정규화한 전체가 같아야 잡히므로, 더 긴 지시, 긴 지시 안의 요청, 다른 말로 한 같은 요청은 잡지 못합니다. 나중 지시에서 같은 요청을 보내면 에이전트가 답하기 전에 그 사실을 듣고, 대화 2개 이상에 걸쳐 지시 3개 이상이 되면 그 요청이 답을 고치라는 뜻인지 한 번 묻습니다. 동의하면 에이전트가 알림에 나온 `repeat confirm` 줄을 실행합니다(글이 키와 맞는지 확인하고, 다르면 종료 코드 1). 그 요청이 나온 모든 지시에 내 지적으로 `review` 사건이 쓰이고, 이후 지시는 바로 기록됩니다. `repeat ignore`는 그 요청 알림을 끕니다. `findings --scan-prompts [--days N]`은 최근 N일(기본 30일)의 Claude Code 기록으로 색인을 채우고 두 번 이상 보낸 요청을 보여 주며, 글은 화면에만 나옵니다.
 
 **2. 보고문 게이트로 보고 형식 검사하기**
 ```bash
@@ -297,15 +297,15 @@ faildex gate init --report
 faildex gate check --report --message-file answer.md
 faildex gate trust --report
 ```
-바뀌는 것: `gate init --report`는 `~/.faildex/report-gates.json`이 없으면 게이트 하나(`summary-first`: 한국어 보고가 핵심요약과 세 줄로 시작해야 함)로 만듭니다. `gate check --report`는 파일 글을 판정하고 아무것도 쓰지 않습니다. `gate trust --report`는 터미널에서 각 게이트의 명세 해시를 `~/.faildex/gate-trust.json`에 기록합니다. 신뢰한 보고문 게이트는 어느 폴더에서나 Stop 때 에이전트의 마지막 답을 검사하고, 실패하는 동안 게이트의 메시지와 함께 돌려보냅니다(사건에는 `user:<id>`로 남음). `min_chars`(300)보다 짧은 답, 계획 모드, 짧은 질문은 판정하지 않습니다. 패턴은 답의 형식만 보고, 내용이 맞는지는 보지 않습니다.
+바뀌는 것: `gate init --report`는 `~/.faildex/report-gates.json`이 없으면 게이트 하나(`summary-first`: 한국어 보고가 핵심요약과 세 줄로 시작해야 함)로 만듭니다. `gate check --report`는 파일 글을 판정하고 아무것도 쓰지 않습니다. `gate trust --report`는 터미널에서 각 게이트의 명세 해시를 `~/.faildex/gate-trust.json`에 기록합니다. 신뢰한 보고문 게이트는 어느 폴더에서나 Stop 때 에이전트의 마지막 답을 검사하고, 실패하는 동안 게이트의 메시지와 함께 돌려보냅니다(사건에는 `user:<id>`로 남음). 답이 그대로 다시 오면 다음 Stop에서 놓아주고 escaped(`unchanged`)로 남깁니다. `min_chars`(300)보다 짧은 답, 계획 모드, 질문(1,000자 이하, 마지막 줄이 `?`로 끝남)은 판정하지 않습니다. 패턴은 답의 형식만 보고, 내용이 맞는지는 보지 않습니다.
 
 **3. 긴 지시의 요구를 지키게 하기**
 ```bash
 faildex intent show ID
 ```
-바뀌는 것: 이 명령은 아무것도 쓰지 않습니다. 200자 이상이거나 목록 줄이 두 줄 이상인 지시는 에이전트에게 요구를 `~/.faildex/asks/<대화>/<지시>.json`에 쓰라고 안내합니다(`R1`, `R2`, ... 각각 `todo`, `done`, `narrowed`, `dropped`). faildex는 그 파일을 읽기만 합니다. Stop 때 목록이 없거나(지시마다 한 번만), 형식이 틀리거나, 있던 항목이 빠졌거나, `todo`가 남았거나, 줄이거나 뺀 항목을 답이 한 줄에 밝히지 않으면(`R2: dropped - <이유>`) 보고를 막습니다. `done`으로 적었지만 하지 않은 항목과 처음부터 목록에서 빠진 항목은 잡지 못합니다.
+바뀌는 것: 이 명령은 아무것도 쓰지 않습니다. 200자 이상이거나 목록 줄이 두 줄 이상인 지시는 에이전트에게 요구를 `~/.faildex/asks/<대화>/<지시>.json`에 쓰라고 안내합니다(`R1`, `R2`, ... 각각 `todo`, `done`, `narrowed`, `dropped`). faildex는 그 파일을 읽기만 합니다. Stop 때 목록이 없거나(지시마다 한 번만), 형식이 틀리거나, 있던 항목이 빠졌거나, `todo`가 남았거나, 줄이거나 뺀 항목을 답이 한 줄에 밝히지 않으면(`R2: dropped - <이유>`) 보고를 막습니다. 보고문 게이트처럼, 목록과 답이 둘 다 그대로 다시 오면 다음 Stop에서 놓아주고, 계획 모드와 질문은 검사하지 않습니다. `done`으로 적었지만 하지 않은 항목과 처음부터 목록에서 빠진 항목은 잡지 못합니다.
 
-프로젝트 게이트, 보고문 게이트, 요구 목록은 한 번의 Stop에서 이 순서로 돌고, 막는 수를 함께 셉니다: 지시마다 모두 합쳐 최대 3번. `faildex report --repeats`는 표 아래에 `repeated requests: <키 수>, confirmed: <수>` 줄을 더하고(다른 사건 로그는 `--events FILE`), `intent show`는 그 지시의 보고문 게이트와 요구 목록 사건을 보여 줍니다.
+프로젝트 게이트, 보고문 게이트, 요구 목록은 한 번의 Stop에서 이 순서로 돌고, 막는 수를 함께 셉니다: 지시마다 모두 합쳐 최대 3번. `faildex report --repeats`는 표 아래에 `반복된 요청: <키 수>, 확정: <수>` 줄을 더하고(다른 사건 로그는 `--events FILE`, 둘 다 0이면 줄을 넣지 않음), `intent show`는 `faildex ingest`로 적재한 뒤 그 지시의 보고문 게이트와 요구 목록 사건을 보여 줍니다.
 
 ### 되돌리기
 
@@ -346,7 +346,7 @@ faildex는 이것을 다음 도구로 바꿉니다.
 | 실행 | 얻는 것 |
 |---|---|
 | `faildex rules` | 세션을 넘어 되풀이된 실패에 대한 규칙 제안. 각 제안에는 기록된 복구 방법과 로그 위치가 붙습니다. 승인한 것만 규칙 파일에 기록됩니다. `--auto`는 faildex가 정확한 교정을 쓸 수 있는 것을 골라, 명령 한 번으로 전부 승인하게 합니다. |
-| `faildex hook` | Claude Code `PostToolUseFailure` 훅. 도구 호출이 실패한 직후(셸 명령, 파일 도구, MCP 도구), 다른 세션에서 같은 명령이나 도구가 같은 실패를 겪었으면 세션에 한 줄 알림을 띄우고 Claude에게 그 선례와 그 세션들이 어떻게 넘어갔는지를 전달합니다. 그 밖에는 아무것도 출력하지 않습니다. Codex와 Cursor에는 세션이 시작될 때 승인한 규칙을 불러오고, Antigravity는 `faildex link`가 설치하는 플러그인으로 규칙과 faildex의 MCP 서버를, Grok Build는 규칙 폴더의 링크로 규칙을 받습니다. 같은 훅이 Claude Code에서 게이트, 보고문 게이트, 요구 목록, 반복 요청 알림을 돌립니다. |
+| `faildex hook` | Claude Code `PostToolUseFailure` 훅. 도구 호출이 실패한 직후(셸 명령, 파일 도구, MCP 도구), 다른 세션에서 같은 명령이나 도구가 같은 실패를 겪었으면 세션에 한 줄 알림을 띄우고 Claude에게 그 선례와, 셸 명령이면 그 세션들이 어떻게 넘어갔는지를 전달합니다. 그 밖에는 아무것도 출력하지 않습니다. Codex와 Cursor에는 세션이 시작될 때 승인한 규칙을 불러오고, Antigravity는 `faildex link`가 설치하는 플러그인으로 규칙과 faildex의 MCP 서버를, Grok Build는 규칙 폴더의 링크로 규칙을 받습니다. 같은 훅이 Claude Code에서 게이트, 보고문 게이트, 요구 목록, 반복 요청 알림을 돌립니다. |
 | `faildex mcp` | MCP 도구 `preflight`, `evidence`, `recurring`, `intent`. 어떤 MCP 에이전트든 실행 전에 물어볼 수 있습니다. |
 | `faildex eval` | 위 수치를 저장소의 스토어로 다시 계산합니다. 공개 데이터셋이 없는 내 스토어(`--store ~/.faildex/store`)에서는 같은 분할을 에이전트별로 합니다. |
 | `faildex ingest` | 내 Claude Code, Codex CLI, Cursor, Antigravity 기록을 내 컴퓨터의 개인 스토어(`~/.faildex/store`)에 적재합니다. 위의 모든 명령이 이 스토어를 씁니다. |
@@ -448,8 +448,8 @@ faildex check "git status"
 시나리오를 보여 주며, 뒤의 것은 이 명령에 알려진 실패가 있는지 보여 줍니다.
 
 CI에서 macOS, Linux, Windows 모두 설치하고 실행합니다. Windows에서 심볼릭 링크를 만들 수
-없으면 `faildex link`는 규칙 파일을 Antigravity 플러그인에 복사합니다. 규칙을 새로 승인한
-뒤 다시 실행하세요.
+없으면 `faildex link`는 규칙 파일을 Antigravity 플러그인에 복사하고, 링크를 만들 수 없으면
+Grok Build의 규칙 폴더에도 복사합니다. 규칙을 새로 승인한 뒤 다시 실행하세요.
 
 `faildex demo`는 다운로드, API 키, 설정이 필요 없습니다. 공개 스토어가 패키지에
 들어 있습니다. 몇 초면 끝납니다. 처음 실행할 때 그 스토어를 `~/.cache/faildex/store-<id>`
@@ -666,7 +666,7 @@ Codex와 Cursor는 세션 시작 때 규칙만 받습니다(`faildex link`가 �
 
 `faildex ingest`를 손으로 돌리지 않고 스토어를 최신으로 두려면 그 명령에
 `--refresh-every 10`을 붙이세요(`"command": "faildex hook --refresh-every 10"`).
-훅은 셸 호출이 실패했을 때만 불리므로 실패한 호출만 셉니다. 그 10번마다, 그리고 적어도
+훅은 도구 호출이 실패할 때마다(`PostToolUseFailure`) 불리고, 이 옵션은 그 실패한 호출만 셉니다. 그 10번마다, 그리고 적어도
 하루에 한 번(실패가 났을 때 확인) 훅이 `faildex ingest`를 백그라운드로 띄우고 바로 끝납니다.
 지난 갱신을 시작한 뒤 30분 안에는 다시 띄우지 않습니다. 10은 예전 권장값인 호출 200번과
 비슷한 주기입니다. 공개 Claude Code 기록에서 셸 호출 1,415건 중 65건이 실패했습니다.
