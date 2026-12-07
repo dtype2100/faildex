@@ -171,7 +171,9 @@ _FIELDS = {
         "runs_to_pass": _count,
         "fixed_paths": lambda v: isinstance(v, list) and all(isinstance(p, str) for p in v),
     },
-    "gate_escaped": {"reason": lambda v: v in ("cap", "unchanged")},
+    # exempt (contract N, #82 H4): a question or plan mode ended the instruction while a
+    # report gate's block was pending; only a report gate (user:<id>) takes it.
+    "gate_escaped": {"reason": lambda v: v in ("cap", "unchanged", "exempt")},
     "gate_flaky": {},
     "gate_error": {"kind": _text},
     "gate_changed": {"blocked": lambda v: isinstance(v, bool)},
@@ -204,7 +206,10 @@ _FIELDS = {
         "blocked": lambda v: isinstance(v, bool),
     },
     "asks_caught": {"items": _items, "runs_to_pass": _count},
-    "asks_escaped": {"reason": lambda v: v in ("cap", "unchanged", "missing"), "items": _items},
+    "asks_escaped": {
+        "reason": lambda v: v in ("cap", "unchanged", "missing", "exempt"),
+        "items": _items,
+    },
     "prompt_repeat": {
         "intent": lambda v: _text(v) and split_intent(v) is not None,
         "key": lambda v: isinstance(v, str) and bool(_FINDING.fullmatch(v)),
@@ -287,7 +292,7 @@ def clean(obj: object) -> dict | None:
         user = event.get("gate", "").startswith(USER_GATE)
         if user:
             event["project"] = None
-        elif event.get("project") is None:
+        elif event.get("project") is None or event.get("reason") == "exempt":
             return None
     if not all(key in event for key in _REQUIRED[name]):
         return None

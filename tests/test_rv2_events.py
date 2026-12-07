@@ -8,6 +8,7 @@ from pathlib import Path
 
 from eventfix import (
     caught,
+    escaped,
     event,
     failed,
     intent,
@@ -225,6 +226,44 @@ def test_asks_and_repeat_events_are_read():
     seen = clean(_events()[10])
     assert (seen["key"], seen["seen"], seen["sessions"]) == (KEY, 2, 2)
     assert clean({**_events()[10], "key": "not-a-key"}) is None
+
+
+def test_exempt_closes_a_report_gate_and_the_asks_check_as_escaped(tmp_path):
+    """Contract N (#82 H4): a question or plan mode that ends the instruction closes what is
+    still pending with reason exempt; the graph counts it as escaped. A project gate does
+    not take exempt."""
+    lines = [
+        report_failed(1, ts(1), "q7", 1, 1),
+        report_escaped(2, ts(2), "q7", 2, "exempt"),
+        asks(
+            "asks_blocked",
+            3,
+            ts(1),
+            "q8",
+            1,
+            reason="asks_open",
+            items=["R1"],
+            attempt=1,
+            blocked=True,
+        ),
+        asks("asks_escaped", 4, ts(2), "q8", 2, reason="exempt", items=["R1"]),
+        failed(5, ts(1), "q9", 1, 1),
+        escaped(6, ts(2), "q9", 2, "exempt"),
+    ]
+    assert clean(lines[1])["reason"] == "exempt" and clean(lines[3])["reason"] == "exempt"
+    assert clean(lines[5]) is None
+    assert clean(escaped(6, ts(2), "q9", 2, "cap"))["reason"] == "cap"
+    assert clean(asks("asks_escaped", 7, ts(2), "q8", 2, reason="exempted")) is None
+    events = read_events(write(tmp_path / "e.jsonl", lines))
+    assert [e["event"] for e in events].count("gate_escaped") == 1
+    failures = project_events(events)["nodes"]["GateFailure"]
+    status = {gid: f["status"] for gid, f in failures.items()}
+    assert status[f"{intent('q7')}:{REPORT}"] == "escaped"
+    assert status[f"{intent('q8')}:builtin:asks"] == "escaped"
+    # the project gate's exempt line was dropped: its failure stays pending
+    assert {k: v for k, v in status.items() if "q9" in k} == {
+        f"{intent('q9')}:a1b2c3d4e5f6:readme-ko": "pending"
+    }
 
 
 def test_a_findings_auto_mark_is_kept():
