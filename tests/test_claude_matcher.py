@@ -186,3 +186,24 @@ def test_check_shows_a_second_link_hook_as_it_is_on_disk(tmp_path, event):
         second["command"],
         "/gone/faildex",
     )
+
+
+# What help says matches the hooks link installs (review r2 P2-3) ----------------------------
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_help_tells_of_every_tool_the_batch_the_gates_and_grok(lang):
+    from faildex.i18n import CATALOG
+
+    text = CATALOG[lang]
+    for key in ("help.first.6.change", "about.hook", "about.link"):
+        assert "Read" in text[key] or "PostToolBatch" in text[key], key
+        for stale in (
+            "MCP tools and file tools get nothing",
+            "파일 도구에는 뜨지",
+            "셸 명령이 실패한 직후",
+        ):
+            assert stale not in text[key], key
+    for key in ("about.link", "help.undo", "help.first.5.change"):
+        assert "Grok" in text[key] and "UserPromptSubmit" in text[key], key
+    assert "PostToolBatch" in text["help.undo"] and "PostToolBatch" in text["about.link"]

@@ -215,8 +215,9 @@ file that is not valid JSON is left as it is, with an error.
   "Stop": [{"hooks": [{"type": "command", "command": "faildex hook --agent claude", "timeout": 600}]}]}}
 ```
 
-It is the same `faildex hook --agent claude` command; the event name in its input tells
-the three events apart.
+It is the same `faildex hook --agent claude` command as after a failed tool call; the
+event name in its input tells the four events apart (PostToolUseFailure, PostToolBatch,
+UserPromptSubmit, Stop).
 
 - **UserPromptSubmit** (when the person sends an instruction) prints nothing, so nothing
   enters the conversation. When the project has a gate file and at least one gate is
