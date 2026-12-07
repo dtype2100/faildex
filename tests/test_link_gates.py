@@ -229,3 +229,17 @@ def test_the_carried_store_gives_the_edit_notice(home, tmp_path, monkeypatch, ca
     assert said["hookSpecificOutput"]["hookEventName"] == "PostToolBatch"
     (line,) = [json.loads(x) for x in log.read_text().splitlines()]
     assert line["tool"] == "Edit"
+
+
+def test_a_record_from_before_gates_and_grok_still_works(home, tmp_path):
+    """A ~/.faildex-link.json an earlier faildex wrote, with neither `gates` nor `grok`."""
+    (home / ".grok").mkdir()
+    (home / ".faildex-link.json").write_text(json.dumps({"files": [], "dirs": []}))
+    rules = tmp_path / "rules.md"
+    rules.write_text("# rules\n")
+    steps = link(rules, home)
+    assert _ours(home) == ALL  # no `gates` key: the gates are on
+    assert any(s.agent == "Grok" and s.status in ("linked", "copied") for s in steps)
+    assert "grok" in _record(home) and "gates" not in _record(home)
+    unlink(rules, home)
+    assert not (home / ".grok" / "rules").exists()

@@ -26,6 +26,14 @@ EDIT_ERROR = (
     "<tool_use_error>String to replace not found in file.\nString: goodbye</tool_use_error>"
 )
 MCP_TOOL = "mcp__srv__act"
+WRITE_ERROR = (
+    "<tool_use_error>File has not been read yet. Read it first before writing to it."
+    "</tool_use_error>"
+)
+MULTI_ERROR = (
+    "<tool_use_error>Found 2 matches of the string to replace, but replace_all is false."
+    "</tool_use_error>"
+)
 SESSION = "sess-me"
 
 
@@ -47,6 +55,8 @@ def make_store(base: Path) -> Path:
                 tool("Read", READ_ERROR, file_path=f"/w/{name}/missing.txt"),
                 tool(MCP_TOOL, MCP_ERROR, action="click"),
                 tool("Edit", EDIT_ERROR, file_path="/w/a.txt", old_string="goodbye"),
+                tool("Write", WRITE_ERROR, file_path="/w/new.txt"),
+                tool("MultiEdit", MULTI_ERROR, file_path="/w/a.txt"),
                 tool("Read", None, file_path="/w/a.txt"),
             ],
         )
@@ -188,7 +198,7 @@ def test_the_index_answers_as_the_store_does(store, tmp_path):
     from_index = [respond(p, store) for p in payloads]
     body = json.loads(index.beside(store).read_text())
     assert body["version"] == index.INDEX_VERSION == 5
-    assert sorted(body["tools"]) == sorted(["Edit", MCP_TOOL, "Read"])
+    assert sorted(body["tools"]) == sorted(["Edit", MCP_TOOL, "MultiEdit", "Read", "Write"])
     index.beside(store).rename(tmp_path / "aside.json")
     try:
         assert [respond(p, store) for p in payloads] == from_index
@@ -204,6 +214,26 @@ def test_an_edit_error_in_the_batch_is_told_there(store):
     context = data["hookSpecificOutput"]["additionalContext"]
     assert context.startswith("faildex: this failure of `Edit` is on record")
     assert "string to replace not found in file." in context
+
+
+def test_write_and_multiedit_errors_in_one_batch_are_both_told(store):
+    noticed: list = []
+    out = respond(
+        _batch(("Write", WRITE_ERROR), ("Read", "ok"), ("MultiEdit", MULTI_ERROR)),
+        store,
+        noticed=noticed,
+    )
+    context = _said(out, "PostToolBatch")["hookSpecificOutput"]["additionalContext"]
+    assert "failure of `Write`" in context and "failure of `MultiEdit`" in context
+    assert noticed == ["toolu_0", "toolu_2"]
+
+
+def test_the_same_error_twice_in_a_batch_is_told_once_and_noted_twice(store):
+    noticed: list = []
+    out = respond(_batch(("Edit", EDIT_ERROR), ("Edit", EDIT_ERROR)), store, noticed=noticed)
+    context = _said(out, "PostToolBatch")["hookSpecificOutput"]["additionalContext"]
+    assert context.count("failure of `Edit`") == 1
+    assert noticed == ["toolu_0", "toolu_1"]
 
 
 @pytest.mark.parametrize(
