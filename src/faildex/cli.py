@@ -223,6 +223,7 @@ def _auto_rules(args: argparse.Namespace) -> int:
     picks = select(rows, found, rules, latest)
 
     from faildex.autorule import MAX_PICKS, MIN_CONVERSATIONS, RECENT_DAYS
+    from faildex.insight import shown_sig
 
     lines = []
     if picks.picked:
@@ -232,7 +233,7 @@ def _auto_rules(args: argparse.Namespace) -> int:
     for number, unit in enumerate(picks.picked, start=1):
         counts = t("auto.counts", sessions=len(unit.conversations), calls=unit.calls)
         lines.append("")
-        lines.append(f"{number}. `{unit.tool}` fails with `{unit.sig}` — {counts}")
+        lines.append(f"{number}. `{unit.tool}` fails with `{shown_sig(unit.sig)}` — {counts}")
         lines.append(f"   {t('auto.fix')} {unit.fix()}")
     reasons = [
         t(
@@ -588,7 +589,7 @@ def _check(args: argparse.Namespace) -> int:
     from faildex.i18n import current
 
     for _, item in pairs[: args.top]:
-        print(item.rule(lang=current()))
+        print(item.rule(lang=current(), shown=True))
     from faildex.normalize import command_templates
 
     # A compound line has a line for each command: each names its command.

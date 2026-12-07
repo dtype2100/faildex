@@ -233,7 +233,7 @@ class Failure:
         Without `step`, no next step is named (see `rule`)."""
         subject = f"`{self.command or self.tools.most_common(1)[0][0]}`"
         what = (
-            f"failed with `{self.sig}`"
+            f"failed with `{shown_sig(self.sig)}`"
             if self.kind == "text"
             else f"exited with code {self.sig.rsplit(' ', 1)[-1]} and no useful output"
         )
@@ -251,17 +251,19 @@ class Failure:
             after = f"sessions got past it by running `{self.fix}` first"
         return f"faildex: {subject} {what} in {len(self.sessions)} earlier sessions; {after}."
 
-    def rule(self, lang: str = "en", step: bool = True) -> str:
+    def rule(self, lang: str = "en", step: bool = True, shown: bool = False) -> str:
         """The rule sentence. English unless asked: agents read it, and rules files are
         deduplicated on its English wording (`faildex check` asks for the person's language).
 
         Without `step`, the sentence names no next step, only the precedent: for a line
-        that runs several programs, where which one failed is not known."""
+        that runs several programs, where which one failed is not known. With `shown`, for
+        a person only, a key cut at its length limit ends at a whole word (`shown_sig`);
+        without it the key is kept as it is, since rules files are read back by it."""
         from faildex.i18n import t
 
         subject = f"`{self.command or self.tools.most_common(1)[0][0]}`"
         head = (
-            t("rule.when_text", lang, subject=subject, sig=self.sig)
+            t("rule.when_text", lang, subject=subject, sig=shown_sig(self.sig) if shown else self.sig)
             if self.kind == "text"
             else t(
                 "rule.when_exit",
@@ -577,6 +579,19 @@ def use_color(stream=None) -> bool:
     if os.environ.get("NO_COLOR"):
         return False
     return os.environ.get("TERM") != "dumb"
+
+
+def shown_sig(sig: str) -> str:
+    """A failure key as people read it. A key is cut at `normalize.MAX_SIG` characters
+    wherever that falls (`expected o`), and stays so: the store, the index, the graph and
+    the rules files match on it. Shown, a key that long ends at its last whole word, with
+    "…"; a shorter key, never cut, is shown as it is."""
+    from faildex.normalize import MAX_SIG
+
+    if len(sig) < MAX_SIG:
+        return sig
+    head = sig if sig.endswith(" ") or " " not in sig else sig.rsplit(" ", 1)[0]
+    return (head.rstrip(" \t.,;:([") or sig) + "…"
 
 
 def truncate_words(text: str, limit: int = MAX_DISPLAY_SIG, ellipsis: str = "…") -> str:
