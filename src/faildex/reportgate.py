@@ -347,9 +347,7 @@ def check(message: str, gates, *, include_untrusted: bool = False) -> list[Repor
         if gate.must == "match":
             results.append(ReportResult(gate.id, found, MATCHED if found else gate.message))
         else:
-            results.append(
-                ReportResult(gate.id, not found, gate.message if found else NOT_MATCHED)
-            )
+            results.append(ReportResult(gate.id, not found, gate.message if found else NOT_MATCHED))
     return results
 
 

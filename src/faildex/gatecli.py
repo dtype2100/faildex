@@ -1,6 +1,7 @@
 """`faildex gate init|list|check|run|trust|adopt`: the project's deterministic gates from
 the command line. See gate.py for the gate file and the trust record, adopt.py for adopting
-a gate made from a finding, docs/gates.md for use.
+a gate made from a finding, docs/gates.md for use. With --report, init, list, check and
+trust work on the user's report gates instead (reportgate.py), in or out of a repository.
 
 Exit codes: 0 when done (check: every gate gave the same result twice; run: every gate
 passed; adopt: the gate may be adopted, or was), 1 on an error or a gate that did not pass
@@ -21,6 +22,7 @@ from faildex import gate as gates
 from faildex.i18n import t
 
 ACTIONS = ("init", "list", "check", "run", "trust", "adopt")
+REPORT_ACTIONS = ("init", "list", "check", "trust")
 HOOK_TIMEOUTS = (("UserPromptSubmit", 30), ("Stop", 600))
 STARTER_ID = "no-conflict-markers"
 STARTER_SCRIPT = "gates/no_conflict_markers.py"
@@ -78,6 +80,10 @@ def add_parser(add) -> argparse.ArgumentParser:
     sub.add_argument(
         "--events", type=_path, default=None, metavar="FILE", help=t("opt.gate.events")
     )
+    sub.add_argument("--report", action="store_true", help=t("opt.gate.report"))
+    sub.add_argument(
+        "--message-file", type=_path, default=None, metavar="FILE", help=t("opt.gate.message_file")
+    )
     sub.set_defaults(run=run, gate_parser=sub)
     return sub
 
@@ -104,8 +110,18 @@ def _check_options(args) -> None:
     ):
         if given and args.action != "adopt":
             wrong.append(flag)
+    if args.report and args.action not in REPORT_ACTIONS:
+        wrong.append("--report")
+    if args.report and args.hooks is not None and "--hooks" not in wrong:
+        wrong.append("--hooks")
+    if args.report and args.events is not None and "--events" not in wrong:
+        wrong.append("--events")
+    if args.message_file is not None and not (args.report and args.action == "check"):
+        wrong.append("--message-file")
     if wrong:
         parser.error(t("gate.err.option", options=", ".join(wrong), action=args.action))
+    if args.report and args.action == "check" and args.message_file is None:
+        parser.error(t("gate.report.needs_file"))
     if args.action == "adopt":
         if len(args.ids) != 1:
             parser.error(t("gate.adopt.one"))
@@ -115,6 +131,8 @@ def _check_options(args) -> None:
 
 def run(args) -> int:
     _check_options(args)
+    if args.report:
+        return report(args)
     root = fp.toplevel(Path.cwd())
     if root is None:
         print(t("err.prefix", message=t("gate.err.no_repo", path=Path.cwd())))
@@ -664,3 +682,130 @@ def _adopt(root: Path, gate, args) -> int:
     say(t("gate.adopt.done", id=gate.id, replay=result.replay, hash=digest[:12],
             run=" ".join(gate.run)))
     return 0
+
+
+# report gates -----------------------------------------------------------------------------
+
+
+def report(args) -> int:
+    """`gate init|list|check|trust --report`: the report gates in ~/.faildex/report-gates.json.
+    No git repository is needed."""
+    from faildex import reportgate as rg
+
+    home = Path.home()
+    if args.action == "init":
+        return _report_init(rg.gates_path(home))
+    loaded = rg.load(home)
+    if loaded.error is not None:
+        print(t("err.prefix", message=t("gate.err.invalid", file=loaded.path, error=loaded.error)))
+        return 1
+    if not loaded.found:
+        print(t("err.prefix", message=t("gate.report.no_file", path=loaded.path)))
+        return 1
+    by_id = {gate.id: gate for gate in loaded}
+    missing = [gate_id for gate_id in args.ids if gate_id not in by_id]
+    if missing:
+        message = t("gate.err.unknown", ids=", ".join(missing), file=loaded.path)
+        print(t("err.prefix", message=message))
+        return 1
+    chosen = [by_id[gate_id] for gate_id in dict.fromkeys(args.ids)] if args.ids else list(loaded)
+    if args.action == "list":
+        return _report_list(loaded, args.json)
+    if args.action == "trust":
+        return _report_trust(home, chosen)
+    return _report_check(chosen, args.message_file)
+
+
+def _report_init(path: Path) -> int:
+    from faildex import reportgate as rg
+
+    if path.exists() or path.is_symlink():
+        print(t("gate.init.kept", path=path))
+        return 0
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path, rg.dumps(rg.starter()))
+    except OSError as err:
+        print(t("err.prefix", message=t("gate.init.failed", path=path, error=err)))
+        return 1
+    print(t("gate.report.made", path=path, id=rg.STARTER_ID))
+    print()
+    print(t("gate.report.next"))
+    return 0
+
+
+def _report_list(loaded, as_json: bool) -> int:
+    from faildex import reportgate as rg
+
+    if as_json:
+        rows = [
+            {**gate.spec(), "spec_sha256": rg.spec_hash(gate), "trust": gate.trust}
+            for gate in loaded
+        ]
+        print(json.dumps({"file": str(loaded.path), "gates": rows}, indent=2, ensure_ascii=False))
+        return 0
+    if not loaded:
+        print(t("gate.report.none", path=loaded.path))
+        return 0
+    for gate in loaded:
+        print(f"{gate.id}  {t('gate.trust.' + gate.trust)}")
+        flags = f" ({', '.join(gate.flags)})" if gate.flags else ""
+        print("  " + t("gate.report.pattern", pattern=gate.pattern, flags=flags))
+        where = (
+            t("gate.report.head", chars=gate.head_chars)
+            if gate.scope == "head"
+            else t("gate.report.all", chars=f"{rg.ALL_CHARS:,}")
+        )
+        print("  " + t("gate.report.must." + gate.must, where=where, min=gate.min_chars))
+        print("  " + t("gate.report.message", message=gate.message))
+    return 0
+
+
+def _report_trust(home: Path, chosen: list) -> int:
+    from faildex import reportgate as rg
+
+    if not sys.stdin.isatty():
+        print(t("err.prefix", message=t("gate.report.tty")))
+        return 1
+    fresh = []
+    for gate in chosen:
+        if gate.trusted:
+            print(t("gate.trust.already", id=gate.id))
+        else:
+            fresh.append(gate)
+    if not fresh:
+        return 0
+    try:
+        rg.write_trust(home, fresh)
+    except OSError as err:
+        print(t("err.prefix", message=err))
+        return 1
+    for gate in fresh:
+        digest = rg.spec_hash(gate)[:12]
+        print(t("gate.report.trusted", id=gate.id, hash=digest, pattern=gate.pattern))
+    return 0
+
+
+def _report_check(chosen: list, message_file: Path) -> int:
+    from faildex import reportgate as rg
+
+    try:
+        answer = message_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        print(t("err.prefix", message=t("gate.report.unreadable", path=message_file, error=err)))
+        return 1
+    by_id = {gate.id: gate for gate in chosen}
+    worst = 0
+    for result in rg.check(answer, chosen, include_untrusted=True):
+        gate = by_id[result.id]
+        if result.passed and result.reason == rg.SHORT:
+            line = t("gate.report.short", id=gate.id, min=gate.min_chars)
+        elif result.passed:
+            line = t("gate.report.pass", id=gate.id)
+        else:
+            worst = 1
+            line = t("gate.report.fail", id=gate.id, message=result.reason)
+        if not gate.trusted:
+            line += " " + t("gate.report.skipped", state=t("gate.trust." + gate.trust))
+        print(line)
+    return worst

@@ -125,6 +125,9 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         "faildex gate trust readme-ko",
         "faildex gate adopt example-has-recovery",
         "faildex gate adopt example-has-recovery --approve --expect 1a2b3c4d",
+        "faildex gate init --report",
+        "faildex gate check --report --message-file answer.md",
+        "faildex gate trust --report",
     ),
     "intent": (
         "faildex intent list",

@@ -1,0 +1,468 @@
+"""Report gates (contract v5 section 5): ~/.faildex/report-gates.json, its validation and
+spec hash, the trust record's `user:<id>` entries, `check` on an answer, and the
+`gate init|list|check|trust --report` commands. Every file here is in the test's own
+temporary home (conftest.py)."""
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from faildex import reportgate as rg
+from faildex.cli import main
+
+STARTER = rg.starter()["gates"][0]
+PAD = "\n".join(f"- item {n}: the change and how it was checked." for n in range(12))
+
+
+def _home() -> Path:
+    return Path.home()
+
+
+def _write(gates, home=None, version=1):
+    path = rg.gates_path(home or _home())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": version, "gates": gates}), encoding="utf-8")
+    return path
+
+
+def _gate(**changes):
+    gate = dict(STARTER)
+    gate.update(changes)
+    return {key: value for key, value in gate.items() if value is not None}
+
+
+def _trusted(gates):
+    """`gates` as loaded, each one trusted as it is now (the library path, no terminal)."""
+    path = _write(gates)
+    loaded = rg.load(path.parent.parent)
+    rg.write_trust(_home(), loaded)
+    return rg.load(_home())
+
+
+def _tty(monkeypatch, value):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: value, raising=False)
+
+
+def _run(capsys, *argv):
+    code = main(["gate", *argv])
+    return code, capsys.readouterr().out
+
+
+# W2-1: the file ---------------------------------------------------------------------------
+
+
+def test_the_starter_is_the_contract_example():
+    assert rg.starter() == {
+        "version": 1,
+        "gates": [
+            {
+                "id": "summary-first",
+                "pattern": "^\\s*(#+\\s*)?\\**\\s*핵심\\s*요약",
+                "flags": ["MULTILINE"],
+                "scope": "head",
+                "head_chars": 400,
+                "min_chars": 300,
+                "message": "Open the report with a three-line key summary (핵심요약).",
+            }
+        ],
+    }
+
+
+VALID = [
+    ("starter", [STARTER]),
+    ("defaults only", [{"id": "a", "pattern": "x", "message": "Say x."}]),
+    (
+        "every key",
+        [
+            _gate(
+                scope="all",
+                must="not_match",
+                flags=["IGNORECASE", "DOTALL"],
+                head_chars=5000,
+                min_chars=0,
+            )
+        ],
+    ),
+    ("no flags", [_gate(flags=[])]),
+    ("edge sizes", [_gate(head_chars=1, message="m" * 200, pattern="p" * 500)]),
+    (
+        "two gates",
+        [STARTER, _gate(id="no-next", pattern="What's next", must="not_match", scope="all")],
+    ),
+    ("none", []),
+]
+
+
+@pytest.mark.parametrize("name, gates", VALID, ids=[v[0] for v in VALID])
+def test_valid_files_load(name, gates):
+    _write(gates)
+    loaded = rg.load(_home())
+    assert loaded.error is None
+    assert [gate.id for gate in loaded] == [gate["id"] for gate in gates]
+
+
+INVALID = [
+    ("unknown key", [_gate(severity="high")], "severity"),
+    ("duplicate id", [STARTER, STARTER], "duplicate"),
+    ("broken regex", [_gate(pattern="(unclosed")], "pattern"),
+    ("flag not allowed", [_gate(flags=["VERBOSE"])], "flags"),
+    ("flags not a list", [_gate(flags="MULTILINE")], "flags"),
+    ("flag twice", [_gate(flags=["DOTALL", "DOTALL"])], "flags"),
+    ("head_chars 0", [_gate(head_chars=0)], "head_chars"),
+    ("head_chars 5001", [_gate(head_chars=5001)], "head_chars"),
+    ("head_chars true", [_gate(head_chars=True)], "head_chars"),
+    ("min_chars -1", [_gate(min_chars=-1)], "min_chars"),
+    ("min_chars too big", [_gate(min_chars=rg.MAX_MIN_CHARS + 1)], "min_chars"),
+    ("min_chars text", [_gate(min_chars="300")], "min_chars"),
+    ("message 201", [_gate(message="m" * 201)], "message"),
+    ("message two lines", [_gate(message="one\ntwo")], "message"),
+    ("message empty", [_gate(message="")], "message"),
+    ("pattern 501", [_gate(pattern="p" * 501)], "pattern"),
+    ("pattern empty", [_gate(pattern="")], "pattern"),
+    ("no pattern", [{"id": "a", "message": "m"}], "pattern"),
+    ("no message", [{"id": "a", "pattern": "x"}], "message"),
+    ("bad id", [_gate(id="Summary First")], "id"),
+    ("scope", [_gate(scope="tail")], "scope"),
+    ("must", [_gate(must="maybe")], "must"),
+    ("gate not an object", ["summary-first"], "gate"),
+]
+
+
+@pytest.mark.parametrize("name, gates, word", INVALID, ids=[v[0] for v in INVALID])
+def test_an_invalid_gate_makes_the_whole_file_invalid(name, gates, word):
+    _write([*gates, _gate(id="fine")] if name != "duplicate id" else gates)
+    loaded = rg.load(_home())
+    assert list(loaded) == []
+    assert loaded.error and word in loaded.error
+
+
+@pytest.mark.parametrize(
+    "text, word",
+    [
+        ('{"version": 2, "gates": []}', "version"),
+        ('{"version": 1, "gates": [], "extra": 1}', "extra"),
+        ('{"version": 1, "gates": {}}', "gates"),
+        ('{"version": 1}', "gates"),
+        ("[]", "object"),
+        ("{not json", "JSON"),
+    ],
+)
+def test_an_invalid_file_is_an_empty_list_and_an_error(text, word):
+    path = rg.gates_path(_home())
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
+    loaded = rg.load(_home())
+    assert list(loaded) == [] and word in loaded.error
+
+
+def test_no_file_is_an_empty_list_and_no_error():
+    loaded = rg.load(_home())
+    assert list(loaded) == [] and loaded.error is None and not loaded.found
+
+
+def test_key_order_and_written_defaults_do_not_change_the_spec_hash():
+    _write([STARTER])
+    (first,) = rg.load(_home())
+    _write([dict(reversed(list(STARTER.items())))])
+    (reordered,) = rg.load(_home())
+    _write([_gate(flags=["MULTILINE"], must="match")])
+    (explicit,) = rg.load(_home())
+    assert rg.spec_hash(first) == rg.spec_hash(reordered) == rg.spec_hash(explicit)
+    _write([_gate(pattern=STARTER["pattern"] + " ")])
+    (changed,) = rg.load(_home())
+    assert rg.spec_hash(changed) != rg.spec_hash(first)
+    _write([{"id": "a", "pattern": "x", "message": "m", "flags": ["DOTALL", "IGNORECASE"]}])
+    (one,) = rg.load(_home())
+    _write([{"id": "a", "pattern": "x", "message": "m", "flags": ["IGNORECASE", "DOTALL"]}])
+    (two,) = rg.load(_home())
+    assert rg.spec_hash(one) == rg.spec_hash(two)
+    assert one.spec() == {
+        "id": "a",
+        "pattern": "x",
+        "flags": ["DOTALL", "IGNORECASE"],
+        "scope": "head",
+        "head_chars": 400,
+        "min_chars": 300,
+        "message": "m",
+        "must": "match",
+    }
+
+
+# W2-2: the verdict ------------------------------------------------------------------------
+
+
+SUMMARY = "1. Done: the gate.\n2. Checked: tests pass.\n3. Left: nothing.\n\n"
+CASES = [
+    ("starts with 핵심요약", "핵심요약\n" + SUMMARY + PAD, True, rg.MATCHED),
+    ("heading", "## 핵심 요약\n" + SUMMARY + PAD, True, rg.MATCHED),
+    ("bold", "**핵심요약**\n" + SUMMARY + PAD, True, rg.MATCHED),
+    ("no summary", "Here is what I did.\n" + PAD, False, None),
+    ("short", "Done. The tests pass.", True, rg.SHORT),
+    ("summary after 400", "x" * 401 + "\n핵심요약\n" + SUMMARY + PAD, False, None),
+]
+
+
+@pytest.mark.parametrize("name, answer, passed, reason", CASES, ids=[c[0] for c in CASES])
+def test_the_starter_gate_on_answers(name, answer, passed, reason):
+    gates = _trusted([STARTER])
+    (result,) = rg.check(answer, gates)
+    assert result.id == "summary-first" and result.passed is passed
+    assert result.reason == (reason if passed else STARTER["message"])
+    if name == "short":
+        assert len(answer) < 300
+    else:
+        assert len(answer) >= 300
+
+
+def test_must_not_match_is_the_opposite():
+    gate = _gate(
+        id="no-next",
+        pattern=r"what'?s next",
+        flags=["IGNORECASE"],
+        scope="all",
+        must="not_match",
+        message="Do the work instead of listing what is next.",
+    )
+    gates = _trusted([gate])
+    clean = "핵심요약\n" + SUMMARY + PAD
+    (ok,) = rg.check(clean, gates)
+    assert ok.passed and ok.reason == rg.NOT_MATCHED
+    (bad,) = rg.check(clean + "\n\n## What's next\n- more", gates)
+    assert not bad.passed and bad.reason == gate["message"]
+
+
+def test_scope_all_reads_only_the_first_200000_characters():
+    gate = _gate(id="tail", pattern="NEEDLE", scope="all", message="Say NEEDLE.")
+    gates = _trusted([gate])
+    assert rg.check("x" * (rg.ALL_CHARS - 6) + "NEEDLE", gates)[0].passed
+    assert not rg.check("x" * (rg.ALL_CHARS - 5) + "NEEDLE", gates)[0].passed
+
+
+def test_every_trusted_gate_gives_one_result_in_file_order():
+    gates = _trusted([_gate(id="b"), _gate(id="a", pattern="nothing-like-this")])
+    answer = "핵심요약\n" + SUMMARY + PAD
+    assert [(r.id, r.passed) for r in rg.check(answer, gates)] == [("b", True), ("a", False)]
+
+
+# W2-3: determinism and speed --------------------------------------------------------------
+
+
+def test_the_same_input_gives_the_same_result_100_times():
+    gates = _trusted([STARTER, _gate(id="no-next", pattern="next", scope="all", must="not_match")])
+    for answer in ("핵심요약\n" + SUMMARY + PAD, "plain\n" + PAD + " next", "short"):
+        first = rg.check(answer, gates)
+        assert all(rg.check(answer, gates) == first for _ in range(100))
+
+
+def test_a_1mb_answer_is_checked_within_50_ms(capsys):
+    gates = _trusted(
+        [
+            STARTER,
+            _gate(
+                id="no-next",
+                pattern=r"what'?s next",
+                scope="all",
+                flags=["IGNORECASE"],
+                must="not_match",
+            ),
+        ]
+    )
+    answer = "핵심요약\n" + SUMMARY + ("lorem ipsum dolor sit amet " * 40000)[: 1 << 20]
+    assert len(answer) > 1_000_000
+    best = min(_timed(rg.check, answer, gates) for _ in range(5))
+    with capsys.disabled():
+        print(f"\nreport gate check, 1 MB answer, 2 gates: {best * 1000:.2f} ms")
+    assert best < 0.05
+
+
+def _timed(function, *args):
+    start = time.perf_counter()
+    function(*args)
+    return time.perf_counter() - start
+
+
+# W2-4: trust ------------------------------------------------------------------------------
+
+
+def test_an_untrusted_gate_is_listed_but_not_checked():
+    _write([STARTER])
+    (gate,) = rg.load(_home())
+    assert gate.trust == "untrusted" and gate.key == "user:summary-first"
+    assert rg.check("no summary\n" + PAD, rg.load(_home())) == []
+    (result,) = rg.check("no summary\n" + PAD, rg.load(_home()), include_untrusted=True)
+    assert not result.passed
+
+
+def test_a_gate_changed_after_trust_is_not_checked_until_trusted_again():
+    gates = _trusted([STARTER])
+    assert gates[0].trust == "trusted"
+    _write([_gate(pattern="Summary")])
+    (changed,) = rg.load(_home())
+    assert changed.trust == "changed"
+    assert rg.check("no summary\n" + PAD, [changed]) == []
+    _write([dict(reversed(list(STARTER.items())))])  # back as it was, keys reordered
+    assert rg.load(_home())[0].trust == "trusted"
+
+
+def test_trust_keeps_the_project_gates_and_writes_user_keys():
+    trust = rg.trust_path(_home())
+    trust.parent.mkdir(parents=True)
+    projects = {"abc123def456": {"readme-ko": {"trust_sha256": "f" * 64, "at": "x"}}}
+    trust.write_text(json.dumps({"version": 1, "projects": projects}), encoding="utf-8")
+    gates = _trusted([STARTER])
+    record = json.loads(trust.read_text(encoding="utf-8"))
+    assert record["projects"] == projects
+    entry = record["report"]["user:summary-first"]
+    assert entry["spec_sha256"] == rg.spec_hash(gates[0]) and entry["at"].endswith("Z")
+    # and the project gates' own writer keeps the report gates
+    from faildex import gate as gates_module
+
+    gates_module.write_trust(
+        "abc123def456", gates_module.Gate("x", ("true",), ("*",)), "e" * 64, path=trust
+    )
+    assert json.loads(trust.read_text(encoding="utf-8"))["report"] == record["report"]
+
+
+def test_a_damaged_trust_record_trusts_nothing():
+    _trusted([STARTER])
+    rg.trust_path(_home()).write_text("{broken", encoding="utf-8")
+    assert rg.load(_home())[0].trust == "untrusted"
+
+
+def test_trust_outside_a_terminal_is_refused(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, False)
+    assert _run(capsys, "init", "--report")[0] == 0
+    code, out = _run(capsys, "trust", "--report")
+    assert code == 1 and "terminal" in out
+    assert not rg.trust_path(_home()).exists()
+    assert rg.load(_home())[0].trust == "untrusted"
+
+
+def test_trust_in_a_terminal(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)  # not a git repository: report gates do not need one
+    _tty(monkeypatch, True)
+    _run(capsys, "init", "--report")
+    code, out = _run(capsys, "trust", "--report")
+    (gate,) = rg.load(_home())
+    assert code == 0 and gate.trust == "trusted"
+    assert f"summary-first: trusted ({rg.spec_hash(gate)[:12]})" in out
+    code, out = _run(capsys, "trust", "--report", "summary-first")
+    assert code == 0 and "trusted already" in out
+    code, out = _run(capsys, "trust", "--report", "nope")
+    assert code == 1 and "nope" in out
+
+
+def test_trust_of_an_invalid_file_writes_nothing(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, True)
+    _write([_gate(pattern="(")])
+    code, out = _run(capsys, "trust", "--report")
+    assert code == 1 and "not valid" in out
+    assert not rg.trust_path(_home()).exists()
+
+
+# W2-5: the commands -----------------------------------------------------------------------
+
+
+def test_init_twice_keeps_the_file(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    code, out = _run(capsys, "init", "--report")
+    path = rg.gates_path(_home())
+    assert code == 0 and str(path) in out and "summary-first" in out
+    assert json.loads(path.read_text(encoding="utf-8")) == rg.starter()
+    path.write_text(path.read_text(encoding="utf-8").replace("400", "500"), encoding="utf-8")
+    edited = path.read_text(encoding="utf-8")
+    code, out = _run(capsys, "init", "--report")
+    assert code == 0 and "left as it is" in out
+    assert path.read_text(encoding="utf-8") == edited
+    assert not (tmp_path / "faildex-gates.json").exists()
+
+
+def test_list(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    code, out = _run(capsys, "list", "--report")
+    assert code == 1 and "gate init --report" in out
+    _run(capsys, "init", "--report")
+    code, out = _run(capsys, "list", "--report")
+    assert code == 0
+    assert "summary-first  not trusted" in out and STARTER["pattern"] in out
+    assert STARTER["message"] in out and "400" in out and "300" in out
+    code, out = _run(capsys, "list", "--report", "--json")
+    listed = json.loads(out)
+    (row,) = listed["gates"]
+    assert listed["file"] == str(rg.gates_path(_home()))
+    assert row["trust"] == "untrusted" and row["spec_sha256"] == rg.spec_hash(rg.load(_home())[0])
+    _write([])
+    assert "defines no report gates" in _run(capsys, "list", "--report")[1]
+    _write([_gate(flags=["X"])])
+    code, out = _run(capsys, "list", "--report")
+    assert code == 1 and "not valid" in out and "flags" in out
+
+
+def test_check_exit_codes(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _run(capsys, "init", "--report")
+    good = tmp_path / "good.md"
+    good.write_text("**핵심요약**\n" + SUMMARY + PAD, encoding="utf-8")
+    bad = tmp_path / "bad.md"
+    bad.write_text("Here is what I did.\n" + PAD, encoding="utf-8")
+    short = tmp_path / "short.md"
+    short.write_text("Done.", encoding="utf-8")
+    code, out = _run(capsys, "check", "--report", "--message-file", str(good))
+    assert code == 0 and "summary-first: pass" in out and "not trusted" in out
+    code, out = _run(capsys, "check", "--report", "--message-file", str(bad))
+    assert code == 1 and "summary-first: fail" in out and STARTER["message"] in out
+    code, out = _run(capsys, "check", "--report", "--message-file", str(short))
+    assert code == 0 and "shorter than 300" in out
+    code, out = _run(capsys, "check", "--report", "--message-file", str(tmp_path / "none.md"))
+    assert code == 1 and "none.md" in out
+    code, out = _run(capsys, "check", "--report", "--message-file", str(bad), "other")
+    assert code == 1 and "other" in out
+
+
+def test_check_without_a_file_of_gates(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    answer = tmp_path / "a.md"
+    answer.write_text("hello", encoding="utf-8")
+    code, out = _run(capsys, "check", "--report", "--message-file", str(answer))
+    assert code == 1 and "gate init --report" in out
+
+
+def test_korean_output(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FAILDEX_LANG", "ko")
+    code, out = _run(capsys, "init", "--report")
+    assert code == 0 and "summary-first" in out and "썼습니다" in out
+    assert "그대로" in _run(capsys, "init", "--report")[1]
+    code, out = _run(capsys, "list", "--report")
+    assert code == 0 and "신뢰되지 않음" in out
+    bad = tmp_path / "bad.md"
+    bad.write_text("Here is what I did.\n" + PAD, encoding="utf-8")
+    code, out = _run(capsys, "check", "--report", "--message-file", str(bad))
+    assert code == 1 and "실패" in out
+    _tty(monkeypatch, False)
+    code, out = _run(capsys, "trust", "--report")
+    assert code == 1 and "터미널" in out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["run", "--report"],
+        ["adopt", "x", "--report"],
+        ["init", "--report", "--hooks", "project"],
+        ["check", "--report"],
+        ["check", "--message-file", "a.md"],
+        ["list", "--report", "x"],
+        ["trust", "--report", "--events", "e.jsonl"],
+    ],
+)
+def test_options_that_do_not_go_together(argv, capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as stop:
+        main(["gate", *argv])
+    assert stop.value.code == 2
