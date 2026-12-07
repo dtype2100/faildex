@@ -1416,6 +1416,14 @@ def _quiet_batch() -> bool:
         return False
 
 
+def _asks_help(argv: list[str]) -> bool:
+    """Whether argparse will print help: `-h`, `--help` or a prefix of it it takes for it
+    (`--hel`; no other option of faildex starts with `--h`)."""
+    return any(
+        word == "-h" or (word.startswith("--h") and "--help".startswith(word)) for word in argv
+    )
+
+
 def _on_terminal() -> bool:
     """Whether stdin is a terminal (or cannot tell): an agent's hook gets a pipe."""
     import sys
@@ -1787,7 +1795,7 @@ def main(argv: list[str] | None = None) -> int:
     if (
         _command_word(argv) == "hook"
         and _agent_word(argv) == "claude"
-        and not {"-h", "--help"} & set(argv)  # help is printed, stdin never read
+        and not _asks_help(argv)  # help is printed, stdin never read
         and not _on_terminal()  # a person typing: never wait for the end of stdin here
         and _quiet_batch()
     ):

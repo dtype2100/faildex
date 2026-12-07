@@ -379,7 +379,7 @@ class _Unread(io.StringIO):
         raise OSError("stdin was read")
 
 
-@pytest.mark.parametrize("word", ["--help", "-h"])
+@pytest.mark.parametrize("word", ["--help", "-h", "--hel", "--he", "--h"])  # argparse takes a prefix
 def test_hook_help_reads_no_stdin(monkeypatch, capsys, word):
     stdin = _Unread(_batch(("Edit", "updated")))
     monkeypatch.setattr(sys, "stdin", stdin)
