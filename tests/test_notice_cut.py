@@ -113,3 +113,10 @@ def test_check_shows_a_cut_key_to_its_last_whole_word(store, capsys, lang, words
     out = capsys.readouterr().out
     assert f"`{shown_sig(key)}`" in out and f"`{key}`" not in out
     assert shown_sig(key).endswith("…") and words in out
+
+
+def test_the_site_s_notice_cuts_at_the_same_length():
+    """site/graph.js gives the hook's notice word for word (test_docs checks it on the
+    public store): its limit is the key's."""
+    graph = (Path(__file__).resolve().parents[1] / "site" / "graph.js").read_text(encoding="utf-8")
+    assert f"export const MAX_SIG = {MAX_SIG};" in graph

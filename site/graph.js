@@ -209,8 +209,17 @@ export function clean(text, limit = MAX_LINE) {
   return chars.length <= limit ? chars.join("") : `${chars.slice(0, limit - 1).join("")}…`;
 }
 
+// insight.shown_sig: a key cut at normalize.MAX_SIG characters ends, as shown, at its last
+// whole word with "…"; the key itself is unchanged.
+export const MAX_SIG = 90;
+export function shownSig(sig) {
+  if (Array.from(sig).length < MAX_SIG) return sig;
+  const head = sig.endsWith(" ") || !sig.includes(" ") ? sig : sig.slice(0, sig.lastIndexOf(" "));
+  return (head.replace(/[ \t.,;:(\[]+$/u, "") || sig) + "…";
+}
+
 export function notice(command, sig, kind, sessions, fix, step = true) {
-  const what = kind === "text" ? `failed with \`${sig}\`` : `exited with code ${sig.split(" ").pop()} and no useful output`;
+  const what = kind === "text" ? `failed with \`${shownSig(sig)}\`` : `exited with code ${sig.split(" ").pop()} and no useful output`;
   let after;
   if (!step) after = "the line runs several programs, so no next step is named";
   else if (sig in SHELL_FIXES) after = SHELL_FIXES[sig];
