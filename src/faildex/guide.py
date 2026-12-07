@@ -143,7 +143,16 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         ),
         "faildex review add --human --current --same-as 0123456789abcdef",
     ),
-    "findings": ("faildex findings", "faildex findings --json"),
+    "findings": (
+        "faildex findings",
+        "faildex findings --json",
+        "faildex findings --scan-prompts --days 30",
+    ),
+    "repeat": (
+        'faildex repeat confirm 69eec9466b6e9332 --text "putthesummaryfirst"',
+        'faildex repeat confirm 69eec9466b6e9332 --text "putthesummaryfirst" --finding fedcba9876543210',
+        "faildex repeat ignore 69eec9466b6e9332",
+    ),
 }
 
 
