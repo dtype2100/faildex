@@ -1312,7 +1312,7 @@ def _prompt(payload, events, state_home, trust, home) -> str:
         pass
     try:
         if asks.enabled():
-            asks.sweep(home)
+            asks.sweep(home, deadline=time.monotonic() + asks.SWEEP_TIME)
     except Exception:  # noqa: BLE001, S110
         pass
     return "\n\n".join(text for text in said if text)

@@ -40,7 +40,6 @@ index. In plan mode no list is asked for.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import time
@@ -49,6 +48,7 @@ from pathlib import Path
 
 from faildex import repeat
 
+SWEEP_TIME = 0.2  # seconds a UserPromptSubmit gives the sweep of old lists at most
 ASKS_DIR = "asks"
 LONG = 200
 LISTED = 2
@@ -103,20 +103,39 @@ def instruction(path: Path) -> str:
     )
 
 
-def sweep(home: Path | None = None, days: int = KEEP_DAYS, now: float | None = None) -> int:
+def sweep(
+    home: Path | None = None,
+    days: int = KEEP_DAYS,
+    now: float | None = None,
+    deadline: float | None = None,
+) -> int:
     """Remove lists older than `days` days and the conversation folders left empty; how
-    many were removed. Never raises."""
+    many were removed. Stops at `deadline` (time.monotonic()), what is left waiting for
+    the next sweep (PR #82 round 3, K3). Never raises."""
     removed = 0
     edge = (time.time() if now is None else now) - days * 86400
     top = repeat.faildex_home(home) / ASKS_DIR
+
+    def late() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
     try:
-        folders = [p for p in top.iterdir() if p.is_dir() and not p.is_symlink()]
+        folders = []
+        for path in top.iterdir():
+            if late():
+                break
+            if path.is_dir() and not path.is_symlink():
+                folders.append(path)
     except OSError:
         return 0
     for folder in folders:
+        if late():
+            break
         gone = 0
         try:
             for item in folder.iterdir():
+                if late():
+                    break
                 if item.suffix == ".json" and item.is_file() and item.stat().st_mtime < edge:
                     item.unlink()
                     gone += 1
@@ -137,9 +156,9 @@ class Verdict:
 def digest(path: Path) -> str | None:
     """The sha256 of the list file as it is now; None when it cannot be read."""
     try:
-        if path.stat().st_size > LIST_LIMIT:
-            return "too-big"
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        return hashlib.sha256(repeat.read_small(path, LIST_LIMIT)).hexdigest()
+    except repeat.TooLarge:
+        return "too-big"
     except OSError:
         return None
 
@@ -147,9 +166,7 @@ def digest(path: Path) -> str | None:
 def read_items(path: Path) -> list | None:
     """The `items` list of the file; None when there is no file, no JSON or no list."""
     try:
-        if path.stat().st_size > LIST_LIMIT:
-            return None
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = repeat.read_small_json(path, LIST_LIMIT)
     except (OSError, ValueError, RecursionError):  # a list nested too deep is no list
         return None
     items = data.get("items") if isinstance(data, dict) else None
