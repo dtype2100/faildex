@@ -46,8 +46,8 @@ def _allow(home: Path) -> list:
 
 def test_link_adds_edit_and_read_on_the_list_folder_and_records_them(home, tmp_path):
     link(tmp_path / "rules.md", home)
-    folder = os.path.realpath(home / ".faildex" / "asks")
-    expected = f"//{folder.lstrip('/')}/**"
+    expected = _rule_path(os.path.realpath(home / ".faildex" / "asks"))  # //c/... on Windows
+    assert expected.startswith("//") and expected.endswith("/.faildex/asks/**")
     assert f"Edit({expected})" in _allow(home) and f"Read({expected})" in _allow(home)
     assert _allow(home) == asks_rules(home)
     assert _record(home)[ALLOW_KEY] == asks_rules(home)
