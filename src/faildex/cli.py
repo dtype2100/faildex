@@ -621,7 +621,7 @@ def _hook(args: argparse.Namespace) -> int:
         from faildex.index import rebuild
 
         return rebuild(args.store or _hook_store(args), args.write_index or None)
-    raw, payload = "", None
+    raw, payload, parsed, noticed = "", None, None, []
     try:
         from faildex.i18n import use
 
@@ -645,8 +645,9 @@ def _hook(args: argparse.Namespace) -> int:
                 rules=args.encoded_rules or args.rules,
                 rebuild=True,
                 # A PostToolBatch is answered too (file-editing errors that come in no
-                # PostToolUseFailure), but it is no failure of its own to count or note.
+                # PostToolUseFailure): each call it told about is noted, none counted.
                 payload=parsed if name == POST_BATCH else payload,
+                noticed=noticed,
             )
     except Exception:  # noqa: BLE001 - the hook must never break the session it watches
         out = quiet(args.agent, args.event)
@@ -660,6 +661,11 @@ def _hook(args: argparse.Namespace) -> int:
         from faildex.events import EVENTS
 
         note_given(args.events or EVENTS, payload, out)  # never raises, waits at most 0.2 s
+    if noticed and isinstance(parsed, dict):
+        from faildex.events import EVENTS
+
+        for call_id in noticed:  # a batch: one `notice` event for each call it told about
+            note_given(args.events or EVENTS, {**parsed, "tool_use_id": call_id}, out)
     if args.refresh_every:
         try:
             target = _refresh_target(args) if payload is not None else None  # failures only

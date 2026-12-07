@@ -220,13 +220,34 @@ def test_anything_else_in_a_batch_is_silent(store, calls):
     assert respond(_batch(*calls), store) == ""
 
 
-def test_the_cli_answers_a_batch_and_counts_no_failure(store, monkeypatch, capsys, tmp_path):
+def test_the_cli_answers_a_batch_notes_its_notice_and_counts_nothing(
+    store, monkeypatch, capsys, tmp_path
+):
+    """A batch notice writes a `notice` event for each failed call it told about, so Edit
+    notices count in caught and escaped; it is no failed call of its own to count for
+    --refresh-every."""
+    from faildex import refresh
+
+    counted = []
+    monkeypatch.setattr(refresh, "note", lambda store, every: counted.append(store))
     events = tmp_path / "events.jsonl"
-    monkeypatch.setattr(sys, "stdin", io.StringIO(_batch(("Edit", EDIT_ERROR))))
-    argv = ["hook", "--store", str(store), "--events", str(events)]
+    batch = json.loads(_batch(("Read", "ok"), ("Edit", EDIT_ERROR), ("Write", "<tool_use_error>x")))
+    batch |= {"prompt_id": "p-1", "permission_mode": "auto"}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(batch)))
+    argv = ["hook", "--store", str(store), "--events", str(events), "--refresh-every", "1"]
     assert main(argv) == 0
     _said(capsys.readouterr().out, "PostToolBatch")
-    assert not events.exists()  # a batch is no failed call of its own: no `notice` event
+    (notice,) = [json.loads(x) for x in events.read_text().splitlines()]
+    assert (notice["event"], notice["tool_use_id"]) == ("notice", "toolu_1")
+    assert (notice["session_id"], notice["prompt_id"]) == (SESSION, "p-1")
+    assert counted == []
+
+
+def test_a_silent_batch_notes_nothing(store, monkeypatch, capsys, tmp_path):
+    events = tmp_path / "events.jsonl"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(_batch(("Edit", "updated"))))
+    assert main(["hook", "--store", str(store), "--events", str(events)]) == 0
+    assert capsys.readouterr().out == "" and not events.exists()
 
 
 def test_the_cli_answers_a_read_failure(store, monkeypatch, capsys):

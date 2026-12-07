@@ -266,8 +266,8 @@ def _failed_tool(tool: object, error: str, session: object):
     return record if record.failure is not None else None
 
 
-def _batch_calls(payload: dict) -> list:
-    """The records of the failed calls a PostToolBatch reports that came in no
+def _batch_calls(payload: dict) -> list[tuple[object, object]]:
+    """(tool_use_id, record) of the failed calls a PostToolBatch reports that came in no
     PostToolUseFailure (BATCH_TOOLS, a `tool_response` wrapped in TOOL_ERROR), in order."""
     calls = payload.get("tool_calls")
     if not isinstance(calls, list):
@@ -281,7 +281,7 @@ def _batch_calls(payload: dict) -> list:
             continue
         record = _failed_tool(call["tool_name"], response, payload.get("session_id"))
         if record is not None:
-            found.append(record)
+            found.append((call.get("tool_use_id"), record))
     return found
 
 
@@ -406,13 +406,15 @@ def respond(
     rules: Path | None = None,
     rebuild: bool = False,
     payload: object = _UNREAD,
+    noticed: list | None = None,
 ) -> str:
     """Hook stdout for one stdin payload; empty when there is nothing to say.
 
     With `rebuild`, a missing or stale index is rebuilt in the background (the CLI asks
     for it; a test calling this directly does not). `payload` is `failure_payload(raw,
     agent)` when the caller has parsed it already. The `notice` event of a notice given is
-    written by the caller after printing (`note_given`)."""
+    written by the caller after printing (`note_given`); for a PostToolBatch, `noticed`
+    gets the `tool_use_id` of each failed call the notice tells about."""
     silent = quiet(agent, "tool")
     try:
         if event == "session-start":
@@ -438,19 +440,22 @@ def respond(
             return silent  # no warning before a command: PreToolUse, Codex, Cursor
         name = payload.get("hook_event_name")
         if name == POST_BATCH:
-            records = _batch_calls(payload)
+            calls = _batch_calls(payload)
         else:
             record = _failed_call(payload)
-            records = [] if record is None else [record]
-        told = []
-        for record in records:
+            calls = [] if record is None else [(payload.get("tool_use_id"), record)]
+        told, ids = [], []
+        for call_id, record in calls:
             warning = _found(
                 store,
                 payload,
                 rebuild,
                 lambda source, record=record: _post_warning(source, record, min_sessions),
             )
-            if warning is None or warning in told:
+            if warning is None:
+                continue
+            ids.append(call_id)
+            if warning in told:
                 continue
             told.append(warning)
             if log:
@@ -460,6 +465,8 @@ def respond(
                     pass  # an unwritable log must not hide the notice itself
         if not told:
             return silent
+        if noticed is not None and name == POST_BATCH:
+            noticed.extend(ids)
         context = "\n\n".join(context for context, _ in told)
         notice = " ".join(notice for _, notice in told)
     except Exception:  # noqa: BLE001 - see module docstring
