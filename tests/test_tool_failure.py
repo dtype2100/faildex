@@ -268,3 +268,63 @@ def test_a_bash_failure_still_has_its_own_lookup(store):
 
 def test_paths_never_reach_the_index(store):
     assert "/w/" not in Path(index.beside(store)).read_text()
+
+
+# A batch with nothing to tell ends early (review r1 P2-3) ----------------------------------
+
+_PROBE = """
+import io, json, sys
+sys.stdin = io.TextIOWrapper(io.BytesIO(sys.argv[1].encode("utf-8")), encoding="utf-8")
+from faildex.cli import main
+code = main(["hook", "--agent", "claude", "--store", sys.argv[2]])
+loaded = sorted(m for m in sys.modules if m.startswith("faildex."))
+print(json.dumps({"code": code, "loaded": loaded}))
+"""
+
+
+def _probe(payload: str, store: Path) -> tuple[dict, str]:
+    import subprocess
+
+    done = subprocess.run(
+        [sys.executable, "-c", _PROBE, payload, str(store)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    *said, last = done.stdout.strip().splitlines() or [""]
+    return json.loads(last), "\n".join(said)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        _batch(("Edit", "The file /w/a.txt has been updated."), ("Read", "     1\thello")),
+        _batch(),
+        json.dumps({"hook_event_name": "PostToolBatch", "session_id": "s"}),
+    ],
+)
+def test_a_batch_with_no_tool_error_ends_before_the_hook_loads(store, payload):
+    probe, said = _probe(payload, store)
+    assert probe["code"] == 0 and said == ""
+    assert probe["loaded"] == ["faildex.cli", "faildex.i18n"]
+
+
+def test_the_quiet_batch_check_uses_the_hook_s_own_words():
+    from faildex import cli, hook
+
+    assert (cli.HOOK_STDIN, cli.BATCH_EVENT, cli.BATCH_ERROR) == (
+        hook.MAX_STDIN,
+        hook.POST_BATCH,
+        hook.TOOL_ERROR,
+    )
+
+
+def test_a_batch_with_a_tool_error_still_reaches_the_hook(store):
+    probe, said = _probe(_batch(("Edit", EDIT_ERROR)), store)
+    assert probe["code"] == 0 and "faildex.hook" in probe["loaded"]
+    _said(said, "PostToolBatch")
+
+
+def test_a_failure_is_not_taken_for_a_quiet_batch(store):
+    probe, said = _probe(_failed("Read", READ_ERROR, session="sess-new"), store)
+    assert "faildex.hook" in probe["loaded"] and json.loads(said)["systemMessage"]

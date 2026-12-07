@@ -1366,6 +1366,63 @@ def _lang_option(argv: list[str]) -> str | None:
     return found
 
 
+# hook.MAX_STDIN, hook.POST_BATCH and hook.TOOL_ERROR, here so that the quiet batch check
+# below needs no import of faildex.hook (a test keeps them equal).
+HOOK_STDIN = 1_000_000
+BATCH_EVENT = "PostToolBatch"
+BATCH_ERROR = "<tool_use_error>"
+
+
+def _quiet_batch() -> bool:
+    """Whether stdin is a Claude Code PostToolBatch with no `<tool_use_error>` in any call's
+    response: the hook has nothing to say to it, and that comes after every batch of tool
+    calls, so it is told here, before the parser is built and the hook's modules load.
+    Whatever was read is put back on stdin for the hook; any doubt means False."""
+    import io
+    import json
+    import sys
+
+    stream = sys.stdin
+    binary = getattr(stream, "buffer", None)
+    try:
+        data = binary.read(HOOK_STDIN + 1) if binary is not None else stream.read(HOOK_STDIN + 1)
+    except Exception:  # noqa: BLE001 - the hook reads it again and stays quiet as it would
+        return False
+    if binary is not None:
+        sys.stdin = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8")
+    else:
+        sys.stdin = io.StringIO(data)
+    try:
+        text = data.decode("utf-8") if isinstance(data, bytes) else data
+        # Parsed only when it may be one: any other payload is parsed once, by the hook.
+        if len(data) > HOOK_STDIN or BATCH_EVENT not in text or BATCH_ERROR in text:
+            return False
+        payload = json.loads(text)
+        if not isinstance(payload, dict) or payload.get("hook_event_name") != BATCH_EVENT:
+            return False
+        calls = payload.get("tool_calls")
+        if calls is None:
+            return True
+        return isinstance(calls, list) and not any(
+            isinstance(call, dict)
+            and isinstance(call.get("tool_response"), str)
+            and BATCH_ERROR in call["tool_response"]
+            for call in calls
+        )
+    except Exception:  # noqa: BLE001 - not JSON, not UTF-8: the hook decides
+        return False
+
+
+def _agent_word(argv: list[str]) -> str:
+    """The `--agent` of a hook line as written (`claude` when not given)."""
+    for i, word in enumerate(argv):
+        if word == "--agent" and i + 1 < len(argv):
+            return argv[i + 1]
+        if word.startswith("--agent="):
+            return word.split("=", 1)[1]
+    return "claude"
+
+
 def _command_word(argv: list[str]) -> str | None:
     """The command named on the line: the first word that is neither an option nor the
     value of `--lang`."""
@@ -1714,6 +1771,8 @@ def main(argv: list[str] | None = None) -> int:
     from faildex.i18n import resolve, use
 
     argv = sys.argv[1:] if argv is None else list(argv)
+    if _command_word(argv) == "hook" and _agent_word(argv) == "claude" and _quiet_batch():
+        return 0  # a batch of tool calls with no error: nothing to say, nothing to count
     option = _lang_option(argv)
     if _command_word(argv) == "hook":
         # An agent reads the hook, in English; nothing is said to the console, and the
