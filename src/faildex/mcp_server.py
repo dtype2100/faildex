@@ -67,16 +67,18 @@ def preflight(store: Path, command: str, min_sessions: int = 2) -> dict:
         "known_failures": [{**_summary(item), "command": t} for t, item in pairs[:5]],
     }
     if below:
-        # Failures on record that warn about nothing (`faildex check` says the same): the
-        # first command of the line that has any, counted as `insight.below_threshold`.
-        first = below[0]
-        found["below_threshold"] = {
-            "failures": first.failures,
-            "sessions": first.sessions,
-            "rate": first.rate,
-        }
-        if first.command != found["command"]:
-            found["below_threshold"]["command"] = first.command
+        # Failures on record that warn about nothing (`faildex check` says the same): each
+        # command of the line that has any, counted as `insight.below_threshold`; the rule
+        # is one failure's, these counts are all of the command's.
+        found["below_threshold"] = [
+            {
+                "command": item.command,
+                "failures": item.failures,
+                "sessions": item.sessions,
+                "rate": "n/a" if item.rate is None else item.rate,
+            }
+            for item in below
+        ]
     return found
 
 
