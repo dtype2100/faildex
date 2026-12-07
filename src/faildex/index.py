@@ -8,7 +8,8 @@ same lookups the hook would run, and the hook reads that file instead.
 The index holds data, never sentences: for each command template that has failed,
 its run count and its failures (the fields `insight.Failure` is made of, with the
 failed calls of each session, Counter order kept so ties break the same way), and the
-errors of the shell itself pooled across every call (`shell`). Every
+errors of the shell itself pooled across every call (`shell`), and the failures of each
+tool that is not a shell, by its full name (`tools`). Every
 failure is kept, whatever its session count, so any
 `--min-sessions` gives the answer the store would. The hook builds its text from
 it with the same functions as from the store.
@@ -37,7 +38,9 @@ from pathlib import Path
 # hook counts those whatever the command.
 # 4: `gates` lists, per gate and signature, the instructions where that gate failed that
 # way (contract section 11), so the Stop hook can say how earlier ones got past it.
-INDEX_VERSION = 4
+# 5: `tools` keeps, by full tool name (`Read`, `mcp__<server>__<tool>`), the failures of
+# calls that ran no command, so the hook can answer after any failed tool call.
+INDEX_VERSION = 5
 # Instructions kept per gate and signature: the most recent ones.
 GATE_RECORDS = 50
 # A failed background rebuild is not retried sooner than this.
@@ -188,7 +191,7 @@ def gate_records(db) -> dict:
 
 def build(db) -> dict:
     """The index body for the store `db` is connected to, from the hook's own queries."""
-    from faildex.insight import failures, runs_of
+    from faildex.insight import failed_tools, failures, runs_of, tool_failures
     from faildex.normalize import EQUALS_SIG, NOMATCH_SIG
 
     commands = {}
@@ -200,9 +203,14 @@ def build(db) -> dict:
         }
     pooled = failures(db)
     shell = {sig: _encode(pooled[sig]) for sig in (NOMATCH_SIG, EQUALS_SIG) if sig in pooled}
+    tools = {
+        tool: [_encode(item) for item in tool_failures(db, tool).values()]
+        for tool in failed_tools(db)
+    }
     return {
         "commands": dict(sorted(commands.items())),
         "shell": shell,
+        "tools": tools,
         "gates": gate_records(db),
     }
 
@@ -273,6 +281,7 @@ class Index:
     def __init__(self, data: dict):
         self._commands = data["commands"]
         self._shell = data["shell"]
+        self._tools = data["tools"]
         self._gates = data["gates"]
 
     def gate_records(self, gate: str, sig: str) -> list[dict]:
@@ -295,6 +304,14 @@ class Index:
         ):
             raise ValueError("damaged index entry")
         return entry["runs"], [_decode(row) for row in entry["failures"]]
+
+    def tool_failures(self, tool: str) -> list:
+        """The failures of one tool that is not a shell, by its full name, as
+        `insight.tool_failures` gives them."""
+        rows = self._tools.get(tool, [])
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("damaged index entry")
+        return [_decode(row) for row in rows]
 
     def shell_failure(self, sig: str):
         """A failure of the shell itself (`normalize.shell_sig`), pooled across every call
@@ -333,6 +350,7 @@ def candidates(store: Path) -> list[Index]:
             and isinstance(data.get("manifest_sha256"), str)
             and isinstance(data.get("commands"), dict)
             and isinstance(data.get("shell"), dict)
+            and isinstance(data.get("tools"), dict)
             and isinstance(data.get("gates"), dict)
             and data["manifest_sha256"] == want
         ):

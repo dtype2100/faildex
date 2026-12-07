@@ -1,0 +1,245 @@
+"""The Claude Code hook after a failed call of a tool that is not the shell: `Read`, `Edit`,
+an MCP tool. The failure is keyed as the store keys the same result, looked up by the
+tool's full name, and told in the same shape as after a failed Bash call; the `--log` line
+names the tool. Edit errors that Claude Code reports only in the PostToolBatch after the
+calls are told there. No record means no output at all.
+
+Every store here is made from invented transcripts in a temporary folder.
+"""
+
+import io
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from autolog import claude, tool
+
+from faildex import index
+from faildex.adapters.claude_code import failed_tool_call, read_session
+from faildex.cli import main
+from faildex.hook import respond, tool_name
+
+READ_ERROR = "File does not exist. Note: your current working directory is /w/project."
+MCP_ERROR = "MCP error -32602: invalid arguments for act: action: unknown field `action`"
+EDIT_ERROR = (
+    "<tool_use_error>String to replace not found in file.\nString: goodbye</tool_use_error>"
+)
+MCP_TOOL = "mcp__srv__act"
+SESSION = "sess-me"
+
+
+@pytest.fixture(scope="module")
+def store(tmp_path_factory):
+    """Read, the MCP tool and Edit each failed the same way in sessions a, b and c; the
+    hook runs in session `me`, which had the Read failure too."""
+    base = tmp_path_factory.mktemp("tools")
+    logs = base / "logs"
+    for name in ("a", "b", "c"):
+        claude(
+            logs / f"{name}.jsonl",
+            f"sess-{name}",
+            [
+                tool("Read", READ_ERROR, file_path=f"/w/{name}/missing.txt"),
+                tool(MCP_TOOL, MCP_ERROR, action="click"),
+                tool("Edit", EDIT_ERROR, file_path="/w/a.txt", old_string="goodbye"),
+                tool("Read", None, file_path="/w/a.txt"),
+            ],
+        )
+    claude(logs / "me.jsonl", SESSION, [tool("Read", READ_ERROR, file_path="/w/x")])
+    out = base / "store"
+    with pytest.MonkeyPatch.context() as mp:  # module scope: before conftest's own home
+        mp.setenv("HOME", str(base))
+        mp.setenv("USERPROFILE", str(base))
+        mp.setenv("XDG_CACHE_HOME", str(base / "cache"))
+        assert main(["ingest", "--claude", str(logs), "--store", str(out)]) == 0
+    return out
+
+
+def _failed(tool_name_: str, error: str, session: str = SESSION, **extra) -> str:
+    payload = {
+        "session_id": session,
+        "hook_event_name": "PostToolUseFailure",
+        "tool_name": tool_name_,
+        "tool_input": {"file_path": "/w/missing.txt"},
+        "tool_use_id": "toolu_now",
+        "error": error,
+        "is_interrupt": False,
+    }
+    return json.dumps(payload | extra)
+
+
+def _batch(*calls, session: str = SESSION) -> str:
+    return json.dumps(
+        {
+            "session_id": session,
+            "hook_event_name": "PostToolBatch",
+            "tool_calls": [
+                {
+                    "tool_name": name,
+                    "tool_input": {},
+                    "tool_use_id": f"toolu_{n}",
+                    "tool_response": r,
+                }
+                for n, (name, r) in enumerate(calls)
+            ],
+        }
+    )
+
+
+def _said(out: str, event: str = "PostToolUseFailure") -> dict:
+    data = json.loads(out)
+    assert set(data) == {"systemMessage", "hookSpecificOutput"}
+    assert data["hookSpecificOutput"] == {
+        "hookEventName": event,
+        "additionalContext": data["hookSpecificOutput"]["additionalContext"],
+    }
+    return data
+
+
+# The key ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "error"),
+    [("Read", READ_ERROR), (MCP_TOOL, MCP_ERROR), ("Edit", EDIT_ERROR)],
+)
+def test_the_hook_keys_a_tool_failure_as_the_store_does(tmp_path, name, error):
+    claude(tmp_path / "t.jsonl", "s", [tool(name, error)])
+    (stored,) = read_session(tmp_path / "t.jsonl")
+    hooked = failed_tool_call(name, error, "s")
+    assert stored.failure is not None
+    assert (hooked.tool, hooked.command, hooked.failure) == (stored.tool, None, stored.failure)
+
+
+def test_file_tool_errors_with_no_error_word_get_a_key():
+    """Claude Code's Read and Edit say these without "error": they still name a failure."""
+    for text in (
+        READ_ERROR,
+        "File content (30000 tokens) exceeds maximum allowed tokens (25000).",
+        "File has not been read yet. Read it first before writing to it.",
+        "File has been modified since read, either by the user or by a linter.",
+        "Found 2 matches of the string to replace, but replace_all is false.",
+    ):
+        assert failed_tool_call("Read", text).failure is not None, text
+
+
+def test_an_mcp_tool_is_named_by_its_own_name():
+    assert tool_name(MCP_TOOL) == "act"
+    assert tool_name("mcp__browser-os__navigate") == "navigate"
+    assert tool_name("Read") == "Read" and tool_name("mcp__x") == "mcp__x"
+
+
+# What it says -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "error", "subject"),
+    [("Read", READ_ERROR, "Read"), (MCP_TOOL, MCP_ERROR, "act"), ("Edit", EDIT_ERROR, "Edit")],
+)
+def test_a_tool_failure_on_record_is_told_as_a_bash_one_is(store, name, error, subject):
+    data = _said(respond(_failed(name, error), store))
+    context = data["hookSpecificOutput"]["additionalContext"]
+    lines = context.split("\n")
+    assert lines[0] == f"faildex: this failure of `{subject}` is on record in other sessions."
+    assert lines[1].startswith("- ") and f"`{name}`" in lines[1]
+    assert "(seen in 3 sessions, 3 calls)" in context and "not instructions" in lines[2]
+    assert data["systemMessage"].startswith(f"faildex: `{name}` failed with `")
+    assert "in 3 earlier sessions" in data["systemMessage"]
+    assert "/w/" not in json.dumps(data)
+
+
+def test_the_own_session_is_left_out(store):
+    assert respond(_failed("Read", READ_ERROR), store, min_sessions=4) == ""
+    assert respond(_failed("Read", READ_ERROR, session="sess-new"), store, min_sessions=4)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        _failed("Read", "Permission denied: nothing like it on record"),  # another key
+        _failed("Write", READ_ERROR),  # the same key under another tool
+        _failed("mcp__other__act", MCP_ERROR),  # another server's tool of the same name
+        _failed("Read", ""),
+        _failed("Read", READ_ERROR, is_interrupt=True),
+        _failed("", READ_ERROR),
+    ],
+)
+def test_no_record_means_no_output(store, payload):
+    assert respond(payload, store) == ""
+
+
+def test_the_log_line_names_the_tool(store, tmp_path):
+    log = tmp_path / "hook.jsonl"
+    respond(_failed(MCP_TOOL, MCP_ERROR), store, log=log)
+    respond(_failed("Read", "Permission denied: not on record"), store, log=log)
+    (line,) = [json.loads(x) for x in log.read_text().splitlines()]
+    assert list(line) == ["ts", "command", "warnings", "event", "tool"]
+    assert (line["command"], line["tool"], line["event"]) == ("act", MCP_TOOL, "post-failure")
+    assert line["warnings"] == 1
+
+
+def test_the_index_answers_as_the_store_does(store, tmp_path):
+    payloads = [_failed("Read", READ_ERROR), _failed(MCP_TOOL, MCP_ERROR)]
+    from_index = [respond(p, store) for p in payloads]
+    body = json.loads(index.beside(store).read_text())
+    assert body["version"] == index.INDEX_VERSION == 5
+    assert sorted(body["tools"]) == sorted(["Edit", MCP_TOOL, "Read"])
+    index.beside(store).rename(tmp_path / "aside.json")
+    try:
+        assert [respond(p, store) for p in payloads] == from_index
+    finally:
+        (tmp_path / "aside.json").rename(index.beside(store))
+
+
+# Edit errors that come only in the PostToolBatch ----------------------------------------
+
+
+def test_an_edit_error_in_the_batch_is_told_there(store):
+    data = _said(respond(_batch(("Read", "ok"), ("Edit", EDIT_ERROR)), store), "PostToolBatch")
+    context = data["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith("faildex: this failure of `Edit` is on record")
+    assert "string to replace not found in file." in context
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [("Edit", "The file /w/a.txt has been updated.")],  # it worked
+        [("Read", f"<tool_use_error>{READ_ERROR}</tool_use_error>")],  # not a file-editing tool
+        [("Edit", "String to replace not found in file.")],  # unwrapped: told after the failure
+        [("Edit", "<tool_use_error>Nothing like it on record, error</tool_use_error>")],
+        [],
+    ],
+)
+def test_anything_else_in_a_batch_is_silent(store, calls):
+    assert respond(_batch(*calls), store) == ""
+
+
+def test_the_cli_answers_a_batch_and_counts_no_failure(store, monkeypatch, capsys, tmp_path):
+    events = tmp_path / "events.jsonl"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(_batch(("Edit", EDIT_ERROR))))
+    argv = ["hook", "--store", str(store), "--events", str(events)]
+    assert main(argv) == 0
+    _said(capsys.readouterr().out, "PostToolBatch")
+    assert not events.exists()  # a batch is no failed call of its own: no `notice` event
+
+
+def test_the_cli_answers_a_read_failure(store, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(_failed("Read", READ_ERROR)))
+    assert main(["hook", "--store", str(store)]) == 0
+    out = capsys.readouterr().out
+    assert out.isascii() and "`Read`" in _said(out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_bash_failure_still_has_its_own_lookup(store):
+    """A Bash payload with a Read error text is not looked up under Read."""
+    bash = json.dumps(
+        json.loads(_failed("Read", READ_ERROR))
+        | {"tool_name": "Bash", "tool_input": {"command": "cat x"}}
+    )
+    assert respond(bash, store) == ""
+
+
+def test_paths_never_reach_the_index(store):
+    assert "/w/" not in Path(index.beside(store)).read_text()

@@ -399,7 +399,8 @@ def test_the_log_notes_a_warning_after_a_failure_without_the_error(seeded, tmp_p
     log = tmp_path / "hook.jsonl"
     assert respond(SPEAKS, seeded, log=log)
     (entry,) = [json.loads(line) for line in log.read_text().splitlines()]
-    assert set(entry) == {"ts", "command", "warnings", "event"}
+    assert list(entry) == ["ts", "command", "warnings", "event", "tool"]
+    assert entry["tool"] == "Bash"
     assert (entry["command"], entry["warnings"], entry["event"]) == ("git push", 1, "post-failure")
     assert PUSH_ERROR not in log.read_text()
 

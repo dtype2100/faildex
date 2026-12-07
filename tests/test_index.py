@@ -200,6 +200,7 @@ def _record(template: str, sig: str, kind: str, session: str, compound: bool):
     from types import SimpleNamespace
 
     return SimpleNamespace(
+        tool="Bash",
         command=template,
         failure=(sig, kind),
         compound=compound,

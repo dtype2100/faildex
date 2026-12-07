@@ -75,6 +75,21 @@ _FOR_COMMAND = """
 MATCH (k:Command {template: $command})<-[:RAN]-(f:Call)-[:FAILED_WITH]->(e:ErrorSig)
 """
 
+# The failures of one tool that is not a shell (`Read`, `mcp__<server>__<tool>`), keyed by
+# its full name: such a call runs no command.
+_FOR_TOOL = """
+MATCH (f:Call {tool: $tool})-[:FAILED_WITH]->(e:ErrorSig)
+OPTIONAL MATCH (f)-[:RAN]->(k:Command)
+WITH e, f, k WHERE k IS NULL
+"""
+# Every tool with such failures: the hook's index keeps them by tool name.
+_FAILED_TOOLS = """
+MATCH (f:Call)-[:FAILED_WITH]->(:ErrorSig)
+OPTIONAL MATCH (f)-[:RAN]->(k:Command)
+WITH f, k WHERE k IS NULL
+RETURN DISTINCT f.tool AS tool
+"""
+
 _FOR_COMMAND_IN = """
 MATCH (k:Command {template: $command})<-[:RAN]-(f:Call)-[:FAILED_WITH]->(e:ErrorSig)
 MATCH (f)<-[:HAS_CALL]-(fs:Session)
@@ -275,13 +290,27 @@ class Failure:
         return self.sig
 
 
+def failed_tools(db) -> list[str]:
+    """The tools, by full name, with failed calls that ran no command (`tool_failures`)."""
+    return sorted(row["tool"] for row in db.execute(_FAILED_TOOLS) if row["tool"])
+
+
+def tool_failures(db, tool: str) -> dict[str, Failure]:
+    """The failure keys of one tool that is not a shell, by its full name (`Read`,
+    `mcp__<server>__<tool>`): its failed calls that ran no command. No recovery is
+    counted (one needs the same command to work again)."""
+    return failures(db, tool=tool)
+
+
 def failures(
     db,
     command: str | None = None,
     sessions: list[str] | None = None,
     cut: str | None = None,
+    tool: str | None = None,
 ) -> dict[str, Failure]:
-    """Failure keys with their recoveries: all of them, or those of one command.
+    """Failure keys with their recoveries: all of them, those of one command, or those of
+    one tool that is not a shell (`tool`, see `tool_failures`).
 
     With `sessions` (and a `cut`), only what those sessions did before the cut counts:
     what the hook would have known then. `faildex eval` replays the hook this way.
@@ -291,14 +320,19 @@ def failures(
     scoped = sessions is not None
     if scoped and not command:
         raise ValueError("a scoped lookup needs a command")
-    scope = _FOR_COMMAND_IN if scoped else _FOR_COMMAND if command else _ALL
-    params = {"command": command} if command else {}
+    if tool is not None and (command or scoped):
+        raise ValueError("a tool lookup takes no command and no sessions")
+    if tool is not None:
+        scope, params = _FOR_TOOL, {"tool": tool}
+    else:
+        scope = _FOR_COMMAND_IN if scoped else _FOR_COMMAND if command else _ALL
+        params = {"command": command} if command else {}
     if scoped:
         params |= {"sessions": list(sessions), "cut": cut}
     found: dict[str, Failure] = {}
     failed = list(db.execute(scope + _FAILURES, params))
     for row in failed:
-        sig = shell_sig(row["sig"]) or row["sig"]
+        sig = row["sig"] if tool is not None else shell_sig(row["sig"]) or row["sig"]
         item = found.setdefault(sig, Failure(sig, row["kind"] or "text"))
         item.calls += 1
         fresh = row["session"] not in item.sessions
@@ -312,6 +346,8 @@ def failures(
         # One pointer per session, so the evidence shows the failure really spread.
         if row["path"] and fresh and len(item.evidence) < 3 and pointer not in item.evidence:
             item.evidence.append(pointer)
+    if tool is not None:
+        return found  # a call that ran no command has no recovery on record
     recoveries = (
         _recoveries_in(db, command, failed, cut)
         if scoped
@@ -797,4 +833,3 @@ def attach_templates(db, store, items, generation: tuple[str | None, dict | None
         return  # an ingest came in while reading
     for item in items:
         item.template = table.get(item.key)
-

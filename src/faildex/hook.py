@@ -1,5 +1,6 @@
-"""Claude Code hook right after a shell command fails (PostToolUseFailure), and the
-rules at session start for Claude Code, Codex and Cursor.
+"""Claude Code hook right after a tool call fails (PostToolUseFailure, and PostToolBatch
+for the file-editing errors Claude Code reports only there), and the rules at session start
+for Claude Code, Codex and Cursor.
 
 Reads the hook's JSON from stdin. When the failed Bash call's failure key (`error` read
 as the store reads a tool result, `adapters.claude_code.failed_call`) is on record for
@@ -10,6 +11,15 @@ with the recovery on record, and shows the person one line (`systemMessage`). A
 precedent alone is enough. On a line that runs several programs it names no next step.
 Calls stopped from outside (exit 130, and exit 143, which includes Claude Code's own
 Bash timeout), empty errors and payloads over MAX_STDIN characters get nothing.
+
+Any other tool's failure (`Read`, `Edit`, an MCP tool `mcp__<server>__<tool>`) is looked
+up by the tool's full name and its failure key (`adapters.claude_code.failed_tool_call`,
+the key the store gives the same result), in the same number of other conversations, and
+told the same way, naming the tool (an MCP tool by its own short name). Some errors of
+the file-editing tools (`BATCH_TOOLS`: "String to replace not found", for one) come in
+no PostToolUseFailure: Claude Code reports them only in the PostToolBatch after the
+calls, as a `tool_response` wrapped in `<tool_use_error>`, and the hook answers those
+there. An error not so wrapped already had its PostToolUseFailure, so it is not told twice.
 
 Anything else is silence: a PreToolUse payload, a Codex or Cursor shell event (from a
 setup an earlier faildex made, or one made by hand), any other event. faildex gives no
@@ -38,10 +48,13 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from faildex.normalize import command_template
-
 SHELL_TOOLS = frozenset(["Bash"])
 POST_FAILURE = "PostToolUseFailure"
+POST_BATCH = "PostToolBatch"
+# The tools whose errors the hook reads from a PostToolBatch (see the module docstring).
+BATCH_TOOLS = frozenset(["Edit", "Write", "MultiEdit", "NotebookEdit"])
+# How a tool's own error starts in a PostToolBatch `tool_response`.
+TOOL_ERROR = "<tool_use_error>"
 # A failure payload larger than this is not read further.
 MAX_STDIN = 1_000_000
 # Exit codes of a call stopped from outside (SIGINT, SIGTERM): not a failure of the command.
@@ -63,15 +76,23 @@ def _shell_command(payload: object) -> str | None:
     return command if isinstance(command, str) else None
 
 
-def _log(path: Path, payload: dict, context: str) -> None:
-    """Note that a notice was given after a failure: when and for which command template,
-    nothing more (never the error text)."""
-    command = payload.get("tool_input", {}).get("command")
+def tool_name(tool: str) -> str:
+    """How a tool is named to the agent and in the log: an MCP tool
+    (`mcp__<server>__<tool>`) by its own name, any other as it is."""
+    parts = tool.split("__", 2)
+    return parts[2] if len(parts) == 3 and parts[0] == "mcp" and parts[2] else tool
+
+
+def _log(path: Path, record, context: str) -> None:
+    """Note that a notice was given after a failure: when, for which command template (a
+    tool that is not a shell: its name, `tool_name`) and which tool, nothing more (never
+    the error text)."""
     entry = {
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "command": command_template(command) if isinstance(command, str) else None,
+        "command": record.command if record.tool in SHELL_TOOLS else tool_name(record.tool),
         "warnings": context.count("\n- "),
         "event": "post-failure",
+        "tool": record.tool,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as out:
@@ -134,8 +155,6 @@ def _found(store: Path, payload: object, rebuild: bool, speak):
     build it from: one that could be read, or one the rebuild may prepare (`_to_prepare`)."""
     from faildex import index
 
-    if _shell_command(payload) is None:
-        return None
     for found in index.candidates(store):
         try:
             return speak(found)
@@ -164,6 +183,15 @@ def parse_payload(raw: str, agent: str = "claude") -> dict | None:
     except (ValueError, RecursionError):
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def answered_payload(raw: str, agent: str = "claude") -> dict | None:
+    """The payload of a Claude Code event the hook answers after a call, parsed once: a
+    PostToolUseFailure or a PostToolBatch; None for anything else (see `failure_payload`)."""
+    payload = parse_payload(raw, agent)
+    if payload is not None and payload.get("hook_event_name") in (POST_FAILURE, POST_BATCH):
+        return payload
+    return None
 
 
 def failure_payload(raw: str, agent: str = "claude") -> dict | None:
@@ -204,17 +232,17 @@ def note_given(events: Path, payload: dict | None, out: str) -> None:
 
 
 def _failed_call(payload: dict):
-    """The store's record of the failed Bash call a PostToolUseFailure payload reports,
-    with a failure key and a command; None for anything to stay silent about."""
+    """The store's record of the failed call a PostToolUseFailure payload reports, with a
+    failure key (and, for a Bash call, a command); None for anything to stay silent about."""
     from faildex.adapters.claude_code import failed_call
     from faildex.normalize import shell_sig
 
-    if _shell_command(payload) is None:
-        return None
     error = payload.get("error")
     if not isinstance(error, str) or not error.strip() or payload.get("is_interrupt") is True:
         return None
     session = payload.get("session_id")
+    if _shell_command(payload) is None:
+        return _failed_tool(payload.get("tool_name"), error, session)
     record = failed_call(
         payload["tool_input"]["command"], error, session if isinstance(session, str) else ""
     )
@@ -225,6 +253,36 @@ def _failed_call(payload: dict):
         # error of the shell itself, counted whatever the command, can be looked up.
         return None
     return record
+
+
+def _failed_tool(tool: object, error: str, session: object):
+    """The store's record of a failed call of a tool that is not the shell, with its
+    failure key; None for a call of the shell or one with no key."""
+    from faildex.adapters.claude_code import failed_tool_call
+
+    if not isinstance(tool, str) or not tool or tool in SHELL_TOOLS:
+        return None
+    record = failed_tool_call(tool, error, session if isinstance(session, str) else "")
+    return record if record.failure is not None else None
+
+
+def _batch_calls(payload: dict) -> list:
+    """The records of the failed calls a PostToolBatch reports that came in no
+    PostToolUseFailure (BATCH_TOOLS, a `tool_response` wrapped in TOOL_ERROR), in order."""
+    calls = payload.get("tool_calls")
+    if not isinstance(calls, list):
+        return []
+    found = []
+    for call in calls:
+        if not isinstance(call, dict) or call.get("tool_name") not in BATCH_TOOLS:
+            continue
+        response = call.get("tool_response")
+        if not isinstance(response, str) or not response.lstrip().startswith(TOOL_ERROR):
+            continue
+        record = _failed_tool(call["tool_name"], response, payload.get("session_id"))
+        if record is not None:
+            found.append(record)
+    return found
 
 
 def _family(record) -> Callable[[str], bool]:
@@ -250,12 +308,19 @@ def _precedent(source, record, min_sessions: int):
     from collections import Counter
     from dataclasses import replace
 
-    from faildex.insight import failures
+    from faildex.insight import failures, tool_failures
     from faildex.normalize import shell_sig
 
     key, _ = record.failure
-    shell = shell_sig(key)
-    if shell:
+    shell = shell_sig(key) if record.tool in SHELL_TOOLS else None
+    if record.tool not in SHELL_TOOLS:
+        # A tool that is not a shell, by its full name: its failures ran no command.
+        if hasattr(source, "tool_failures"):
+            items = source.tool_failures(record.tool)
+        else:
+            items = tool_failures(source, record.tool).values()
+        item = next((item for item in items if item.sig == key), None)
+    elif shell:
         # The shell stopped the line before any program ran (a glob that matched
         # nothing, a word starting with `=`): which program it was says nothing, so
         # the failure is counted across every command and told as the shell's, as
@@ -304,7 +369,10 @@ def _post_warning(source, record, min_sessions: int) -> tuple[str, str] | None:
     from faildex.normalize import shell_sig
 
     step = not record.compound
-    subject = "zsh" if shell_sig(record.failure[0]) else record.command
+    if record.tool not in SHELL_TOOLS:
+        subject = tool_name(record.tool)
+    else:
+        subject = "zsh" if shell_sig(record.failure[0]) else record.command
     context = "\n".join(
         [
             f"faildex: this failure of `{subject}` is on record in other sessions.",
@@ -363,28 +431,43 @@ def respond(
                 }
             )
         if payload is _UNREAD:
-            payload = failure_payload(raw, agent)
-        if payload is None:
+            payload = answered_payload(raw, agent)
+        if not isinstance(payload, dict):
             return silent  # no warning before a command: PreToolUse, Codex, Cursor
-        record = _failed_call(payload)
-        if record is None:
+        name = payload.get("hook_event_name")
+        if name == POST_BATCH:
+            records = _batch_calls(payload)
+        else:
+            record = _failed_call(payload)
+            records = [] if record is None else [record]
+        told = []
+        for record in records:
+            warning = _found(
+                store,
+                payload,
+                rebuild,
+                lambda source, record=record: _post_warning(source, record, min_sessions),
+            )
+            if warning is None or warning in told:
+                continue
+            told.append(warning)
+            if log:
+                try:
+                    _log(log, record, warning[0])
+                except OSError:
+                    pass  # an unwritable log must not hide the notice itself
+        if not told:
             return silent
-        warning = _found(
-            store, payload, rebuild, lambda source: _post_warning(source, record, min_sessions)
-        )
-        if warning is None:
-            return silent
-        context, notice = warning
-        if log:
-            try:
-                _log(log, payload, context)
-            except OSError:
-                pass  # an unwritable log must not hide the notice itself
+        context = "\n\n".join(context for context, _ in told)
+        notice = " ".join(notice for _, notice in told)
     except Exception:  # noqa: BLE001 - see module docstring
         return quiet(agent, event)
     return json.dumps(
         {
             "systemMessage": notice,
-            "hookSpecificOutput": {"hookEventName": POST_FAILURE, "additionalContext": context},
+            "hookSpecificOutput": {
+                "hookEventName": POST_BATCH if name == POST_BATCH else POST_FAILURE,
+                "additionalContext": context,
+            },
         }
     )

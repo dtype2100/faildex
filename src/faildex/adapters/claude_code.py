@@ -220,6 +220,24 @@ def failed_call(command: str, text: str, session_id: str = "") -> CallRecord:
     )
 
 
+def failed_tool_call(tool: str, text: str, session_id: str = "") -> CallRecord:
+    """The record the store would hold for a failed call of a tool that is not the shell
+    (`Read`, `Edit`, `mcp__<server>__<tool>`) with this result text: the same steps as
+    `read_session`, so a hook and the store cannot disagree on its failure key."""
+    sig, code = result_failure(text, tool == SHELL_TOOL)
+    return CallRecord(
+        agent=AGENT,
+        session_id=session_id,
+        seq=0,
+        tool=tool,
+        ok=False,
+        command=None,
+        error_sig=sig,
+        exit_code=code,
+        compound=False,
+    )
+
+
 def count_tool_uses(path: str | Path) -> int:
     """Number of tool_use blocks in the file, with or without a result."""
     return sum(

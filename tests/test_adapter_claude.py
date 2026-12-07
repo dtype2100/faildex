@@ -24,7 +24,6 @@ RAW_WORDS = [
     "origin",
     "9000",
     "example.test",
-    "not been read",
 ]
 
 
@@ -58,12 +57,15 @@ def test_failed_bash_call_has_command_and_error_signature():
     assert failed[0].source_line == 5
 
 
-def test_non_bash_calls_have_no_command_and_no_signature():
+def test_non_bash_calls_have_no_command():
     read, grep, edit = read_session(ALPHA)[2], read_session(BETA)[0], read_session(BETA)[2]
     assert (read.tool, read.ok, read.command, read.error_sig) == ("Read", True, None, None)
     assert (read.source_line, grep.tool, grep.ok) == (9, "Grep", True)
-    # A failed call of another tool is recorded as failed, without a signature.
-    assert (edit.tool, edit.ok, edit.command, edit.error_sig) == ("Edit", False, None, None)
+    # A failed call of another tool is recorded as failed, with no command. Claude Code's
+    # own file-tool errors name a failure with no error word ("File has not been read
+    # yet"), and get a signature like any other error (contract v5.2 R).
+    assert (edit.tool, edit.ok, edit.command) == ("Edit", False, None)
+    assert edit.error_sig == "file has not been read yet. read it first before writing to it."
 
 
 def test_session_id_falls_back_to_file_stem_and_failure_is_shared():
@@ -104,7 +106,7 @@ def test_records_ingest_into_relate():
     assert count("MATCH (c:Call) RETURN count(c) AS n") == 6
     assert count("MATCH (s:Session) RETURN count(s) AS n") == 2
     shared = "MATCH (e:ErrorSig)<-[:FAILED_WITH]-(:Call)<-[:HAS_CALL]-(s) RETURN count(s) AS n"
-    assert count(shared) == 2
+    assert count(shared) == 3  # the two `cat` failures and the Edit one
 
 
 def test_no_raw_command_text_or_output_in_records():

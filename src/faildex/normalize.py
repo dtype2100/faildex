@@ -154,7 +154,11 @@ _NOISE_LINE = re.compile(
 )
 _ERROR_WORDS = re.compile(
     r"(error|not found|no such|fatal|failed|denied|cannot|can't|invalid|exception|unknown|"
-    r"refused|refusing|rejected|couldn't|timed? ?out|no matches|unexpected|not recognized|is not a |usage:)",
+    r"refused|refusing|rejected|couldn't|timed? ?out|no matches|unexpected|not recognized|is not a |usage:|"
+    # Claude Code's own file tools say so without any of the words above: Read ("File does
+    # not exist.", "exceeds maximum allowed tokens"), Edit and Write ("File has not been
+    # read yet", "File has been modified since read", "Found 2 matches of the string").
+    r"does not exist|exceeds maximum|has not been read|modified since read|found \d+ matches)",
     re.IGNORECASE,
 )
 _MASKS = [

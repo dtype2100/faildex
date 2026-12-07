@@ -585,7 +585,15 @@ def _hook(args: argparse.Namespace) -> int:
     """Whatever goes wrong, the hook answers as it does when it has nothing to say."""
     import sys
 
-    from faildex.hook import MAX_STDIN, POST_FAILURE, note_given, parse_payload, quiet, respond
+    from faildex.hook import (
+        MAX_STDIN,
+        POST_BATCH,
+        POST_FAILURE,
+        note_given,
+        parse_payload,
+        quiet,
+        respond,
+    )
 
     if args.write_index is not None:  # started in the background by a hook with no index
         from faildex.index import rebuild
@@ -604,7 +612,7 @@ def _hook(args: argparse.Namespace) -> int:
         else:
             if args.store is None:
                 args.store = _hook_store(args)
-            payload = parsed if name == POST_FAILURE else None
+            payload = parsed if name == POST_FAILURE else None  # a failure: counted, noted
             out = respond(
                 raw,
                 args.store,
@@ -614,7 +622,9 @@ def _hook(args: argparse.Namespace) -> int:
                 event=args.event,
                 rules=args.encoded_rules or args.rules,
                 rebuild=True,
-                payload=payload,
+                # A PostToolBatch is answered too (file-editing errors that come in no
+                # PostToolUseFailure), but it is no failure of its own to count or note.
+                payload=parsed if name == POST_BATCH else payload,
             )
     except Exception:  # noqa: BLE001 - the hook must never break the session it watches
         out = quiet(args.agent, args.event)
