@@ -83,7 +83,7 @@ def test_a_warning_is_told_as_before_with_no_extra_line(store, capsys):
 
 
 def test_each_part_of_a_compound_line_is_counted_on_its_own(store, capsys):
-    assert _check(capsys, store, "ls && git status") == _line(1, 1, "2.5%")
+    assert _check(capsys, store, "ls && git status") == "`git status`: " + _line(1, 1, "2.5%")
 
 
 def test_a_warning_anywhere_on_the_line_leaves_out_the_line(store, capsys):
@@ -117,8 +117,9 @@ def test_a_command_s_failures_are_counted_together(store, capsys, line, failures
 
 
 def test_a_compound_line_gets_a_line_and_an_entry_for_each_command(store, capsys):
+    """Each line of a compound line names its command (r3 P2-3); one command stays as is."""
     out = _check(capsys, store, "git log && git diff")
-    assert out == _line(2, 2, "20.0%") + _line(2, 1, "50.0%")
+    assert out == "`git log`: " + _line(2, 2, "20.0%") + "`git diff`: " + _line(2, 1, "50.0%")
     found = mcp_server.preflight(store, "git log && git diff")
     assert [entry["command"] for entry in found["below_threshold"]] == ["git log", "git diff"]
 
@@ -142,3 +143,9 @@ def test_the_preflight_says_the_same(store):
     ]
     assert "below_threshold" not in mcp_server.preflight(store, "ls")
     assert "below_threshold" not in mcp_server.preflight(store, "git push")
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_compound_line_with_one_command_on_record_still_names_it(store, capsys, lang):
+    out = _check(capsys, store, "ls && git status", "--lang", lang)
+    assert out.startswith("`git status`: ") and out.count("\n") == 1

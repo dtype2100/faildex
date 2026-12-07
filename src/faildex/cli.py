@@ -589,17 +589,20 @@ def _check(args: argparse.Namespace) -> int:
 
     for _, item in pairs[: args.top]:
         print(item.rule(lang=current()))
+    from faildex.normalize import command_templates
+
+    # A compound line has a line for each command: each names its command.
+    compound = len(command_templates(args.command_line)) > 1
     for found in below:
-        print(
-            t(
-                "check.below",
-                failures=found.failures,
-                min_sessions=args.min_sessions,
-                min_rate=f"{MIN_RATE * 100:g}",
-                sessions=found.sessions,
-                rate=found.shown_rate,
-            )
+        text = t(
+            "check.below",
+            failures=found.failures,
+            min_sessions=args.min_sessions,
+            min_rate=f"{MIN_RATE * 100:g}",
+            sessions=found.sessions,
+            rate=found.shown_rate,
         )
+        print(t("check.below.of", command=found.command, text=text) if compound else text)
     return 0
 
 
