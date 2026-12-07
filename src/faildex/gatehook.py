@@ -42,6 +42,7 @@ It never raises: any problem means it says nothing and lets the session go on.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -49,6 +50,7 @@ import sys
 import time
 from pathlib import Path
 
+from faildex import asks
 from faildex import events as ev
 from faildex import fingerprint as fp
 from faildex import gate as gates
@@ -203,10 +205,17 @@ def prompt_submit(
     trust: Path | None = None,
     budget: float = UPS_BUDGET,
     events: Path | None = None,
+    home: Path | None = None,
 ) -> str:
-    """UserPromptSubmit: keep where the instruction starts. Prints nothing. Past `budget`
-    seconds the start is dropped: the instruction goes unchecked. Events a Stop left in
-    the state's `outbox` are written to `events` first."""
+    """UserPromptSubmit: keep where the instruction starts. Past `budget` seconds the
+    start is dropped: the instruction goes unchecked. Events a Stop left in the state's
+    `outbox` are written to `events` first.
+
+    A state is kept when the instruction has something to check at Stop (contract v5.1
+    C): trusted gates of the project (git only), trusted report gates of the user, or a
+    requirement list (asks.py); outside a repository `root` and `project` are null.
+    Prints the requirement-list instruction the first time the instruction is seen, and
+    nothing else."""
     deadline = time.monotonic() + budget
     session, prompt = payload.get("session_id"), payload.get("prompt_id")
     cwd = payload.get("cwd")
@@ -219,21 +228,95 @@ def prompt_submit(
         root = fp.toplevel(Path(cwd), deadline)
         if root is not None and root.resolve() != found:
             root = None
-    if root is None and not path.is_file():
+    listed = _listed(payload, home)
+    reports = bool(isinstance(prompt, str) and prompt and report_gates(home)[1])
+    if root is None and not listed and not reports and not path.is_file():
         return ""  # no gates here, or nothing to tell this instruction by; nothing kept
     try:
         with _session_lock(session, state_home, deadline):
+            if _started(path, prompt):  # this instruction again (the hook ran twice)
+                _flush(path, events, deadline)
+                return ""
             left = _left_over(path, events, deadline)
             state = None if root is None else _start(payload, root, trust, deadline)
+            if state is None and (listed or reports):
+                state = _bare(payload)  # report gates or a list, and no project gate
+            if state is not None and listed:
+                state["asks"] = True
             if state is None and left:  # no instruction to check, but events to write
                 state = {"v": 1, "session_id": session, "prompt_id": None}
             if state is not None and left:
                 state["outbox"] = left
             if state is None or not _write_state(path, state, deadline):
                 _drop(path)
+                listed = False  # no state: Stop will not check the list, so ask for none
     except ev.LockBusy:
-        pass  # another hook of this conversation holds it; Stop will not match this prompt
-    return ""
+        return ""  # another hook of this conversation holds it; Stop will not match this prompt
+    if not listed:
+        return ""
+    target = asks.list_path(session, prompt, home)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return asks.instruction(target)
+
+
+def _listed(payload: dict, home: Path | None) -> bool:
+    """Whether this instruction gets a requirement list (asks.py)."""
+    session, prompt = payload.get("session_id"), payload.get("prompt_id")
+    if payload.get("permission_mode") == "plan":
+        return False  # no list is asked for in plan mode (contract v5.2 P)
+    return asks.valid_ids(session, prompt) and asks.is_target(payload.get("prompt"), home)
+
+
+def _started(path: Path, prompt: object) -> bool:
+    """Whether the state already holds this instruction (contract v5.2 M: the hook of
+    project and user settings both ran): its start is not made again."""
+    try:
+        state = gates.read_json(path, STATE_LIMIT)
+    except (OSError, gates.Unreadable):
+        return False
+    return (
+        isinstance(state, dict)
+        and isinstance(prompt, str)
+        and bool(prompt)
+        and state.get("prompt_id") == prompt
+    )
+
+
+def _flush(path: Path, events: Path | None, deadline: float) -> None:
+    """Write the state's `outbox` and keep the state without what was written."""
+    try:
+        state = gates.read_json(path, STATE_LIMIT)
+    except (OSError, gates.Unreadable):
+        return
+    if isinstance(state, dict) and state.get("outbox"):
+        left = _drain(state.pop("outbox"), events, deadline)
+        if left:
+            state["outbox"] = left
+        _write_state(path, state, deadline)
+
+
+def _bare(payload: dict) -> dict:
+    """The start state of an instruction with no project gate to run."""
+    return {
+        "v": 1,
+        "session_id": payload["session_id"],
+        "prompt_id": payload["prompt_id"],
+        "root": None,
+        "project": None,
+        "ts": ev.now(),
+        "start": None,
+        "trusted": {},
+        "origins": {},
+        "stop_seq": 0,
+        "blocks": 0,
+        "last_block": None,
+        "stop_done": None,
+        "failed": {},
+        "changed": {},
+    }
 
 
 def _start(payload: dict, root: Path, trust: Path | None, deadline: float) -> dict | None:
@@ -384,13 +467,24 @@ class _Writer:
             )
         )
 
+    def raw(self, name: str, **fields) -> None:
+        """An event of the final answer's checks: the session fields and the Stop's
+        sequence, and only the gate fields given (a report gate has no project)."""
+        self.seq += 1
+        base = {key: value for key, value in self.base.items() if key != "project"}
+        self.held.append(ev.event(name, **base, event_seq=self.seq, **fields))
+
     def take(self) -> list[dict]:
         held, self.held = self.held, []
         return held
 
 
-def _block_text(blocks: int, failures: list, changed: list, record: dict, state: dict) -> str:
-    count = len(failures) + len(changed)
+def _block_text(
+    blocks: int, failures: list, changed: list, record: dict, state: dict, extra: list = ()
+) -> str:
+    """The block text: the project's gates first, then `extra` (one line per failing
+    check of the final answer, contract v5.1 C)."""
+    count = len(failures) + len(changed) + len(extra)
     lines = [
         (
             f"[faildex gate {blocks}/{BLOCK_CAP}] {count} gate(s) need attention. Fix the "
@@ -419,6 +513,8 @@ def _block_text(blocks: int, failures: list, changed: list, record: dict, state:
             "in a terminal."
         )
         lines.append("")
+    if extra:
+        lines += [*extra, ""]
     if recorded:
         lines.append(DATA_NOT_ORDERS)
     return "\n".join(lines).rstrip()
@@ -457,13 +553,12 @@ def _release(escaped, released) -> str:
     return json.dumps({"systemMessage": _release_text(escaped, released)})
 
 
+def _skip_text(err: fp.FingerprintError) -> str:
+    return f"faildex: gates skipped: the working tree cannot be fingerprinted ({err.describe()})."
+
+
 def _skip_notice(err: fp.FingerprintError) -> str:
-    return json.dumps(
-        {
-            "systemMessage": "faildex: gates skipped: the working tree cannot be "
-            f"fingerprinted ({err.describe()})."
-        }
-    )
+    return json.dumps({"systemMessage": _skip_text(err)})
 
 
 def stop(
@@ -476,6 +571,7 @@ def stop(
     budget: float = BUDGET,
     lock: Path | None = None,
     started: tuple[float, float] | None = None,
+    home: Path | None = None,
 ) -> str:
     """Stop: run the gates this instruction calls for; the hook's stdout (one JSON line).
     `started` is when this hook began (a `clock()` pair; now when None): a Stop that
@@ -500,6 +596,7 @@ def stop(
                 deadline=deadline,
                 lock=lock,
                 started=started,
+                home=home,
             )
     except ev.LockBusy:
         return ""
@@ -515,8 +612,11 @@ def _stop(
     deadline: float,
     lock: Path | None,
     started: tuple[float, float],
+    home: Path | None = None,
 ) -> str:
-    """Stop, under the conversation's lock."""
+    """Stop, under the conversation's lock: the project's gates, then the user's report
+    gates and the requirement list (contract v5.1 C), one block text and one count of
+    blocks for all of them."""
     try:
         state = gates.read_json(path, STATE_LIMIT)
     except (OSError, gates.Unreadable):
@@ -533,14 +633,8 @@ def _stop(
         return ""
     if overlapped(started, state.get("stop_done")):
         return ""  # another Stop of this conversation ran meanwhile: it has answered
-    root = Path(state["root"])
     state["stop_seq"] = int(state.get("stop_seq", 0)) + 1
     write = _Writer(payload, state)
-    mine = [ev.path_of(events), path]  # faildex's own files, kept out of a failure state
-    failed: dict = state.setdefault("failed", {})
-    changed: dict = state.setdefault("changed", {})
-    trusted: dict = state.setdefault("trusted", {})
-    origins: dict = state.setdefault("origins", {})
 
     def save() -> bool:
         return _write_state(path, state, deadline)
@@ -566,37 +660,141 @@ def _stop(
             _say("state: the end of this Stop could not be saved; the next hook finishes it")
         return True
 
-    def release(escaped: list, released: list) -> str:
-        state["last_block"] = None
-        finish()
-        return _release(escaped, released)
+    # 1. The project's gates (a git repository with trusted gates), as before.
+    if state.get("root"):
+        found = _project_gates(state, write, events, path, trust, deadline, lock)
+    else:
+        found = _Project("pass")
+    # 2, 3. The user's report gates and the requirement list, on the final answer.
+    answer = _answer_checks(payload, state, write, home, deadline)
 
-    def skip(err: fp.FingerprintError) -> str:
+    notes: list[str] = []
+    if found.kind == "notice":
+        notes.append(found.text)
+    elif found.kind == "release":
+        text = _release_text(found.escaped, found.released)
+        if text:
+            notes.append(text)
+    for name in _order(answer.released):
+        why = answer.released[name]
+        notes.append(_answer_let_go(state, write, name, answer.failing[name], why))
+        del answer.failing[name]
+    project_fails = found.kind == "fail"
+    if "answer_block" in state:
+        state["answer_block"] = answer.marks if answer.failing else None
+    if not project_fails and not answer.failing:
+        finish()
+        return _notes(notes)
+    if state.get("blocks", 0) >= BLOCK_CAP:
+        if project_fails:
+            text = _project_cap(state, write, found)
+            if text:
+                notes.append(text)
+        for name in _order(answer.failing):
+            _answer_count(state, name)
+            notes.append(_answer_let_go(state, write, name, answer.failing[name], "cap"))
+        finish()
+        return _notes(notes)
+    blocks = state.get("blocks", 0) + 1
+    extra = [f"- {answer.failing[name].line}" for name in _order(answer.failing)]
+    reason = _block_text(  # first: a text that cannot be made must not be recorded as a block
+        blocks,
+        found.failures,
+        [(gate_id, state["origins"].get(gate_id)) for gate_id in found.pending],
+        _index_gates(store) if project_fails else {},
+        state,
+        extra,
+    )
+    state["blocks"] = blocks
+    if project_fails:
+        state["last_block"] = found.now
+        failed = state["failed"]
+        for gate_id, _ in found.failures:
+            entry = failed[gate_id]
+            write("gate_failed", gate_id, entry["trust_sha256"], blocked=True, **_failed(entry))
+        for gate_id in found.pending:
+            write("gate_changed", gate_id, state["trusted"].get(gate_id), blocked=True)
+    for name in _order(answer.failing):
+        _answer_block(state, write, name, answer.failing[name])
+    if answer.failing:
+        state["answer_block"] = answer.marks
+    if notes:  # what was let go meanwhile, at the end of the block text (contract v5.2 M)
+        reason += "\n\n" + "\n".join(notes)
+    if not finish():  # the state first: one that cannot be saved blocks nothing
+        return ""
+    return json.dumps({"decision": "block", "reason": reason})
+
+
+def _order(names) -> list[str]:
+    """The final answer's checks in the order they run: report gates, then the list."""
+    return sorted(names, key=lambda name: (name == ASKS_CHECK, name))
+
+
+def _notes(notes: list[str]) -> str:
+    return json.dumps({"systemMessage": "\n".join(notes)}) if notes else ""
+
+
+class _Project:
+    """What the project's gates came to in one Stop: `pass` (nothing to block), `notice`
+    (checking could not finish: `text`), `release` (let go: `escaped`, `released`), or
+    `fail` (`failures`, `pending` changed gates, and the fingerprint `now`)."""
+
+    def __init__(self, kind: str, **fields):
+        self.kind = kind
+        self.text = fields.get("text", "")
+        self.escaped = fields.get("escaped", [])
+        self.released = fields.get("released", [])
+        self.failures = fields.get("failures", [])
+        self.pending = fields.get("pending", [])
+        self.now = fields.get("now")
+
+
+def _let_go(state: dict, write, reason: str) -> tuple[list, list]:
+    failed, changed = state["failed"], state["changed"]
+    trusted, origins = state["trusted"], state["origins"]
+    escaped, released = [], []
+    for gate_id in sorted(failed):
+        entry = failed[gate_id]
+        if entry.get("status") == "pending":
+            write("gate_escaped", gate_id, entry.get("trust_sha256"), reason=reason)
+            entry["status"] = "escaped"
+            escaped.append((gate_id, reason))
+    for gate_id in sorted(changed):
+        if changed[gate_id] == "pending":
+            write("gate_changed", gate_id, trusted.get(gate_id), blocked=False)
+            changed[gate_id] = "released"
+            released.append((gate_id, origins.get(gate_id)))
+    return escaped, released
+
+
+def _project_cap(state: dict, write, found: _Project) -> str:
+    """At the cap: the failures recorded unblocked, then every pending one let go."""
+    for gate_id, _ in found.failures:
+        entry = state["failed"][gate_id]
+        write("gate_failed", gate_id, entry["trust_sha256"], blocked=False, **_failed(entry))
+    state["last_block"] = None
+    return _release_text(*_let_go(state, write, "cap"))
+
+
+def _project_gates(state, write, events, path, trust, deadline, lock) -> _Project:
+    """The project's gates in one Stop (contract sections 5 and 11): run every trusted
+    gate the changes call for, or that failed earlier in this instruction."""
+    root = Path(state["root"])
+    mine = [ev.path_of(events), path]  # faildex's own files, kept out of a failure state
+    failed: dict = state.setdefault("failed", {})
+    changed: dict = state.setdefault("changed", {})
+    trusted: dict = state.setdefault("trusted", {})
+    origins: dict = state.setdefault("origins", {})
+    failures: list = []
+
+    def skip(err: fp.FingerprintError) -> _Project:
         """Checking cannot finish: a failure confirmed in this Stop is recorded (not
         blocked), so the state and the events tell the same story."""
         for gate_id, _ in failures:
             entry = failed[gate_id]
             write("gate_failed", gate_id, entry["trust_sha256"], blocked=False, **_failed(entry))
         state["last_block"] = None
-        finish()
-        return _skip_notice(err)
-
-    failures: list = []
-
-    def let_go(reason: str) -> tuple[list, list]:
-        escaped, released = [], []
-        for gate_id in sorted(failed):
-            entry = failed[gate_id]
-            if entry.get("status") == "pending":
-                write("gate_escaped", gate_id, entry.get("trust_sha256"), reason=reason)
-                entry["status"] = "escaped"
-                escaped.append((gate_id, reason))
-        for gate_id in sorted(changed):
-            if changed[gate_id] == "pending":
-                write("gate_changed", gate_id, trusted.get(gate_id), blocked=False)
-                changed[gate_id] = "released"
-                released.append((gate_id, origins.get(gate_id)))
-        return escaped, released
+        return _Project("notice", text=_skip_text(err))
 
     try:
         now = fp.fingerprint(root, deadline)
@@ -604,7 +802,9 @@ def _stop(
         return skip(err)
 
     if state.get("last_block") is not None and fp.same_state(state["last_block"], now):
-        return release(*let_go("unchanged"))
+        state["last_block"] = None
+        escaped, released = _let_go(state, write, "unchanged")
+        return _Project("release", escaped=escaped, released=released)
 
     try:
         paths = fp.changed_paths(root, state["start"], now, deadline)
@@ -715,34 +915,266 @@ def _stop(
         else:  # error, invalid
             write("gate_error", gate.id, digest, kind=result.kind)
 
-    pending_changes = [gate_id for gate_id in sorted(changed) if changed[gate_id] == "pending"]
-    if not failures and not pending_changes:
+    pending = [gate_id for gate_id in sorted(changed) if changed[gate_id] == "pending"]
+    if not failures and not pending:
         state["last_block"] = None
-        finish()
+        return _Project("pass")
+    return _Project("fail", failures=failures, pending=pending, now=now)
+
+
+# The final answer: the user's report gates (②) and the requirement list (③) -------------------
+
+ASKS_CHECK = "asks"
+QUESTION_CHARS = 1000
+
+
+class _Failing:
+    def __init__(self, line: str, **details):
+        self.line = line  # the block text's line: the reason and ids, never the answer's words
+        self.details = details
+
+
+class _Answer:
+    def __init__(self):
+        self.failing: dict[str, _Failing] = {}
+        self.released: dict[str, str] = {}  # check -> why it is let go: unchanged, missing
+        self.marks: dict = {}
+
+
+def report_module():
+    """`faildex.reportgate` (contract v5.1 D); None when it is not there."""
+    try:
+        from faildex import reportgate
+    except ImportError:
+        return None
+    return reportgate
+
+
+def report_gates(home: Path | None) -> tuple[object, list]:
+    """(the report gate module, the user's trusted report gates); (None, []) when there
+    are none or the file cannot be read (a gate file in error runs no gate)."""
+    module = report_module()
+    if module is None:
+        return None, []
+    try:
+        loaded = module.load(home if home is not None else Path.home())
+        found = [gate for gate in getattr(loaded, "gates", loaded) if getattr(gate, "trusted", False) is True]
+    except Exception:  # noqa: BLE001
+        return None, []
+    return module, found
+
+
+def _report_hash(module, gate) -> str | None:
+    try:
+        value = module.trust_hash(gate)
+    except Exception:  # noqa: BLE001 - the event then has no trust hash
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _assistant_text(record: dict) -> str | None:
+    if record.get("type") != "assistant":
+        return None
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content or None
+    if not isinstance(content, list):
+        return None
+    texts = [
+        block["text"]
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+    ]
+    return "\n".join(texts) if texts else None
+
+
+TRANSCRIPT_TAIL = 4 * 1024 * 1024
+
+
+def last_message(payload: dict) -> str:
+    """The final answer: `last_assistant_message`, else the last assistant text of the
+    transcript (read from its last TRANSCRIPT_TAIL bytes); "" when there is none."""
+    given = payload.get("last_assistant_message")
+    if isinstance(given, str):
+        return given
+    path = payload.get("transcript_path")
+    if not isinstance(path, str) or not path:
         return ""
-    if state.get("blocks", 0) >= BLOCK_CAP:
-        for gate_id, _ in failures:
-            entry = failed[gate_id]
-            write("gate_failed", gate_id, entry["trust_sha256"], blocked=False, **_failed(entry))
-        return release(*let_go("cap"))
-    blocks = state.get("blocks", 0) + 1
-    reason = _block_text(  # first: a text that cannot be made must not be recorded as a block
-        blocks,
-        failures,
-        [(gate_id, origins.get(gate_id)) for gate_id in pending_changes],
-        _index_gates(store),
-        state,
-    )
-    state["blocks"] = blocks
-    state["last_block"] = now
-    for gate_id, _ in failures:
-        entry = failed[gate_id]
-        write("gate_failed", gate_id, entry["trust_sha256"], blocked=True, **_failed(entry))
-    for gate_id in pending_changes:
-        write("gate_changed", gate_id, trusted.get(gate_id), blocked=True)
-    if not finish():  # the state first: one that cannot be saved blocks nothing
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, 2)
+            handle.seek(max(0, handle.tell() - TRANSCRIPT_TAIL))
+            data = handle.read()
+    except OSError:
         return ""
-    return json.dumps({"decision": "block", "reason": reason})
+    for raw in reversed(data.splitlines()):
+        try:
+            record = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        text = _assistant_text(record) if isinstance(record, dict) else None
+        if text is not None:
+            return text
+    return ""
+
+
+def _sha(text: str | None) -> str | None:
+    return None if text is None else hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def exempt(payload: dict, message: str) -> bool:
+    """Answers the report gates and the list do not block (contract v5.2 M): in plan
+    mode, and a question to the user (at most QUESTION_CHARS, its last line that is not
+    blank ending with `?`)."""
+    if payload.get("permission_mode") == "plan":
+        return True
+    lines = [line for line in message.splitlines() if line.strip()]
+    return len(message) <= QUESTION_CHARS and bool(lines) and lines[-1].rstrip().endswith(("?", "？"))
+
+
+def _intent(state: dict) -> str:
+    return f"{ev.AGENT}:{state['session_id']}:{state['prompt_id']}"
+
+
+def _answer_checks(
+    payload: dict, state: dict, write, home: Path | None, deadline: float | None = None
+) -> _Answer:
+    """Run the report gates, then check the list; write `asks_caught` and `gate_caught`
+    for checks that failed earlier in this instruction and pass now."""
+    found = _Answer()
+    module, report = report_gates(home)
+    if not report and not state.get("asks") and not state.get("checks"):
+        return found  # nothing of the answer to check: the transcript is not read
+    message = last_message(payload)
+    if exempt(payload, message):
+        return found
+    checks: dict = state.setdefault("checks", {})
+    answer_sha = _sha(message)
+    previous = state.get("answer_block") or {}
+    hashes = {}
+    passed: set[str] = set()
+    if report:
+        for gate in report:
+            hashes[f"user:{gate.id}"] = _report_hash(module, gate)
+        mode = payload.get("permission_mode")
+        try:
+            try:
+                results = module.check(message, report, permission_mode=mode, deadline=deadline)
+            except TypeError:  # a module without the deadline (contract v5.1 D)
+                results = module.check(message, report, permission_mode=mode)
+        except Exception:  # noqa: BLE001 - a module that cannot judge blocks nothing
+            results = []
+        for result in results:
+            name = f"user:{result.id}"
+            if name not in hashes or getattr(result, "skipped", False):
+                continue
+            if result.passed:
+                passed.add(name)
+                continue
+            found.failing[name] = _Failing(
+                f"report gate `{result.id}` failed: {result.reason}",
+                sig=result.id,  # contract v5.2 N: the gate's id, never the answer's words
+                trust=hashes[name],
+            )
+            found.marks[name] = answer_sha
+            if previous.get(name) == answer_sha:
+                found.released[name] = "unchanged"
+    if state.get("asks"):
+        target = asks.list_path(state["session_id"], state["prompt_id"], home)
+        if state.get("asks_ids") is None:
+            first = asks.ids_of(target)
+            if first is not None:
+                state["asks_ids"] = first
+        verdict = asks.check(target, message, state.get("asks_ids"))
+        if verdict is None:
+            passed.add(ASKS_CHECK)
+        else:
+            found.failing[ASKS_CHECK] = _Failing(
+                asks.why(verdict, target), reason=verdict.reason, items=list(verdict.items)
+            )
+            mark = [asks.digest(target), answer_sha]
+            found.marks[ASKS_CHECK] = mark
+            entry = checks.get(ASKS_CHECK) or {}
+            if (
+                verdict.reason == "asks_missing"
+                and entry.get("status") == "pending"
+                and entry.get("reason") == "asks_missing"
+            ):
+                found.released[ASKS_CHECK] = "missing"  # blocked once for it: no more
+            elif previous.get(ASKS_CHECK) == mark:
+                found.released[ASKS_CHECK] = "unchanged"
+    for name in _order(passed):
+        entry = checks.get(name)
+        if not entry or entry.get("status") not in ("pending", "escaped"):
+            continue
+        if name == ASKS_CHECK:
+            write.raw("asks_caught", intent=_intent(state), items=entry.get("items", []),
+                      runs_to_pass=entry["attempts"] + 1)  # fmt: skip
+        else:
+            write.raw("gate_caught", project=None, gate=name, trust_sha256=hashes.get(name),
+                      runs_to_pass=entry["attempts"] + 1, fixed_paths=[])  # fmt: skip
+        entry["status"] = "caught"
+    return found
+
+
+def _answer_count(state: dict, name: str) -> dict:
+    entry = state.setdefault("checks", {}).setdefault(name, {"status": "pending", "attempts": 0})
+    entry["attempts"] = entry.get("attempts", 0) + 1
+    return entry
+
+
+def _report_failed(name: str, failing: _Failing, entry: dict, blocked: bool) -> dict:
+    return {
+        "project": None,
+        "gate": name,
+        "trust_sha256": failing.details.get("trust"),
+        "origin": "user",
+        "finding": None,
+        "exit_code": None,
+        "sig": failing.details["sig"],
+        "sig_kind": "report",
+        "attempt": entry["attempts"],
+        "blocked": blocked,
+        "state_commit": None,
+        "tree": None,
+        "ref": None,
+        "incomplete": False,
+    }
+
+
+def _answer_block(state: dict, write, name: str, failing: _Failing) -> None:
+    entry = _answer_count(state, name)
+    entry["status"] = "pending"
+    if name == ASKS_CHECK:
+        entry["items"] = failing.details["items"]
+        entry["reason"] = failing.details["reason"]
+        write.raw("asks_blocked", intent=_intent(state), reason=failing.details["reason"],
+                  items=failing.details["items"], attempt=entry["attempts"], blocked=True)  # fmt: skip
+    else:
+        write.raw("gate_failed", **_report_failed(name, failing, entry, blocked=True))
+
+
+def _answer_let_go(state: dict, write, name: str, failing: _Failing, reason: str) -> str:
+    """Let a failing check of the final answer go, as escaped; the line to tell the user."""
+    entry = state.setdefault("checks", {}).setdefault(name, {"status": "pending", "attempts": 0})
+    if name == ASKS_CHECK:
+        if reason == "cap":
+            write.raw("asks_blocked", intent=_intent(state), reason=failing.details["reason"],
+                      items=failing.details["items"], attempt=entry["attempts"], blocked=False)  # fmt: skip
+        write.raw("asks_escaped", intent=_intent(state), items=failing.details["items"],
+                  reason=reason, attempt=entry["attempts"])  # fmt: skip
+        entry["status"] = "escaped"
+        return f"faildex: the requirement list still fails; left as escaped ({reason})."
+    if reason == "cap":
+        write.raw("gate_failed", **_report_failed(name, failing, entry, blocked=False))
+    write.raw("gate_escaped", project=None, gate=name, trust_sha256=failing.details.get("trust"),
+              reason=reason)  # fmt: skip
+    entry["status"] = "escaped"
+    marks = state.get("answer_block") or {}
+    marks.pop(name, None)
+    state["answer_block"] = marks or None
+    return f"faildex: report gate `{name}` still fails; left as escaped ({reason})."
 
 
 def _failed(entry: dict) -> dict:
@@ -790,17 +1222,22 @@ def respond(
     state_home: Path | None = None,
     trust: Path | None = None,
     started: tuple[float, float] | None = None,
+    home: Path | None = None,
 ) -> str:
     """The hook's stdout for a UserPromptSubmit or Stop payload; "" on any problem.
     `started`: when the hook process began (a `clock()` pair; now when None), for telling
-    overlapping Stops."""
+    overlapping Stops. `home`: the user's home folder (`~/.faildex` under it holds the
+    repeat index, the requirement lists and the report gates; read at call time).
+
+    UserPromptSubmit prints, in this order, the repeat notice (repeat.py) and the
+    requirement-list instruction (asks.py), each only when it applies."""
     started = clock() if started is None else started
     try:
         if skipped():
             return ""
         name = payload.get("hook_event_name")
         if name == UPS:
-            return prompt_submit(payload, state_home=state_home, trust=trust, events=events)
+            return _prompt(payload, events, state_home, trust, home)
         if name == STOP:
             return stop(
                 payload,
@@ -809,7 +1246,26 @@ def respond(
                 events=events,
                 store=store,
                 started=started,
+                home=home,
             )
     except Exception:  # noqa: BLE001 - a hook must not break the session it watches
         return ""
     return ""
+
+
+def _prompt(payload, events, state_home, trust, home) -> str:
+    from faildex import repeat
+
+    said = [repeat.on_prompt(payload, home=home, events=events)]
+    try:
+        said.append(
+            prompt_submit(payload, state_home=state_home, trust=trust, events=events, home=home)
+        )
+    except Exception:  # noqa: BLE001, S110 - the repeat notice still goes out
+        pass
+    try:
+        if asks.enabled():
+            asks.sweep(home)
+    except Exception:  # noqa: BLE001, S110
+        pass
+    return "\n\n".join(text for text in said if text)
