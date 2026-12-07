@@ -207,3 +207,13 @@ def test_help_tells_of_every_tool_the_batch_the_gates_and_grok(lang):
     for key in ("about.link", "help.undo", "help.first.5.change"):
         assert "Grok" in text[key] and "UserPromptSubmit" in text[key], key
     assert "PostToolBatch" in text["help.undo"] and "PostToolBatch" in text["about.link"]
+
+
+# The summary of link names Grok Build, as its help does (review r3 P2-1) ------------------------
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_link_summary_names_grok_build(lang):
+    from faildex.i18n import CATALOG
+
+    assert "Grok Build" in CATALOG[lang]["cmd.link"]
