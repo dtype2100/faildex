@@ -463,3 +463,36 @@ def test_an_index_of_format_4_falls_back_to_the_store(store, tmp_path):
         assert [respond(p, store) for p in payloads] == from_index
     finally:
         (tmp_path / "v5.json").replace(path)
+
+
+def test_a_shell_call_with_no_command_is_no_tool_of_the_index(tmp_path):
+    """A shell line with no command template (`for ...`) failed: its failure is the
+    shell's, never listed among the tools (review r2 P2-2)."""
+    from autolog import bash
+
+    from faildex.insight import failed_tools
+    from faildex.store import open_store
+
+    logs = tmp_path / "logs"
+    loop = "for f in a b; do cat $f; done"
+    for name in ("a", "b"):
+        claude(
+            logs / f"{name}.jsonl",
+            f"sess-{name}",
+            [bash(loop, "cat: a: No such file or directory"), tool("Read", READ_ERROR)],
+        )
+    out = tmp_path / "store"
+    assert main(["ingest", "--claude", str(logs), "--store", str(out)]) == 0
+    assert sorted(json.loads(index.beside(out).read_text())["tools"]) == ["Read"]
+    db = open_store(out)
+    try:
+        assert "Bash" not in failed_tools(db)
+    finally:
+        db.close()
+
+
+def test_the_shell_tools_are_named_alike_everywhere():
+    from faildex import hook, insight
+    from faildex.adapters import claude_code
+
+    assert set(insight.SHELL_TOOLS) == set(hook.SHELL_TOOLS) == {claude_code.SHELL_TOOL}

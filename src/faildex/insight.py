@@ -83,12 +83,17 @@ OPTIONAL MATCH (f)-[:RAN]->(k:Command)
 WITH e, f, k WHERE k IS NULL
 """
 # Every tool with such failures: the hook's index keeps them by tool name.
+# A shell call with no command template (`for ...`) ran no Command either: its failure is
+# the shell's (`normalize.shell_sig`, or none), never a tool's. The shell tools are left out.
 _FAILED_TOOLS = """
 MATCH (f:Call)-[:FAILED_WITH]->(:ErrorSig)
 OPTIONAL MATCH (f)-[:RAN]->(k:Command)
-WITH f, k WHERE k IS NULL
+WITH f, k WHERE k IS NULL AND NOT f.tool IN $shell
 RETURN DISTINCT f.tool AS tool
 """
+SHELL_TOOLS = (
+    "Bash",
+)  # hook.SHELL_TOOLS, adapters.claude_code.SHELL_TOOL (a test keeps them equal)
 
 _FOR_COMMAND_IN = """
 MATCH (k:Command {template: $command})<-[:RAN]-(f:Call)-[:FAILED_WITH]->(e:ErrorSig)
@@ -292,7 +297,8 @@ class Failure:
 
 def failed_tools(db) -> list[str]:
     """The tools, by full name, with failed calls that ran no command (`tool_failures`)."""
-    return sorted(row["tool"] for row in db.execute(_FAILED_TOOLS) if row["tool"])
+    rows = db.execute(_FAILED_TOOLS, {"shell": list(SHELL_TOOLS)})
+    return sorted(row["tool"] for row in rows if row["tool"])
 
 
 def tool_failures(db, tool: str) -> dict[str, Failure]:
