@@ -174,3 +174,55 @@ def test_a_project_gate_let_go_is_not_blocked_again_on_the_same_tree(tmp_path, g
     (root / "README.md").write_text("BAD again\n", encoding="utf-8")
     fourth = hook(root, "Stop", GOOD)
     assert fourth["decision"] == "block" and "`readme`" in fourth["reason"]
+
+
+def test_a_stop_that_cannot_fingerprint_keeps_the_tree_last_blocked(tmp_path, gate, monkeypatch):
+    """K1 (PR #82 round 3, Claude P2-1): a Stop between two others that cannot read the
+    tree (a time-out, a git error) skips the project's gates but keeps the tree they last
+    blocked: the next Stop on that same tree lets the gate go, not blocks it again."""
+    root = readme_repo(tmp_path)
+    monkeypatch.chdir(root)
+    hook(root, "UserPromptSubmit", text="write the report")
+    (root / "README.md").write_text("BAD\n", encoding="utf-8")
+    first = hook(root, "Stop", BAD)
+    assert "`readme`" in first["reason"] and "summary-first" in first["reason"]
+
+    real = gatehook.fp.fingerprint
+
+    def broken(*args, **kwargs):
+        raise gatehook.fp.FingerprintError("timeout")
+
+    monkeypatch.setattr(gatehook.fp, "fingerprint", broken)
+    second = hook(root, "Stop", BAD + "\nanother try")  # the project skipped, the report blocks
+    assert second["reason"].startswith("[faildex gate 2/3]")
+    assert "`readme`" not in second["reason"].split("\n\n")[0]
+    monkeypatch.setattr(gatehook.fp, "fingerprint", real)
+
+    third = hook(root, "Stop", GOOD)  # the report fixed, the tree as the first Stop saw it
+    assert third is None or "decision" not in third
+    readme = [(e["event"], e.get("reason"), e.get("blocked")) for e in loaded()
+              if e.get("gate") == "readme" and "stop_seq" in e]  # fmt: skip
+    assert readme == [("gate_failed", None, True), ("gate_escaped", "unchanged", None)]
+
+
+def test_an_exempt_answer_closes_nothing_while_the_project_still_blocks(tmp_path, gate, monkeypatch):
+    """K2 (PR #82 round 3, Claude P2-3): a question as the answer while a project gate
+    blocks the same Stop does not close the report gate as exempt: the instruction goes
+    on. Once a Stop blocks nothing, the question closes it."""
+    root = readme_repo(tmp_path)
+    monkeypatch.chdir(root)
+    hook(root, "UserPromptSubmit", text="write the report")
+    (root / "README.md").write_text("BAD\n", encoding="utf-8")
+    first = hook(root, "Stop", BAD)
+    assert "`readme`" in first["reason"] and "summary-first" in first["reason"]
+    (root / "README.md").write_text("BAD still\n", encoding="utf-8")  # a new tree, still failing
+    second = hook(root, "Stop", "Should I keep the old heading?")
+    assert second["reason"].startswith("[faildex gate 2/3]") and "`readme`" in second["reason"]
+    assert "exempt" not in second["reason"]
+    assert raw("gate_escaped") == []
+    (root / "README.md").write_text("good\n", encoding="utf-8")
+    third = hook(root, "Stop", "Should I keep the old heading?")
+    assert "decision" not in third
+    assert "report gate `user:summary-first` blocked earlier; left as escaped (exempt)." in third["systemMessage"]
+    (escaped,) = loaded("gate_escaped")
+    assert (escaped["gate"], escaped["reason"]) == ("user:summary-first", "exempt")

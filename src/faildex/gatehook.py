@@ -665,8 +665,11 @@ def _stop(
         found = _project_gates(state, write, events, path, trust, deadline, lock)
     else:
         found = _Project("pass")
-    # 2, 3. The user's report gates and the requirement list, on the final answer.
-    answer = _answer_checks(payload, state, write, home, deadline)
+    # 2, 3. The user's report gates and the requirement list, on the final answer. An
+    # exempt answer closes what they blocked earlier only when this Stop blocks nothing:
+    # while the project's gates block, the instruction goes on and so do they (K2).
+    project_blocks = found.kind == "fail" and state.get("blocks", 0) < BLOCK_CAP
+    answer = _answer_checks(payload, state, write, home, deadline, close_exempt=not project_blocks)
 
     notes: list[str] = []
     if found.kind == "notice":
@@ -791,11 +794,13 @@ def _project_gates(state, write, events, path, trust, deadline, lock) -> _Projec
 
     def skip(err: fp.FingerprintError) -> _Project:
         """Checking cannot finish: a failure confirmed in this Stop is recorded (not
-        blocked), so the state and the events tell the same story."""
+        blocked), so the state and the events tell the same story. The tree last blocked
+        stays as it was: while a report gate or the list goes on blocking, the next Stop
+        on that same tree lets the gates go instead of blocking them again (PR #82
+        round 3, K1)."""
         for gate_id, _ in failures:
             entry = failed[gate_id]
             write("gate_failed", gate_id, entry["trust_sha256"], blocked=False, **_failed(entry))
-        state["last_block"] = None
         return _Project("notice", text=_skip_text(err))
 
     try:
@@ -1043,17 +1048,26 @@ def _intent(state: dict) -> str:
 
 
 def _answer_checks(
-    payload: dict, state: dict, write, home: Path | None, deadline: float | None = None
+    payload: dict,
+    state: dict,
+    write,
+    home: Path | None,
+    deadline: float | None = None,
+    *,
+    close_exempt: bool = True,
 ) -> _Answer:
     """Run the report gates, then check the list; write `asks_caught` and `gate_caught`
-    for checks that failed earlier in this instruction and pass now."""
+    for checks that failed earlier in this instruction and pass now. An exempt answer
+    (a question, plan mode) checks nothing; it closes the checks still pending only with
+    `close_exempt`, when this Stop ends the instruction."""
     found = _Answer()
     module, report = report_gates(home)
     if not report and not state.get("asks") and not state.get("checks"):
         return found  # nothing of the answer to check: the transcript is not read
     message = last_message(payload)
     if exempt(payload, message):
-        _close_exempt(state, write, module, report, found)
+        if close_exempt:
+            _close_exempt(state, write, module, report, found)
         return found
     checks: dict = state.setdefault("checks", {})
     answer_sha = _sha(message)
