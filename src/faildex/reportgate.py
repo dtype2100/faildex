@@ -2,39 +2,46 @@
 from `~/.faildex/report-gates.json`, one file for the user across every project.
 
 ```json
-{"version": 1, "gates": [{"id": "summary-first", "pattern": "...", "flags": ["MULTILINE"],
+{"version": 1, "gates": [{"id": "summary-first", "pattern": "...", "flags": [],
   "scope": "head", "head_chars": 400, "min_chars": 300, "message": "...", "must": "match"}]}
 ```
 
-A gate checks only the form of the answer: whether a pattern is found in its first
-`head_chars` characters (`scope: "head"`) or in its first ALL_CHARS characters (`"all"`).
+A gate checks only the form of the answer: whether its pattern is found in the first
+`head_chars` characters (`scope: "head"`) or in the first ALL_CHARS characters (`"all"`).
 Answers shorter than `min_chars` (counted without leading and trailing white space) are
-not checked. The verdict is deterministic: the same answer and gates give the same
-results every time. Nothing here keeps the answer.
+not checked. The patterns run in a separate Python process (`python -I`) that is stopped
+after TIMEOUT seconds: a pattern that backtracks without end is then skipped, never a
+block. Nothing here keeps the answer.
 
-Only trusted gates are checked: `~/.faildex/gate-trust.json` holds, under its top-level
-`report` object, `{"user:<id>": {"spec_sha256": ..., "at": ...}}` for each definition a
-person accepted with `faildex gate trust --report` in a terminal. A definition changed since
-(key order and written defaults aside) is `changed` and not checked until trusted again.
+Only trusted gates are checked. `~/.faildex/gate-trust.json` holds, beside the project
+gates' `projects`, `"report_gates": {"<id>": {"spec_hash": ..., "trusted_at": ...}}` for each
+definition a person accepted with `faildex gate trust --report` in a terminal. A definition
+changed since (key order and written defaults aside) is `changed` and is not checked until
+trusted again. Events name a report gate `user:<id>` (`ReportGate.key`).
 
-The Stop hook calls `load(Path.home())`, then `check(answer, gates)`.
-See docs/gates.md, "Report gates".
+The Stop hook calls `load(Path.home())`, then `check(answer, loaded.gates,
+permission_mode=...)`. See docs/report-gates.md.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import queue
 import re
+import subprocess
+import sys
+import threading
+import time
 import unicodedata
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from faildex import gate as gates_module
 
 FILE = Path(".faildex") / "report-gates.json"
 TRUST_FILE = Path(".faildex") / "gate-trust.json"
-SECTION = "report"  # the trust record's top-level object for report gates
+SECTION = "report_gates"  # the trust record's top-level object for report gates
 KEY_PREFIX = "user:"
 MAX_FILE = 1024 * 1024
 MAX_PATTERN = 500
@@ -44,19 +51,34 @@ MAX_MIN_CHARS = 100_000
 ALL_CHARS = 200_000  # scope "all" reads this many characters at most
 DEFAULT_HEAD_CHARS = 400
 DEFAULT_MIN_CHARS = 300
+TIMEOUT = 2.0  # seconds all the gates of one check may run before their process is stopped
 FLAGS = {"IGNORECASE": re.IGNORECASE, "MULTILINE": re.MULTILINE, "DOTALL": re.DOTALL}
 SCOPES = ("head", "all")
 MUSTS = ("match", "not_match")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+_FINDING = re.compile(r"^[0-9a-f]{16}$")
 _GATE_KEYS = frozenset(
-    ["id", "pattern", "flags", "scope", "head_chars", "min_chars", "message", "must"]
+    ["id", "pattern", "flags", "scope", "head_chars", "min_chars", "message", "must", "finding"]
 )
 _FILE_KEYS = frozenset(["version", "gates"])
 
-# The reason a passing result gives; a failing one gives the gate's message.
+# The reason a passing result gives; a failing one gives the gate's message. The last four
+# come with skipped=True: the gate did not judge the answer.
 MATCHED = "matched"
 NOT_MATCHED = "not matched"
 SHORT = "short"
+PLAN = "plan mode"
+TIMEOUT_REASON = "timeout"
+ERROR = "error"
+
+# For reports written in Korean: the first line that is not empty (white space, '#', '*'
+# and '>' aside) starts with 핵심요약, and at least three lines that are not empty follow it
+# (blank lines right after that first line are allowed).
+STARTER_PATTERN = (
+    r"\A\s*(?:[#*>][ \t]*)*핵심[ \t]*요약[^\n]*\n"
+    r"(?:[ \t]*\n)*(?:[ \t]*\S[^\n]*(?:\n|\Z)){3}"
+)
+STARTER_HEAD_CHARS = 1500
 
 STARTER_ID = "summary-first"
 
@@ -75,8 +97,8 @@ class ReportGate:
     head_chars: int = DEFAULT_HEAD_CHARS
     min_chars: int = DEFAULT_MIN_CHARS
     must: str = "match"
+    finding: str | None = None  # the finding key this gate answers (for the gap note)
     trust: str = "untrusted"  # trusted, untrusted, or changed (trusted before)
-    regex: re.Pattern = field(default=None, compare=False, repr=False)  # type: ignore[assignment]
 
     @property
     def key(self) -> str:
@@ -98,25 +120,33 @@ class ReportGate:
             "min_chars": self.min_chars,
             "message": self.message,
             "must": self.must,
+            "finding": self.finding,
         }
 
 
 @dataclass(frozen=True)
 class ReportResult:
+    """One gate's verdict. `skipped`: the gate did not judge the answer (short, plan mode,
+    timeout, error) and does not block; `passed` is then True. `reason` is English: the
+    gate's message when it failed, else one of MATCHED, NOT_MATCHED, SHORT, PLAN,
+    TIMEOUT_REASON or ERROR."""
+
     id: str
     passed: bool
+    skipped: bool
     reason: str
 
 
-class ReportGates(list):
-    """The gates `load` read, in file order. `error` says why the file is not valid (then
-    the list is empty); `found` is whether the file is there; `path` is where it was read."""
+@dataclass
+class LoadResult:
+    """What `load` read: the gates in file order, each with its trust state. `error` says
+    why the file is not valid (then `gates` is empty); `found` is whether the file is
+    there; `path` is where it was read."""
 
-    def __init__(self, gates=(), *, path: Path, found: bool, error: str | None = None):
-        super().__init__(gates)
-        self.path = path
-        self.found = found
-        self.error = error
+    gates: list
+    error: str | None = None
+    path: Path | None = None
+    found: bool = False
 
 
 def gates_path(home: Path) -> Path:
@@ -134,10 +164,10 @@ def starter() -> dict:
         "gates": [
             {
                 "id": STARTER_ID,
-                "pattern": "^\\s*(#+\\s*)?\\**\\s*핵심\\s*요약",
-                "flags": ["MULTILINE"],
+                "pattern": STARTER_PATTERN,
+                "flags": [],
                 "scope": "head",
-                "head_chars": DEFAULT_HEAD_CHARS,
+                "head_chars": STARTER_HEAD_CHARS,
                 "min_chars": DEFAULT_MIN_CHARS,
                 "message": "Open the report with a three-line key summary (핵심요약).",
             }
@@ -201,8 +231,11 @@ def _gate(entry: object, number: int) -> ReportGate:
     must = entry.get("must", "match")
     if must not in MUSTS:
         raise ReportGateError(f"{where}: must must be match or not_match")
+    finding = entry.get("finding")
+    if finding is not None and (not isinstance(finding, str) or not _FINDING.match(finding)):
+        raise ReportGateError(f"{where}: finding must be a finding key (16 of 0-9, a-f)")
     try:
-        regex = re.compile(pattern, _bits(flags))
+        re.compile(pattern, _bits(flags))
     except (re.error, RecursionError, OverflowError) as err:
         raise ReportGateError(f"{where}: pattern does not compile ({err})") from err
     return ReportGate(
@@ -214,7 +247,7 @@ def _gate(entry: object, number: int) -> ReportGate:
         head_chars=head_chars,
         min_chars=min_chars,
         must=must,
-        regex=regex,
+        finding=finding,
     )
 
 
@@ -249,43 +282,46 @@ def spec_hash(gate: ReportGate) -> str:
 
 
 def trust_hash(gate: ReportGate) -> str:
-    """The hash the trust record keeps for a report gate: its spec hash (a report gate has
-    no files)."""
+    """The hash the trust record keeps for a report gate (`spec_hash`): a report gate has no
+    files, so its trust hash is its spec hash. Events carry it as `trust_sha256`."""
     return spec_hash(gate)
 
 
-def _trust_entries(home: Path) -> dict:
-    record = gates_module.read_trust(trust_path(home))
-    entries = record.get(SECTION)
+def _trust_entries(home: Path, record: dict | None = None) -> dict:
+    if record is None:
+        record = gates_module.read_trust(trust_path(home))
+    entries = record.get(SECTION) if isinstance(record, dict) else None
     return entries if isinstance(entries, dict) else {}
 
 
 def _state(entries: dict, gate: ReportGate) -> str:
-    entry = entries.get(gate.key)
-    known = entry.get("spec_sha256") if isinstance(entry, dict) else None
+    entry = entries.get(gate.id)
+    known = entry.get("spec_hash") if isinstance(entry, dict) else None
     if not isinstance(known, str):
         return "untrusted"
     return "trusted" if known == spec_hash(gate) else "changed"
 
 
-def load(home: Path) -> ReportGates:
-    """The report gates in `home`/.faildex/report-gates.json, each with its trust state.
-    No file: an empty list, `error` None. A file that is not valid: an empty list and
-    `error` saying why. Never raises for what is in the files."""
+def load(home: Path, *, trust: dict | None = None) -> LoadResult:
+    """The report gates in `home`/.faildex/report-gates.json (`home` is the user's home
+    folder, Path.home()), each with its trust state from `trust` (the trust record, as
+    gate.read_trust gives it) or, without it, from `home`/.faildex/gate-trust.json. No
+    file: no gates, `error` None. A file that is not valid: no gates and `error` saying
+    why. Never raises for what is in the files."""
     path = gates_path(home)
     try:
         data = gates_module.read_json(path, MAX_FILE)
     except FileNotFoundError:
-        return ReportGates(path=path, found=False)
+        return LoadResult([], path=path, found=False)
     except gates_module.Unreadable as err:
-        return ReportGates(path=path, found=True, error=str(err))
+        return LoadResult([], error=str(err), path=path, found=True)
     try:
         parsed = parse(data)
     except ReportGateError as err:
-        return ReportGates(path=path, found=True, error=str(err))
-    entries = _trust_entries(home)
+        return LoadResult([], error=str(err), path=path, found=True)
+    entries = _trust_entries(home, trust)
     ready = [replace(gate, trust=_state(entries, gate)) for gate in parsed]
-    return ReportGates(ready, path=path, found=True)
+    return LoadResult(ready, path=path, found=True)
 
 
 def trusted(gates, home: Path | None = None) -> list[ReportGate]:
@@ -301,7 +337,7 @@ def write_trust(home: Path, gates, *, at: str | None = None, wait: float | None 
     """Record each of `gates`, as it is now, as trusted in `home`'s trust record: no
     terminal check (`faildex gate trust --report` makes it first; a test or a bench sets
     up a temporary home with this). The record is read and replaced whole under its lock;
-    the project gates' part is kept as it is. Returns the entries written."""
+    every other key (the project gates' `projects`) is kept. Returns the entries written."""
     from faildex.events import LOCK_WAIT, lock_beside, locked
 
     target = trust_path(home)
@@ -314,8 +350,8 @@ def write_trust(home: Path, gates, *, at: str | None = None, wait: float | None 
         if not isinstance(record.get(SECTION), dict):
             record[SECTION] = {}  # missing or damaged: this part starts again
         for gate in gates:
-            entry = {"spec_sha256": spec_hash(gate), "at": when}
-            record[SECTION][gate.key] = entry
+            entry = {"spec_hash": spec_hash(gate), "trusted_at": when}
+            record[SECTION][gate.id] = entry
             written.append(entry)
         gates_module.replace_json(target, record)
     return written
@@ -328,26 +364,131 @@ def _text(message: str, gate: ReportGate) -> str:
     return message[: gate.head_chars] if gate.scope == "head" else message[:ALL_CHARS]
 
 
-def check(message: str, gates, *, include_untrusted: bool = False) -> list[ReportResult]:
-    """One result per trusted gate (every gate with `include_untrusted`), in their order.
-    A failing result's reason is the gate's message; a passing one's is MATCHED,
-    NOT_MATCHED or SHORT (the answer is shorter than min_chars, so it was not checked).
-    Deterministic, and bounded: at most `head_chars` or ALL_CHARS characters are searched."""
+# The child process: reads {"texts": [...], "gates": [[pattern, flags, text index], ...]} on
+# stdin, then writes "1" (found) or "0" for each gate, one line each, as each is known.
+_CHILD = """import json, re, sys
+data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+for pattern, flags, index in data["gates"]:
+    found = re.compile(pattern, flags).search(data["texts"][index]) is not None
+    sys.stdout.write("1\\n" if found else "0\\n")
+    sys.stdout.flush()
+"""
+
+
+def _search(jobs: list, deadline: float) -> list:
+    """For each (gate, text): True or False (found or not), TIMEOUT_REASON when the
+    searches were not done by `deadline` (time.monotonic), or ERROR when they could not
+    run. All of them run in one separate process, killed at the deadline."""
+    texts: list[str] = []
+    where: dict[str, int] = {}
+    order = []
+    for gate, text in jobs:
+        if text not in where:
+            where[text] = len(texts)
+            texts.append(text)
+        order.append([gate.pattern, _bits(gate.flags), where[text]])
+    payload = json.dumps({"texts": texts, "gates": order}, ensure_ascii=False).encode("utf-8")
+    if not sys.executable:
+        return [ERROR] * len(jobs)
+    try:
+        child = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", _CHILD],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, ValueError):
+        return [ERROR] * len(jobs)
+    lines: queue.Queue = queue.Queue()
+
+    def feed() -> None:
+        try:
+            child.stdin.write(payload)
+            child.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    def read() -> None:
+        try:
+            for line in child.stdout:
+                lines.put(line.strip())
+        except (OSError, ValueError):
+            pass
+        lines.put(None)
+
+    for work in (feed, read):
+        threading.Thread(target=work, daemon=True).start()
+    results: list = []
+    try:
+        while len(results) < len(jobs):
+            try:
+                line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                results += [TIMEOUT_REASON] * (len(jobs) - len(results))
+                break
+            if line not in (b"0", b"1"):  # the child ended without an answer
+                results += [ERROR] * (len(jobs) - len(results))
+                break
+            results.append(line == b"1")
+    finally:
+        _stop(child)
+    return results
+
+
+def _stop(child: subprocess.Popen) -> None:
+    if child.poll() is None:
+        try:
+            child.kill()
+        except OSError:
+            pass
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    for stream in (child.stdout, child.stdin):
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass
+
+
+def check(
+    message: str,
+    gates,
+    *,
+    permission_mode: str | None = None,
+    deadline: float | None = None,
+    include_untrusted: bool = False,
+) -> list[ReportResult]:
+    """One result per trusted gate (every gate given, with `include_untrusted`), in their
+    order. A gate judges the answer unless the answer is shorter than its min_chars (SHORT),
+    `permission_mode` is "plan" (PLAN), or the searches were not done in time or could not
+    run (TIMEOUT_REASON, ERROR): those are skipped, and pass. All the searches run in one
+    separate process, stopped after TIMEOUT seconds or at `deadline` (time.monotonic, the
+    Stop hook's budget left), whichever comes first. A failing result's reason is the
+    gate's message. The same answer and gates give the same results (a timeout aside);
+    at most `head_chars` or ALL_CHARS characters of the answer are read."""
     message = message if isinstance(message, str) else ""
+    chosen = [gate for gate in gates if include_untrusted or gate.trusted]
+    if permission_mode == "plan":
+        return [ReportResult(gate.id, True, True, PLAN) for gate in chosen]
     size = len(message.strip())
+    judged = [index for index, gate in enumerate(chosen) if size >= gate.min_chars]
+    until = time.monotonic() + TIMEOUT
+    until = until if deadline is None else min(until, deadline)
+    jobs = [(chosen[i], _text(message, chosen[i])) for i in judged]
+    hits = dict(zip(judged, _search(jobs, until) if jobs else []))
     results = []
-    for gate in gates:
-        if not (include_untrusted or gate.trusted):
-            continue
-        if size < gate.min_chars:
-            results.append(ReportResult(gate.id, True, SHORT))
-            continue
-        regex = gate.regex or re.compile(gate.pattern, _bits(gate.flags))
-        found = regex.search(_text(message, gate)) is not None
-        if gate.must == "match":
-            results.append(ReportResult(gate.id, found, MATCHED if found else gate.message))
+    for index, gate in enumerate(chosen):
+        hit = hits.get(index, SHORT)
+        if not isinstance(hit, bool):
+            results.append(ReportResult(gate.id, True, True, hit))
+        elif gate.must == "match":
+            results.append(ReportResult(gate.id, hit, False, MATCHED if hit else gate.message))
         else:
-            results.append(ReportResult(gate.id, not found, gate.message if found else NOT_MATCHED))
+            reason = gate.message if hit else NOT_MATCHED
+            results.append(ReportResult(gate.id, not hit, False, reason))
     return results
 
 

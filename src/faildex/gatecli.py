@@ -702,13 +702,13 @@ def report(args) -> int:
     if not loaded.found:
         print(t("err.prefix", message=t("gate.report.no_file", path=loaded.path)))
         return 1
-    by_id = {gate.id: gate for gate in loaded}
+    by_id = {gate.id: gate for gate in loaded.gates}
     missing = [gate_id for gate_id in args.ids if gate_id not in by_id]
     if missing:
         message = t("gate.err.unknown", ids=", ".join(missing), file=loaded.path)
         print(t("err.prefix", message=message))
         return 1
-    chosen = [by_id[gate_id] for gate_id in dict.fromkeys(args.ids)] if args.ids else list(loaded)
+    chosen = [by_id[gate_id] for gate_id in dict.fromkeys(args.ids)] if args.ids else loaded.gates
     if args.action == "list":
         return _report_list(loaded, args.json)
     if args.action == "trust":
@@ -740,14 +740,14 @@ def _report_list(loaded, as_json: bool) -> int:
     if as_json:
         rows = [
             {**gate.spec(), "spec_sha256": rg.spec_hash(gate), "trust": gate.trust}
-            for gate in loaded
+            for gate in loaded.gates
         ]
         print(json.dumps({"file": str(loaded.path), "gates": rows}, indent=2, ensure_ascii=False))
         return 0
-    if not loaded:
+    if not loaded.gates:
         print(t("gate.report.none", path=loaded.path))
         return 0
-    for gate in loaded:
+    for gate in loaded.gates:
         print(f"{gate.id}  {t('gate.trust.' + gate.trust)}")
         flags = f" ({', '.join(gate.flags)})" if gate.flags else ""
         print("  " + t("gate.report.pattern", pattern=gate.pattern, flags=flags))
@@ -798,8 +798,10 @@ def _report_check(chosen: list, message_file: Path) -> int:
     worst = 0
     for result in rg.check(answer, chosen, include_untrusted=True):
         gate = by_id[result.id]
-        if result.passed and result.reason == rg.SHORT:
+        if result.skipped and result.reason == rg.SHORT:
             line = t("gate.report.short", id=gate.id, min=gate.min_chars)
+        elif result.skipped:
+            line = t("gate.report.not_run", id=gate.id, reason=result.reason)
         elif result.passed:
             line = t("gate.report.pass", id=gate.id)
         else:
