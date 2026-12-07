@@ -1026,6 +1026,10 @@ def _repeats(args: argparse.Namespace) -> int:
     """`report --repeats [--by-loop] [--all]`: counts per failure key from the graph."""
     from faildex import intents
 
+    if args.events is not None and not args.events.is_file():
+        _say(t("err.prefix", message=t("err.not_found", paths=args.events)))
+        return 1
+
     db = _open(args)
     if db is None:
         return 1

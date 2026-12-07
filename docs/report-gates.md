@@ -40,7 +40,7 @@ leaves the file as it is when it is there already:
   "gates": [
     {
       "id": "summary-first",
-      "pattern": "\\A\\s*(?:[#*>][ \\t]*)*핵심[ \\t]*요약[^\\n]*\\n(?:[ \\t]*\\n)*(?:[ \\t]*\\S[^\\n]*(?:\\n|\\Z)){3}",
+      "pattern": "\\A\\s*(?:[#*>][ \\t]*)*핵심[ \\t]*요약[^\\n]*\\n(?:[ \\t\\r]*\\n)*(?:[ \\t]*\\S[^\\n]*(?:\\n(?:[ \\t\\r]*\\n)*|\\Z)){3}",
       "flags": [],
       "scope": "head",
       "head_chars": 1500,
@@ -54,9 +54,10 @@ leaves the file as it is when it is there already:
 **`summary-first` is for reports written in Korean.** It passes when the first line that
 is not empty (leading white space, `#`, `*` and `>` aside) starts with 핵심요약 ("key
 summary", with or without a space) and at least three lines that are not empty follow it,
-all within the first 1,500 characters. A summary in the middle of the report, or one line
-of summary followed by paragraphs, fails. If you work in another language, change the
-pattern or remove the gate.
+with or without blank lines between them, the third starting within the first 1,500
+characters. A summary in the middle of the report, or a summary line with fewer than three
+lines after it, fails. If you work in another language, change the pattern or remove the
+gate.
 
 Each gate has these keys. Any other key, a repeated `id`, or one bad value makes the
 whole file invalid: then no report gate is checked, and `faildex gate list --report` says
@@ -106,9 +107,9 @@ None of them needs a git repository. `--json` lists the gates as JSON.
 ## Limits
 
 - **A pattern sees only the form of the answer.** It can tell that the answer opens with
-  a heading and three lines; it cannot tell whether those lines are a true summary, and
-  the agent can satisfy it with empty words. What the answer says is still yours to
-  judge.
+  a heading and three lines; it cannot tell whether those lines are a true summary. A
+  one-line summary followed by three paragraphs passes `summary-first`, and the agent can
+  satisfy it with empty words. What the answer says is still yours to judge.
 - **A slow pattern is skipped, not trusted to finish.** All the gates of one check run in
   a separate Python process (`python -I`) that is stopped after 2 seconds, or sooner when
   the Stop hook has less time left. A gate that did not finish is skipped and blocks

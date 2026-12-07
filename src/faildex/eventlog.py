@@ -248,8 +248,8 @@ def _findings(value: list) -> list[dict]:
         entry = {"key": key, "severity": severity}
         if storable(text):
             entry["text"] = text
-        if item.get("auto") is True:
-            entry["auto"] = True
+        if isinstance(item.get("auto"), bool):
+            entry["auto"] = item["auto"]
         out.append(entry)
     return out
 

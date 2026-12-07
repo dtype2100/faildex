@@ -127,6 +127,13 @@ INVALID = [
     ("must", [_gate(must="maybe")], "must"),
     ("gate not an object", ["summary-first"], "gate"),
     ("finding not a key", [_gate(finding="Summary")], "finding"),
+    # review r1: values that used to raise instead of making the file invalid, and a
+    # trailing newline that `match` with `$` let through
+    ("flag an object", [_gate(flags=[{}])], "flags"),
+    ("flag a list", [_gate(flags=[[]])], "flags"),
+    ("locale flag in the pattern", [_gate(pattern="(?L)a")], "pattern"),
+    ("id with a trailing newline", [_gate(id="summary-first\n")], "id"),
+    ("finding with a trailing newline", [_gate(finding="0123456789abcdef\n")], "finding"),
 ]
 
 
@@ -205,11 +212,19 @@ CASES = [
     ("summary in the middle", "Done.\n\n핵심요약\n" + SUMMARY + PAD, False, None),
     (
         "one-line summary",
-        "핵심요약: all done.\n\n" + "word " * 60 + "\n\n" + "more " * 30,
+        "핵심요약: all done, " + "word " * 80,
         False,
         None,
     ),
-    ("two lines only", "핵심요약\n1. Done.\n2. Checked.\n\n" + "word " * 70, False, None),
+    ("two lines only", "핵심요약\n1. " + "a" * 150 + "\n\n2. " + "b" * 150, False, None),
+    # review r1: blank lines between the three lines, and Windows line ends
+    (
+        "blank lines between",
+        "핵심요약\n첫 줄\n\n둘째 줄\n\n셋째 줄\n\n" + PAD,
+        True,
+        rg.MATCHED,
+    ),
+    ("crlf", ("핵심요약\n\n" + SUMMARY + PAD).replace("\n", "\r\n"), True, rg.MATCHED),
     ("colon and blank line", "  **핵심 요약:**\n\n" + SUMMARY + PAD, True, rg.MATCHED),
     ("long lines", "# 핵심요약\n" + ("1. " + "a" * 120 + "\n") * 3 + PAD, True, rg.MATCHED),
 ]
@@ -290,6 +305,39 @@ def test_the_stop_hook_s_deadline_comes_first(monkeypatch):
     (result,) = rg.check("a" * 40 + "b", gates, deadline=time.monotonic() + 0.3)
     assert result.skipped and result.reason == rg.TIMEOUT_REASON
     assert time.perf_counter() - start < 1.5
+
+
+def test_a_deadline_already_past_starts_no_process(monkeypatch):
+    gates = _trusted([STARTER])
+
+    def no_process(*args, **kwargs):
+        raise AssertionError("a process was started")
+
+    monkeypatch.setattr(rg.subprocess, "Popen", no_process)
+    (result,) = rg.check("no summary\n" + PAD, gates, deadline=time.monotonic() - 1)
+    assert (result.passed, result.skipped, result.reason) == (True, True, rg.TIMEOUT_REASON)
+
+
+def test_a_child_that_never_reads_is_stopped_without_a_thread_error(monkeypatch):
+    import threading
+
+    raised = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: raised.append(args))
+    monkeypatch.setattr(rg, "_CHILD", "import time\ntime.sleep(30)\n")
+    gate = _gate(id="all", pattern="x", flags=[], scope="all", min_chars=0)
+    gates = _trusted([gate])
+    before = threading.active_count()
+    # more than a pipe holds: the writer is still writing when the child is killed
+    (result,) = rg.check("a" * rg.ALL_CHARS, gates, deadline=time.monotonic() + 0.3)
+    assert result.skipped and result.reason == rg.TIMEOUT_REASON
+    assert raised == [] and threading.active_count() == before
+
+
+def test_an_answer_with_a_lone_surrogate_is_checked():
+    gates = _trusted([STARTER])
+    answer = "핵심요약\n1. a\ud800\n2. b\n3. c\n" + PAD
+    (result,) = rg.check(answer, gates)
+    assert (result.passed, result.skipped) == (True, False)
 
 
 # W2-3: determinism and speed --------------------------------------------------------------

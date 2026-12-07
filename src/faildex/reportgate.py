@@ -55,8 +55,9 @@ TIMEOUT = 2.0  # seconds all the gates of one check may run before their process
 FLAGS = {"IGNORECASE": re.IGNORECASE, "MULTILINE": re.MULTILINE, "DOTALL": re.DOTALL}
 SCOPES = ("head", "all")
 MUSTS = ("match", "not_match")
-_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
-_FINDING = re.compile(r"^[0-9a-f]{16}$")
+# Matched with fullmatch: `$` would let a trailing newline through.
+_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+_FINDING = re.compile(r"[0-9a-f]{16}")
 _GATE_KEYS = frozenset(
     ["id", "pattern", "flags", "scope", "head_chars", "min_chars", "message", "must", "finding"]
 )
@@ -72,11 +73,11 @@ TIMEOUT_REASON = "timeout"
 ERROR = "error"
 
 # For reports written in Korean: the first line that is not empty (white space, '#', '*'
-# and '>' aside) starts with 핵심요약, and at least three lines that are not empty follow it
-# (blank lines right after that first line are allowed).
+# and '>' aside) starts with 핵심요약, and at least three lines that are not empty follow it,
+# blank lines (also with Windows line ends) allowed before and between them.
 STARTER_PATTERN = (
     r"\A\s*(?:[#*>][ \t]*)*핵심[ \t]*요약[^\n]*\n"
-    r"(?:[ \t]*\n)*(?:[ \t]*\S[^\n]*(?:\n|\Z)){3}"
+    r"(?:[ \t\r]*\n)*(?:[ \t]*\S[^\n]*(?:\n(?:[ \t\r]*\n)*|\Z)){3}"
 )
 STARTER_HEAD_CHARS = 1500
 
@@ -196,7 +197,7 @@ def _gate(entry: object, number: int) -> ReportGate:
     if unknown:
         raise ReportGateError(f"{where}: unknown key(s) {', '.join(unknown)}")
     gate_id = entry.get("id")
-    if not isinstance(gate_id, str) or not _ID.match(gate_id):
+    if not isinstance(gate_id, str) or not _ID.fullmatch(gate_id):
         raise ReportGateError(
             f"{where}: id must be 1-40 of a-z, 0-9, '-' and '_', starting with a letter or digit"
         )
@@ -207,7 +208,7 @@ def _gate(entry: object, number: int) -> ReportGate:
     flags = entry.get("flags", [])
     if (
         not isinstance(flags, list)
-        or any(flag not in FLAGS for flag in flags)
+        or any(not isinstance(flag, str) or flag not in FLAGS for flag in flags)
         or len(set(flags)) != len(flags)
     ):
         raise ReportGateError(f"{where}: flags must be a list of {', '.join(FLAGS)}, each once")
@@ -232,11 +233,11 @@ def _gate(entry: object, number: int) -> ReportGate:
     if must not in MUSTS:
         raise ReportGateError(f"{where}: must must be match or not_match")
     finding = entry.get("finding")
-    if finding is not None and (not isinstance(finding, str) or not _FINDING.match(finding)):
+    if finding is not None and (not isinstance(finding, str) or not _FINDING.fullmatch(finding)):
         raise ReportGateError(f"{where}: finding must be a finding key (16 of 0-9, a-f)")
     try:
         re.compile(pattern, _bits(flags))
-    except (re.error, RecursionError, OverflowError) as err:
+    except (re.error, RecursionError, OverflowError, ValueError, TypeError) as err:
         raise ReportGateError(f"{where}: pattern does not compile ({err})") from err
     return ReportGate(
         id=gate_id,
@@ -378,7 +379,10 @@ for pattern, flags, index in data["gates"]:
 def _search(jobs: list, deadline: float) -> list:
     """For each (gate, text): True or False (found or not), TIMEOUT_REASON when the
     searches were not done by `deadline` (time.monotonic), or ERROR when they could not
-    run. All of them run in one separate process, killed at the deadline."""
+    run. All of them run in one separate process, killed at the deadline; none is started
+    when the deadline has passed already."""
+    if deadline <= time.monotonic():
+        return [TIMEOUT_REASON] * len(jobs)
     texts: list[str] = []
     where: dict[str, int] = {}
     order = []
@@ -387,7 +391,9 @@ def _search(jobs: list, deadline: float) -> list:
             where[text] = len(texts)
             texts.append(text)
         order.append([gate.pattern, _bits(gate.flags), where[text]])
-    payload = json.dumps({"texts": texts, "gates": order}, ensure_ascii=False).encode("utf-8")
+    # ASCII JSON: a lone surrogate in the answer travels as an escape, never as bytes
+    # UTF-8 cannot encode.
+    payload = json.dumps({"texts": texts, "gates": order}).encode("ascii")
     if not sys.executable:
         return [ERROR] * len(jobs)
     try:
@@ -406,19 +412,20 @@ def _search(jobs: list, deadline: float) -> list:
         try:
             child.stdin.write(payload)
             child.stdin.close()
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError, RuntimeError):
+            pass  # the child was stopped while it was being fed
 
     def read() -> None:
         try:
             for line in child.stdout:
                 lines.put(line.strip())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             pass
         lines.put(None)
 
-    for work in (feed, read):
-        threading.Thread(target=work, daemon=True).start()
+    workers = [threading.Thread(target=work, daemon=True) for work in (feed, read)]
+    for worker in workers:
+        worker.start()
     results: list = []
     try:
         while len(results) < len(jobs):
@@ -432,11 +439,13 @@ def _search(jobs: list, deadline: float) -> list:
                 break
             results.append(line == b"1")
     finally:
-        _stop(child)
+        _stop(child, workers)
     return results
 
 
-def _stop(child: subprocess.Popen) -> None:
+def _stop(child: subprocess.Popen, workers: list) -> None:
+    """Kill the child, let the threads that feed and read it see the pipes break, and only
+    then close the pipes: closing one a thread is still using races with it."""
     if child.poll() is None:
         try:
             child.kill()
@@ -446,6 +455,8 @@ def _stop(child: subprocess.Popen) -> None:
         child.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
+    for worker in workers:
+        worker.join(timeout=2)
     for stream in (child.stdout, child.stdin):
         try:
             stream.close()

@@ -232,6 +232,8 @@ def test_a_findings_auto_mark_is_kept():
     assert clean(line)["findings"] == [
         {"key": FINDING, "severity": "correction", "text": "x", "auto": True}
     ]
+    line["findings"][0]["auto"] = False  # review r1: a false mark is kept too
+    assert clean(line)["findings"][0]["auto"] is False
     line["findings"][0]["auto"] = "yes"
     assert "auto" not in clean(line)["findings"][0]
 
@@ -339,6 +341,16 @@ def test_without_the_new_events_the_outputs_are_as_before(tmp_path, capsys):
         main(["intent", "show", intent("q1"), "--store", str(store), "--events", str(events)]) == 0
     )
     assert "Stop checks" not in capsys.readouterr().out
+
+
+def test_report_repeats_with_a_missing_events_file_is_an_error(tmp_path, capsys):
+    store = tmp_path / "store"
+    events = write(tmp_path / "events.jsonl", _events())
+    assert main(["ingest", "--store", str(store), "--events", str(events)]) == 0
+    capsys.readouterr()
+    missing = tmp_path / "missing.jsonl"
+    assert main(["report", "--repeats", "--store", str(store), "--events", str(missing)]) == 1
+    assert "missing.jsonl" in capsys.readouterr().out
 
 
 def test_korean_lines(tmp_path, capsys, monkeypatch):
