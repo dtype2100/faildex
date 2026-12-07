@@ -398,3 +398,68 @@ def test_a_terminal_on_stdin_skips_the_quiet_batch_check(monkeypatch):
     monkeypatch.setattr(cli, "_hook_arguments", lambda argv, parser, sub: 0)
     assert main(["hook", "--agent", "claude"]) == 0
     assert asked == []
+
+
+# More batches the quiet check must hand on, and the index alone (review r2 P2-1, P2-5) ---
+
+
+def _escaped(raw: str) -> str:
+    """The same JSON with `<` and `>` written as \\u003c and \\u003e, as some writers do."""
+    return raw.replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        _escaped(_batch(("Read", "ok"), ("Edit", EDIT_ERROR))),
+        _batch(("Read", "ok"), ("Edit", "updated"), ("Read", "ok"), ("Edit", EDIT_ERROR)),
+    ],
+    ids=["escaped", "only-the-last-call"],
+)
+def test_a_batch_error_anywhere_however_written_is_told(store, payload):
+    probe, said = _probe(payload, store)
+    assert "faildex.hook" in probe["loaded"]
+    assert (
+        "failure of `Edit`"
+        in _said(said, "PostToolBatch")["hookSpecificOutput"]["additionalContext"]
+    )
+
+
+def test_a_notebookedit_error_reaches_the_hook(store):
+    error = "<tool_use_error>Cell with ID 'x' not found in notebook.</tool_use_error>"
+    probe, said = _probe(_batch(("NotebookEdit", error)), store)
+    assert "faildex.hook" in probe["loaded"] and said == ""  # no record of it: silent
+
+
+def test_an_error_inside_a_non_text_response_stays_silent(store):
+    payload = json.loads(_batch(("Edit", "x")))
+    payload["tool_calls"][0]["tool_response"] = {"text": EDIT_ERROR}
+    _, said = _probe(json.dumps(payload), store)
+    assert said == ""
+
+
+def test_with_the_index_the_store_is_never_opened(store, monkeypatch):
+    from faildex import hook
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the store was opened")
+
+    monkeypatch.setattr(hook, "_open_source", refuse)
+    for payload in (_failed("Read", READ_ERROR), _batch(("Edit", EDIT_ERROR))):
+        assert respond(payload, store)
+
+
+def test_an_index_of_format_4_falls_back_to_the_store(store, tmp_path):
+    payloads = [_failed("Read", READ_ERROR), _failed(MCP_TOOL, MCP_ERROR)]
+    from_index = [respond(p, store) for p in payloads]
+    path = index.beside(store)
+    path.rename(tmp_path / "v5.json")
+    body = json.loads((tmp_path / "v5.json").read_text())
+    body["version"] = 4
+    body.pop("tools")
+    path.write_text(json.dumps(body))
+    try:
+        assert index.candidates(store) == []  # not read: an older format
+        assert [respond(p, store) for p in payloads] == from_index
+    finally:
+        (tmp_path / "v5.json").replace(path)
