@@ -883,6 +883,33 @@ def _allow(data: dict, wanted: Iterable[str], owned: list[str]) -> list[str] | N
     return mine
 
 
+def drop_rules(path: Path, rules: Iterable[str]) -> bool:
+    """Take `rules` out of `permissions.allow` in Claude Code's settings.json at `path`,
+    through a temporary file; whether none of them is left there."""
+    rules = set(rules)
+    if path.is_symlink():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        perms = data.get("permissions") if isinstance(data, dict) else None
+        allow = perms.get("allow") if isinstance(perms, dict) else None
+        if not isinstance(allow, list):
+            return False
+        kept = [rule for rule in allow if rule not in rules]
+        if kept == allow:
+            return True
+        if kept:
+            perms["allow"] = kept
+        else:
+            perms.pop("allow")
+        if not perms:
+            data.pop("permissions")
+        write(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        return True
+    except (OSError, ValueError, UnicodeError):
+        return False
+
+
 def configure_claude(
     path: Path,
     remove: bool,
@@ -928,6 +955,8 @@ def configure_claude(
     if path.is_symlink():
         return "skipped", "settings.json is a symlink; left alone"
     if remove and not path.exists():
+        if allow_made is not None:
+            allow_made[:] = []  # no file, no rule of link's left in it
         return "absent", ""
     try:
         try:

@@ -465,6 +465,9 @@ def _ownership(home: Path) -> dict[str, list[str]] | None:
         raise ValueError("invalid faildex link ownership file")
     if "gates" in data and data["gates"] is not False:
         raise ValueError("invalid faildex link ownership file")
+    allow = data.get(ALLOW_KEY, [])
+    if not isinstance(allow, list) or any(not isinstance(rule, str) for rule in allow):
+        raise ValueError("invalid faildex link ownership file")
     grok = data.get("grok")
     grok_entries = grok if isinstance(grok, list) and grok else [grok]
     if grok is not None and not all(
@@ -666,6 +669,18 @@ def _is_copy(target: Path, rules: Path) -> bool:
 
 
 ALLOW_KEY = "claude_allow"  # in ~/.faildex-link.json: the permission rules link added
+ASKS_LINK = (
+    "~/.faildex/asks is a symbolic link; no permission rules for it, so Claude Code asks"
+    " before the agent writes a requirement list"
+)
+ALLOW_UNDONE = (
+    "could not write ~/.faildex-link.json; the permission rules this link added were"
+    " taken out again"
+)
+ALLOW_STUCK = (
+    "could not write ~/.faildex-link.json nor take out the permission rules this link"
+    " added; remove the Edit and Read rules for ~/.faildex/asks from permissions.allow"
+)
 _RULE_UNSAFE = re.compile(r"[*?\[\]\\\n\r]")
 
 
@@ -679,17 +694,41 @@ def _rule_path(path: str) -> str | None:
         text = f"/{drive.group(1).lower()}/{drive.group(2)}"
     if not text.startswith("/") or text.startswith("//") or _RULE_UNSAFE.search(text):
         return None
+    if not text.strip("/") or (drive and not drive.group(2).strip("/")):
+        return None  # the root of the file system or of a drive: never a rule for all of it
     return "/" + text.rstrip("/") + "/**"
+
+
+def asks_folder(home: Path) -> Path:
+    from faildex import asks, repeat
+
+    return repeat.faildex_home(home) / asks.ASKS_DIR
+
+
+def asks_linked(home: Path) -> bool:
+    """Whether the requirement list folder is not a folder of its own: a symlink itself
+    (to `/`, the home, ~/.faildex or anywhere else), or, resolved, the home or a folder
+    holding it. An allow rule there would let the agent write more than its lists; the
+    folder above it may be a symlink (~/.faildex kept elsewhere)."""
+    folder = asks_folder(home)
+    if folder.is_symlink():
+        return True
+    resolved = Path(os.path.realpath(folder))
+    for place in {Path(os.path.abspath(home)), Path(os.path.realpath(home))}:
+        if place == resolved or resolved in place.parents:
+            return True
+    return False
 
 
 def asks_rules(home: Path) -> list[str]:
     """The permission rules that let Claude Code read and write the requirement lists
     (`~/.faildex/asks`, asks.py) without asking: Edit (which covers Write) and Read, on
     the folder as the hook names it and, when a symlink leads there, as it resolves too
-    (an allow rule holds only when both match)."""
-    from faildex import asks, repeat
-
-    folder = repeat.faildex_home(home) / asks.ASKS_DIR
+    (an allow rule holds only when both match). None when the folder is a symlink or
+    holds the home (`asks_linked`)."""
+    if asks_linked(home):
+        return []
+    folder = asks_folder(home)
     named, resolved = _rule_path(str(folder)), _rule_path(os.path.realpath(folder))
     paths = dict.fromkeys(path for path in (named, resolved) if path)
     return [f"{tool}({path})" for path in paths for tool in ("Edit", "Read")]
@@ -924,6 +963,8 @@ def link(
         )
         steps.append(step)
         steps += _left("Claude Code", step.where, found, program)
+        if not gates_off and step.status != "skipped" and asks_linked(home):
+            steps.append(Step("Claude Code", "skipped", asks_folder(home), ASKS_LINK, "allow"))
 
     # Antigravity: a plugin whose rules file is a link to ours.
     plugin = _plugin(home)
@@ -1072,7 +1113,20 @@ def link(
             state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         except OSError:
             steps.append(Step("faildex", "skipped", state, RECORD_UNSAFE, "record"))
+            added = [rule for rule in allowed if rule not in (owned or {}).get(ALLOW_KEY, [])]
+            if added:  # unrecorded, a later run would take them for the user's: undo them
+                steps.append(_take_back(home, added))
     return steps
+
+
+def _take_back(home: Path, rules: list[str]) -> Step:
+    """Take the permission rules this link just added (`rules`) out of Claude Code's
+    settings again, when ~/.faildex-link.json could not record them."""
+    from faildex.agent_hooks import drop_rules
+
+    settings = home / ".claude" / "settings.json"
+    note = ALLOW_UNDONE if drop_rules(settings, rules) else ALLOW_STUCK
+    return Step("Claude Code", "removed" if note == ALLOW_UNDONE else "skipped", settings, note, "allow")
 
 
 def _there(path: Path) -> bool:
