@@ -57,7 +57,7 @@ def test_no_hooks_links_the_rules_and_the_skill_and_no_hook(tmp_path):
     assert json.loads((home / ".cursor/hooks.json").read_text()) == CURSOR_OTHER
     hooks = _hook_steps(steps)
     assert {status for status, _ in hooks.values()} == {"off"}
-    assert "no notice after a failed shell call" in hooks["Claude Code"][1]
+    assert "no notice after a failed tool call, no gates" in hooks["Claude Code"][1]
     assert "rules are not loaded at session start" in hooks["Codex"][1]
     assert "rules are not loaded at session start" in hooks["Cursor"][1]
     assert (home / ".claude/skills/faildex/SKILL.md").is_file()

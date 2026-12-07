@@ -281,9 +281,13 @@ def test_every_example_and_step_command_parses():
 
 
 def test_the_claude_code_hook_is_valid_json_that_runs_faildex_hook():
-    hook = json.loads(CLAUDE_HOOK)["hooks"]["PostToolUseFailure"][0]
+    hooks = json.loads(CLAUDE_HOOK)["hooks"]
+    assert list(hooks) == ["PostToolUseFailure", "PostToolBatch"]
+    hook = hooks["PostToolUseFailure"][0]
     assert hook["matcher"] == "*"
     assert hook["hooks"][0]["command"] == "faildex hook"
+    # Edit errors come only in the batch after the calls (no matcher on that event)
+    assert hooks["PostToolBatch"] == [{"hooks": [hook["hooks"][0]]}]
 
 
 def test_dash_dash_help_ends_with_the_first_install_order(capsys):

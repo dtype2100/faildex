@@ -18,13 +18,16 @@ AUTO_APPROVE = "faildex rules --auto --approve --to ~/faildex-rules.md"
 # Approving rules: the automatic picks first (look, then write them all), then by number.
 RULES_STEP = (AUTO, AUTO_APPROVE, "faildex rules", APPROVE)
 
-# Claude Code's PostToolUseFailure hook.
-# `faildex link` puts it into ~/.claude/settings.json (agent_hooks.configure_claude); this
+# Claude Code's hooks after a failed tool call: PostToolUseFailure, and PostToolBatch for
+# the file-editing errors that come in no PostToolUseFailure (hook.py).
+# `faildex link` puts them into ~/.claude/settings.json (agent_hooks.configure_claude); this
 # text is for a project's .claude/settings.json. The README shows this same text.
 CLAUDE_HOOK = (
-    '{"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [\n'
-    '  {"type": "command", "command": "faildex hook", "timeout": 5}\n'
-    "]}]}}"
+    '{"hooks": {\n'
+    '  "PostToolUseFailure": [{"matcher": "*", "hooks": [\n'
+    '    {"type": "command", "command": "faildex hook", "timeout": 5}]}],\n'
+    '  "PostToolBatch": [{"hooks": [\n'
+    '    {"type": "command", "command": "faildex hook", "timeout": 5}]}]}}'
 )
 
 # The four parts, in order: first install (once), day to day (again), the effect, and the

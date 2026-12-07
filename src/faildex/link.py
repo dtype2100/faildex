@@ -47,7 +47,7 @@ PLUGIN = "faildex-rules"
 MCP_CONFIG = "mcp_config.json"
 # The agents faildex link gives a hook, as `faildex link --no-hooks` names them.
 HOOK_AGENTS = ("claude", "codex", "cursor")
-CLAUDE_OFF = "hooks off (faildex link --hooks turns them on): no notice after a failed shell call"
+CLAUDE_OFF = "hooks off (faildex link --hooks turns them on): no notice after a failed tool call, no gates"
 SESSION_OFF = (
     "hooks off (faildex link --hooks turns them on): rules are not loaded at session start"
 )

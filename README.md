@@ -140,9 +140,11 @@ After upgrading or moving faildex, run `faildex link` again: the hooks an earlie
 `faildex link` (step 5) has added this hook to `~/.claude/settings.json` (as `faildex hook --agent claude`, with faildex's full path), and took out of `PreToolUse` the faildex hooks an earlier `faildex link` wrote (with `--agent`), moving one here when none was here yet; a `faildex hook` you added yourself there stays, listed as `not managed`. To use it in one project only instead, add it to that project's `.claude/settings.json` (into its `PostToolUseFailure` list if it has `hooks`):
 
 ```json
-{"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [
-  {"type": "command", "command": "faildex hook", "timeout": 5}
-]}]}}
+{"hooks": {
+  "PostToolUseFailure": [{"matcher": "*", "hooks": [
+    {"type": "command", "command": "faildex hook", "timeout": 5}]}],
+  "PostToolBatch": [{"hooks": [
+    {"type": "command", "command": "faildex hook", "timeout": 5}]}]}}
 ```
 
 What changes: in Claude Code sessions started afterwards (in a session already running, review the new hook with `/hooks`), right after a shell command fails, Claude is told when other sessions had the same failure of the same command, with the recovery on record, and you see a one-line notice. It speaks when at least two other conversations had it (`--min-sessions`; a session and its subagents count as one); the session itself and its subagents do not count. An error of the shell itself (a glob that matched nothing, a word starting with `=`) counts whatever command the line ran, as `faildex check` counts it.
@@ -649,9 +651,11 @@ project only, add it to that project's `.claude/settings.json` yourself. It read
 own store once you have run `faildex ingest`, and the public one until then:
 
 ```json
-{"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [
-  {"type": "command", "command": "faildex hook", "timeout": 5}
-]}]}}
+{"hooks": {
+  "PostToolUseFailure": [{"matcher": "*", "hooks": [
+    {"type": "command", "command": "faildex hook", "timeout": 5}]}],
+  "PostToolBatch": [{"hooks": [
+    {"type": "command", "command": "faildex hook", "timeout": 5}]}]}}
 ```
 
 Codex and Cursor get the rules at session start only (`faildex link` sets that up); a

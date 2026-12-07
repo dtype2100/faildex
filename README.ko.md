@@ -138,9 +138,11 @@ faildex link
 `faildex link`(5단계)가 `~/.claude/settings.json`에 아래 훅을 넣었습니다(`faildex hook --agent claude`로, faildex는 전체 경로로). `PreToolUse`에서는 이전 `faildex link`가 쓴 faildex 훅(`--agent`가 있음)만 빼고, 이곳에 아직 없었으면 그 훅을 옮겼습니다. 직접 넣은 `faildex hook`은 그대로 두고 `관리 밖`으로 보여 줍니다. 한 프로젝트에서만 쓰려면 대신 그 프로젝트의 `.claude/settings.json`에 넣습니다(이미 `hooks`가 있으면 그 `PostToolUseFailure` 목록에 더합니다).
 
 ```json
-{"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [
-  {"type": "command", "command": "faildex hook", "timeout": 5}
-]}]}}
+{"hooks": {
+  "PostToolUseFailure": [{"matcher": "*", "hooks": [
+    {"type": "command", "command": "faildex hook", "timeout": 5}]}],
+  "PostToolBatch": [{"hooks": [
+    {"type": "command", "command": "faildex hook", "timeout": 5}]}]}}
 ```
 
 바뀌는 것: 그 뒤에 시작한 Claude Code 세션부터(이미 실행 중인 세션에서는 `/hooks`에서 새 훅을 검토합니다) 셸 명령이 실패한 직후, 다른 세션에서 같은 명령이 같은 실패를 겪었으면 Claude에게 그 사실과 기록된 복구 방법을 알리고 화면에 한 줄 안내를 띄웁니다. 다른 대화 2개 이상(`--min-sessions`, 세션과 그 서브에이전트는 하나로 셈)에서 겪었을 때 말하고, 지금 세션과 그 서브에이전트는 세지 않습니다. 셸 자체의 오류(맞는 파일이 없는 glob, `=`로 시작하는 단어)는 `faildex check`처럼 줄이 어떤 명령을 실행했든 같은 실패로 셉니다.
@@ -617,9 +619,11 @@ Claude Code에서 쓰기. `faildex link`가 모든 세션용으로 `~/.claude/se
 그 전에는 공개 스토어를 읽습니다.
 
 ```json
-{"hooks": {"PostToolUseFailure": [{"matcher": "*", "hooks": [
-  {"type": "command", "command": "faildex hook", "timeout": 5}
-]}]}}
+{"hooks": {
+  "PostToolUseFailure": [{"matcher": "*", "hooks": [
+    {"type": "command", "command": "faildex hook", "timeout": 5}]}],
+  "PostToolBatch": [{"hooks": [
+    {"type": "command", "command": "faildex hook", "timeout": 5}]}]}}
 ```
 
 Codex와 Cursor는 세션 시작 때 규칙만 받습니다(`faildex link`가 설치). 실패 직후 알림은
