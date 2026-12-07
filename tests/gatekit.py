@@ -50,16 +50,20 @@ word = words[min(n, len(words) - 1)]
 print("error: the %s run failed" % word if outcome == "1" else "ok", file=sys.stderr)
 sys.exit(int(outcome) if outcome in "01" else 0)
 """
-# The outcome depends on the second it starts in, and it ends in the next one: two runs
-# in a row differ (the second starts well within the next second).
+# Each run waits for the next whole second and fails naming it: a run starts after the one
+# before it ended, so it names a later second, however long the runner waits in between.
+# The failure signatures differ (the second is spelled in letters, which signatures keep),
+# so two runs always disagree, without the gate writing anything.
 CLOCK = """# gate: the outcome follows the clock
 import sys
 import time
 
 slot = int(time.time())
-while int(time.time()) == slot:
+while int(time.time()) <= slot:
     time.sleep(0.01)
-sys.exit(slot % 2)
+second = "".join("abcdefghij"[int(d)] for d in str(int(time.time())))
+print(f"AssertionError: the clock says {second}")
+sys.exit(1)
 """
 # Fails when any GIT_ variable reached it, or a fixed variable is not as faildex sets it.
 ENV_CHECK = """# gate: the environment faildex gives a gate

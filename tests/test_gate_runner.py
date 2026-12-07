@@ -60,6 +60,24 @@ def test_a_gate_that_follows_the_clock_is_flaky_and_check_exits_1(repo, capsys):
     assert "clock: flaky" in out
 
 
+def test_the_clock_gate_is_flaky_however_long_the_runs_are_apart(repo, monkeypatch):
+    """Follow-up G5: on a slow runner more than a second passed between the two runs and
+    the old gate (the parity of the second) agreed with itself. Wait 1.2 s between them."""
+    gate = _gate(repo, "clock", "gates/clock.py", CLOCK)
+    run_once = gates.run_once
+
+    def slow(*args, **kwargs):
+        run = run_once(*args, **kwargs)
+        time.sleep(1.2)
+        return run
+
+    monkeypatch.setattr(gates, "run_once", slow)
+    result = gates.confirm(gate, repo, twice=True)
+    assert result.verdict == "flaky"
+    assert [run.outcome for run in result.runs] == ["fail", "fail"]
+    assert result.runs[0].sig != result.runs[1].sig
+
+
 def test_a_missing_program_and_a_timeout_are_errors(repo, tmp_path):
     write_gates(repo, [{"id": "nothing", "run": ["no-such-program-faildex"], "when": ["*"]}])
     result = gates.confirm(gates.load(repo)[0], repo)
