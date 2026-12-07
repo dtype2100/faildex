@@ -310,7 +310,7 @@ the judgment does not change.
 | The hook index is damaged | Blocks as usual, without the "On record" line | `test_gate_hook.py::test_any_index_still_gives_the_block_text` |
 | The conversation's lock is not had in time | Ends quietly | `test_gate_hook.py::test_a_conversation_lock_that_stays_held_ends_the_stop_quietly` |
 | The event log's or the failure refs' lock is not had in time | The event stays in the state's `outbox` and the next hook writes it; the ref is left out; the judgment does not change | `test_gate_hook.py::test_past_the_deadline_nothing_waits_for_a_lock`, `test_failstate.py::test_a_busy_lock_makes_nothing` |
-| The working tree cannot be fingerprinted | Not checked, with a one-line notice | `test_gate_hook.py::test_a_tree_that_cannot_be_fingerprinted_is_skipped_with_a_notice` |
+| The working tree cannot be fingerprinted | Not checked, with a one-line notice; the tree last blocked stays, so a later Stop on that tree lets the gates go as unchanged | `test_gate_hook.py::test_a_tree_that_cannot_be_fingerprinted_is_skipped_with_a_notice` |
 | An event cannot be written | The judgment does not change; the event stays in the state's `outbox` for the next hook | `test_gate_hook.py::test_an_event_log_that_cannot_be_written_still_blocks`, `test_notice_event.py::test_an_event_log_in_a_link_loop_leaves_the_notice_as_it_is` |
 | The time budget runs out (20 s for UserPromptSubmit, 540 s for Stop) | A gate that does not fit is `gate_error` (`budget`), no block; a fingerprint that does not fit is not checked, with a notice; UserPromptSubmit drops the start | `test_gate_hook.py::test_too_little_budget_is_an_error_and_does_not_block`, `::test_user_prompt_submit_keeps_to_its_budget` |
 | Two Stop hooks of one conversation run at once | The one that began first answers; the other ends quietly | `test_gate_hook.py::test_two_stops_at_once_run_the_gates_once_and_block_once` |
@@ -322,6 +322,7 @@ the judgment does not change.
 | The tree cannot be fingerprinted midway (a gate left a nested repository) | Not checked, with a notice; a failure confirmed earlier in that Stop is recorded as `gate_failed` with `blocked: false` | `test_gate_hook.py::test_a_failure_confirmed_before_the_tree_became_unreadable_is_recorded` |
 | The state file is not JSON, or not this format | Ends quietly (not checked) | `test_gate_hook.py::test_a_broken_state_file_leaves_the_stop_unchecked` |
 | The trust record or the hook index is a FIFO, too large, or nested too deep | Read as empty: nothing trusted, or no "On record" line | `test_gate_file.py::test_a_trust_record_that_is_a_fifo_reads_as_empty`, `::test_a_trust_record_nested_too_deep_reads_as_empty`, `test_gate_hook.py::test_an_index_that_is_a_fifo_only_drops_the_record_line` |
+| `repeat.json`, `config.json`, `report-gates.json` or a requirement list is a FIFO, or over 1 MiB | Read as empty or missing, without waiting | `test_small_reads.py::test_a_fifo_in_place_of_each_file_makes_no_hook_wait`, `::test_a_report_gate_file_past_the_limit_names_no_gate` |
 | The clock is set back, or a reboot or sleep falls between two Stops | The Stop is checked as usual (never taken for an overlap) | `test_gate_hook.py::test_a_wall_clock_set_back_does_not_skip_the_next_stop`, `::test_a_monotonic_clock_that_started_again_does_not_skip_the_next_stop` |
 | The event log lies in the project and is not ignored | Blocks as usual, keeps no failure state (`state_commit`, `tree`, `ref` null) | `test_gate_hook.py::test_an_event_log_inside_the_project_and_not_ignored_keeps_no_failure_state` |
 | The state cannot be saved after a gate passed or failed | No event is written either (a later Stop would repeat it) | `test_gate_hook.py::test_events_are_written_only_once_the_state_is_saved` |
@@ -416,7 +417,8 @@ mode; the same instructions are left out as from the repeat index; `FAILDEX_ASKS
 turns it off). UserPromptSubmit tells the agent to write it to
 `~/.faildex/asks/<conversation id>/<prompt id>.json` as
 `{"items":[{"id":"R1","text":"...","status":"todo|done|narrowed|dropped","note":"..."}]}`.
-The agent writes it; faildex only reads it. Lists older than 7 days are removed.
+The agent writes it; faildex only reads it. Lists older than 7 days are removed, by
+each instruction's hook in at most 0.2 seconds; what is left waits for the next.
 
 At Stop the list is checked, and the first of these that holds blocks the report:
 
@@ -447,8 +449,9 @@ value stays the same, however many Stops another kind keeps blocking; when it ch
 the kind is judged again. The report gates and the list do not block in plan mode, or a
 report that asks you something (its last line that is not blank ends with `?`, and it
 has at most 1,000 characters); the project's gates are judged as before. Such a report
-may end the instruction, so a report gate or the list that blocked earlier and still
-waits is let go there, as escaped (`exempt`). A report gate's events are
+may end the instruction, so when that Stop blocks nothing, a report gate or the list that
+blocked earlier and still waits is let go there, as escaped (`exempt`); while the
+project's gates block that Stop, the instruction goes on and they keep waiting. A report gate's events are
 `gate_failed`, `gate_caught` and `gate_escaped` with `gate` `user:<id>`, `project` null,
 `origin` `user`, `sig` the gate's id and `sig_kind` `report`.
 
