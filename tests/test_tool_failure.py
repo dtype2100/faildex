@@ -465,6 +465,26 @@ def test_an_index_of_format_4_falls_back_to_the_store(store, tmp_path):
         (tmp_path / "v5.json").replace(path)
 
 
+def test_a_damaged_tools_entry_falls_back_to_the_store(store, tmp_path):
+    """A tool's entry in the index that is not a list of rows is not believed: the hook
+    asks the store, and says the same (r3 P2-4)."""
+    payload = _failed("Read", READ_ERROR)
+    from_index = respond(payload, store)
+    path = index.beside(store)
+    path.rename(tmp_path / "good.json")
+    body = json.loads((tmp_path / "good.json").read_text())
+    assert "Read" in body["tools"]
+    body["tools"]["Read"] = "damaged"
+    path.write_text(json.dumps(body))
+    try:
+        (found,) = index.candidates(store)
+        with pytest.raises(ValueError):
+            found.tool_failures("Read")
+        assert respond(payload, store) == from_index and from_index
+    finally:
+        (tmp_path / "good.json").replace(path)
+
+
 def test_a_shell_call_with_no_command_is_no_tool_of_the_index(tmp_path):
     """A shell line with no command template (`for ...`) failed: its failure is the
     shell's, never listed among the tools (review r2 P2-2)."""
