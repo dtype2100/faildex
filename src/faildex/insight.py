@@ -584,14 +584,23 @@ def use_color(stream=None) -> bool:
 def shown_sig(sig: str) -> str:
     """A failure key as people read it. A key is cut at `normalize.MAX_SIG` characters
     wherever that falls (`expected o`), and stays so: the store, the index, the graph and
-    the rules files match on it. Shown, a key that long ends at its last whole word, with
-    "…"; a shorter key, never cut, is shown as it is."""
+    the rules files match on it. Shown, a key that long ends at its last whole word with
+    "…", never longer than the key and never with the cut word back. A key with no word
+    boundary to end at (no space, or only punctuation before it) is shown as it is, as is
+    a shorter key, never cut. Keys hold single spaces only (`error_signature`), so a space
+    is the boundary. site/graph.js `shownSig` is the same rule."""
     from faildex.normalize import MAX_SIG
 
     if len(sig) < MAX_SIG:
         return sig
-    head = sig if sig.endswith(" ") or " " not in sig else sig.rsplit(" ", 1)[0]
-    return (head.rstrip(" \t.,;:([") or sig) + "…"
+    if sig.endswith(" "):
+        head = sig
+    elif " " in sig:
+        head = sig[: sig.rindex(" ")]
+    else:
+        return sig
+    head = head.rstrip(" .,;:([")
+    return head + "…" if head else sig
 
 
 def truncate_words(text: str, limit: int = MAX_DISPLAY_SIG, ellipsis: str = "…") -> str:

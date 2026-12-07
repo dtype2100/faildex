@@ -210,12 +210,17 @@ export function clean(text, limit = MAX_LINE) {
 }
 
 // insight.shown_sig: a key cut at normalize.MAX_SIG characters ends, as shown, at its last
-// whole word with "…"; the key itself is unchanged.
+// whole word with "…", never longer than the key; with no word boundary it is shown as it is.
+// The key itself is unchanged.
 export const MAX_SIG = 90;
 export function shownSig(sig) {
   if (Array.from(sig).length < MAX_SIG) return sig;
-  const head = sig.endsWith(" ") || !sig.includes(" ") ? sig : sig.slice(0, sig.lastIndexOf(" "));
-  return (head.replace(/[ \t.,;:(\[]+$/u, "") || sig) + "…";
+  let head;
+  if (sig.endsWith(" ")) head = sig;
+  else if (sig.includes(" ")) head = sig.slice(0, sig.lastIndexOf(" "));
+  else return sig;
+  head = head.replace(/[ .,;:(\[]+$/u, "");
+  return head ? `${head}…` : sig;
 }
 
 export function notice(command, sig, kind, sessions, fix, step = true) {

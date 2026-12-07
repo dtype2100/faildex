@@ -37,19 +37,68 @@ def test_the_key_is_cut_as_before():
     assert len(CUT_KEY) == MAX_SIG
 
 
-@pytest.mark.parametrize(
-    ("key", "shown"),
-    [
-        (CUT_KEY, SHOWN),
-        ("a short key that was never cut", "a short key that was never cut"),
-        ("x" * (MAX_SIG - 9) + " open <pa", "x" * (MAX_SIG - 9) + " open…"),  # a mask cut in half
-        ("x" * (MAX_SIG - 5) + " end ", "x" * (MAX_SIG - 5) + " end…"),  # cut at a space
-        ("y" * MAX_SIG, "y" * MAX_SIG + "…"),  # one word: kept whole
-    ],
-    ids=["mid-word", "short", "mid-mask", "at-a-space", "one-word"],
-)
-def test_a_cut_key_is_shown_to_its_last_whole_word(key, shown):
+EMOJI = ("😀" * 10 + " ") * 8 + "ab"  # 90 code points, outside the BMP
+# (name, key, shown): every key but the short one is MAX_SIG long, as a cut key is.
+CASES = [
+    ("mid-word", CUT_KEY, SHOWN),
+    ("short", "z" * 80 + " abcdefgh", "z" * 80 + " abcdefgh"),  # 89: never cut, as it is
+    ("mid-mask", "x" * 81 + " open <pa", "x" * 81 + " open…"),
+    ("at-a-space", "x" * 85 + " end ", "x" * 85 + " end…"),
+    ("punctuation-before", "x" * 78 + " a, b; cdefg", "x" * 78 + " a, b…"),
+    ("korean", "오류: " + "가" * 86, "오류…"),
+    ("emoji", EMOJI, ("😀" * 10 + " ") * 7 + "😀" * 10 + "…"),
+    # No word boundary to end at: shown as it is, the cut word not made whole, nothing added.
+    ("one-word", "y" * MAX_SIG, "y" * MAX_SIG),
+    ("one-word-mask", "x" * 87 + "<pa", "x" * 87 + "<pa"),
+    ("korean-one-word", "가" * MAX_SIG, "가" * MAX_SIG),
+    ("only-punctuation-before", ".: " + "a" * 87, ".: " + "a" * 87),
+    ("only-a-bracket-before", "[ " + "a" * 88, "[ " + "a" * 88),
+    ("spaces", " " * MAX_SIG, " " * MAX_SIG),
+]
+
+
+@pytest.mark.parametrize(("name", "key", "shown"), CASES, ids=[c[0] for c in CASES])
+def test_a_cut_key_is_shown_to_its_last_whole_word(name, key, shown):
+    assert len(key) == (MAX_SIG - 1 if name == "short" else MAX_SIG)
     assert shown_sig(key) == shown
+
+
+@pytest.mark.parametrize(("name", "key", "shown"), CASES, ids=[c[0] for c in CASES])
+def test_what_is_shown_is_never_longer_than_the_key_nor_brings_the_cut_word_back(
+    name, key, shown
+):
+    out = shown_sig(key)
+    assert len(out) <= len(key) <= MAX_SIG
+    if out != key:
+        head = out[:-1]
+        assert out.endswith("…") and key.startswith(head) and key[len(head)] in " .,;:(["
+
+
+def test_the_site_shows_a_cut_key_as_python_does():
+    """site/graph.js `shownSig`, run by Node, against `shown_sig` on every case."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("node"):
+        pytest.skip("needs Node")
+    graph = (Path(__file__).resolve().parents[1] / "site" / "graph.js").as_uri()
+    code = (
+        f"import {{ shownSig }} from {json.dumps(graph)};\n"
+        'import { readFileSync } from "node:fs";\n'
+        'const keys = JSON.parse(readFileSync(0, "utf8"));\n'
+        "process.stdout.write(JSON.stringify(keys.map(shownSig)));\n"
+    )
+    keys = [key for _, key, _ in CASES]
+    out = subprocess.run(
+        ["node", "--input-type=module", "-e", code],
+        input=json.dumps(keys),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    assert json.loads(out.stdout) == [shown_sig(key) for key in keys]
 
 
 @pytest.fixture(scope="module")
