@@ -4,6 +4,7 @@ and how `ingest`, `report --repeats` and `intent show` read them. Invented data 
 
 import json
 import random
+from pathlib import Path
 
 from eventfix import (
     caught,
@@ -308,7 +309,16 @@ def _outputs(tmp_path, capsys, lines, name):
     return repeats, show
 
 
+def _confirm(*pairs, extra=None):
+    """Write the temporary home's repeat.json as `faildex repeat confirm` leaves it."""
+    path = Path.home() / ".faildex" / "repeat.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    confirmed = dict(pairs) | (extra or {})
+    path.write_text(json.dumps({"ignore": [], "confirmed": confirmed}), encoding="utf-8")
+
+
 def test_report_repeats_and_intent_show_read_the_new_events(tmp_path, capsys):
+    _confirm((KEY, FINDING))
     repeats, show = _outputs(tmp_path, capsys, _events(), "a")
     assert f"{REPORT}: summary-first" in repeats
     assert "asks: asks_open" in repeats and "asks: asks_missing" in repeats
@@ -323,6 +333,28 @@ def test_report_repeats_and_intent_show_read_the_new_events(tmp_path, capsys):
     ]
     reversed_lines = list(reversed(_events()))
     assert _outputs(tmp_path, capsys, reversed_lines, "b") == (repeats, show)
+
+
+def test_confirmed_counts_sentence_keys_not_finding_keys(tmp_path, capsys):
+    """Review r2 (G3): two sentences confirmed as one finding are 2 confirmed; a
+    repeat-confirm review event alone is not a confirmation; bad entries are not counted."""
+    events = write(tmp_path / "events.jsonl", _events())
+    store = tmp_path / "store"
+    assert main(["ingest", "--store", str(store), "--events", str(events)]) == 0
+    argv = ["report", "--repeats", "--store", str(store), "--events", str(events)]
+    capsys.readouterr()
+    assert main(argv) == 0
+    assert "repeated requests: 1, confirmed: 0" in capsys.readouterr().out
+    _confirm(
+        (KEY, FINDING),
+        ("5555666677778888", FINDING),
+        extra={"short": FINDING, "9999aaaabbbbcccc": "not a key", "AAAA222233334444": FINDING},
+    )
+    assert main(argv) == 0
+    assert "repeated requests: 1, confirmed: 2" in capsys.readouterr().out
+    (Path.home() / ".faildex" / "repeat.json").write_text("{damaged", encoding="utf-8")
+    assert main(argv) == 0
+    assert "repeated requests: 1, confirmed: 0" in capsys.readouterr().out
 
 
 def test_without_the_new_events_the_outputs_are_as_before(tmp_path, capsys):
@@ -355,6 +387,7 @@ def test_report_repeats_with_a_missing_events_file_is_an_error(tmp_path, capsys)
 
 def test_korean_lines(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("FAILDEX_LANG", "ko")
+    _confirm((KEY, FINDING))
     repeats, show = _outputs(tmp_path, capsys, _events(), "ko")
     assert "반복된 요청: 1, 확정: 1" in repeats
     assert "이 지시의 Stop 검사 (4개, 순서대로):" in show

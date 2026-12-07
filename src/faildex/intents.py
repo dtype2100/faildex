@@ -416,20 +416,38 @@ def stop_checks(events_path: Path | None, intent_id: str) -> list[dict]:
     return found  # read_events gives them in eventlog.order_key order
 
 
-def request_repeats(events_path: Path | None) -> tuple[int, int]:
+REPEAT_FILE = Path(".faildex") / "repeat.json"
+_KEY = re.compile(r"[0-9a-f]{16}")
+
+
+def confirmed_requests(home: Path | None = None) -> int:
+    """How many sentence keys the user confirmed as a correction (`faildex repeat confirm`):
+    the keys of `confirmed` in `home`/.faildex/repeat.json (contract K: one per sentence
+    key, however many share a finding key). No file or a damaged one: 0."""
+    path = (home or Path.home()) / REPEAT_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return 0
+    confirmed = data.get("confirmed") if isinstance(data, dict) else None
+    if not isinstance(confirmed, dict):
+        return 0
+    return sum(
+        1
+        for key, finding in confirmed.items()
+        if _KEY.fullmatch(key) and isinstance(finding, str) and _KEY.fullmatch(finding)
+    )
+
+
+def request_repeats(events_path: Path | None, home: Path | None = None) -> tuple[int, int]:
     """(requests sent again: distinct sentence keys of `prompt_repeat` events, confirmed:
-    distinct findings the user confirmed with `faildex repeat confirm`)."""
+    sentence keys the user confirmed, from `home`'s repeat.json; see confirmed_requests)."""
     from faildex.eventlog import read_events
 
-    if events_path is None:
-        return 0, 0
-    keys, confirmed = set(), set()
-    for event in read_events(events_path):
-        if event["event"] == "prompt_repeat":
-            keys.add(event["key"])
-        elif event["event"] == "review" and event.get("recorded_by") == "faildex:repeat-confirm":
-            confirmed |= {item["key"] for item in event["findings"]}
-    return len(keys), len(confirmed)
+    keys = set()
+    if events_path is not None:
+        keys = {e["key"] for e in read_events(events_path) if e["event"] == "prompt_repeat"}
+    return len(keys), confirmed_requests(home)
 
 
 def render_request_repeats(requests: int, confirmed: int) -> str | None:
