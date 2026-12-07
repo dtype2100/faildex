@@ -15,6 +15,9 @@ going wrong). This module wires both in, and takes them out again:
   `mcp_config.json` starts `faildex mcp`: Antigravity runs a plugin's MCP servers
   itself, outside the terminal sandbox that blocks `faildex check`.
 - Codex and Cursor: the skill and a user hook that loads the rules at session start.
+- Grok Build: `<grok home>/rules/faildex-rules.md` ($GROK_HOME, else ~/.grok), a link to
+  the file (a copy where links are not allowed): Grok loads every file there as a global
+  rule in any folder, and does not expand CLAUDE.md's `@` imports.
 
 Hooks and the MCP server start faildex by the path of the faildex that ran `faildex
 link` (`agent_hooks.hook_program`), so agents started without the user's shell PATH,
@@ -144,6 +147,13 @@ CLAUDE_MD_EMPTY = "CLAUDE.md is empty now; delete it if you do not need it"
 BACKUP_UNDELETABLE = "could not delete this old backup; kept"
 PLUGIN_REMOVE_UNSAFE = "could not remove this Antigravity plugin file; left alone"
 CHANGED = "changed by you; left alone"
+GROK_ABSENT = "Grok is not installed (no $GROK_HOME or ~/.grok folder)"
+GROK_COPY = "rules copy, since links are not allowed here; run faildex link again after approving rules"
+GROK_UNSAFE = "could not write the Grok rules file; left alone"
+SYMLINK = "a symlink is there; left alone"
+REGULAR_FILE = "a regular file is there; not replaced"
+NOT_LINKS = "not made by faildex link; left alone"
+GROK_FILE = "faildex-rules.md"
 MCP_OTHERS = "faildex's server taken out; the rest is yours (changed by you; left alone)"
 MCP_INVALID = "not valid JSON; left alone"
 MANIFEST_KEPT = "kept while other plugin files stay, so --remove can run again"
@@ -180,6 +190,139 @@ def _symlink_path(path: Path, home: Path) -> bool:
             return True
         path = path.parent
     return False
+
+
+def _grok_home(home: Path) -> Path:
+    """Grok Build's folder: $GROK_HOME, else ~/.grok. Install, check and remove all use it."""
+    found = os.environ.get("GROK_HOME")
+    return Path(found).expanduser() if found else home / ".grok"
+
+
+def _under_symlink(path: Path, root: Path) -> bool:
+    """Whether `path`, or a folder between it and `root` (`root` itself not), is a symlink.
+    The walk up ends at `root` or at the file system's root, wherever `root` is."""
+    while path != root and path.parent != path:
+        if path.is_symlink():
+            return True
+        path = path.parent
+    return False
+
+
+def _grok_copy(rules: Path) -> bytes:
+    """What a copy of the rules for Grok holds: the marked rules file, as Antigravity's."""
+    return (COPY.format(rules) + rules.read_text(encoding="utf-8")).encode("utf-8")
+
+
+def _grok_mine(owned: dict | None, target: Path) -> dict | None:
+    """The record of what link made at `target` for Grok, if any."""
+    entry = (owned or {}).get("grok")
+    return entry if entry and entry["path"] == str(target) else None
+
+
+def _link_grok(
+    home: Path, rules: Path, dry_run: bool, owned: dict | None
+) -> tuple[Step, dict | None]:
+    """The rules for Grok Build (see the module docstring): (the step, what to record).
+
+    A link to the rules file, or, where the file system refuses links, a copy. Never
+    replaced: a file of the user's, someone else's link, a copy changed since link wrote
+    it (its digest is not the recorded one), anything under a symlinked folder."""
+    grok = _grok_home(home)
+    target = grok / "rules" / GROK_FILE
+    mine = _grok_mine(owned, target)
+    if not grok.is_dir():
+        return Step("Grok", "skipped", grok, GROK_ABSENT), None
+    if _under_symlink(target.parent, grok):
+        return Step("Grok", "skipped", target, SYMLINK), mine
+    copy = None
+    if target.is_symlink():
+        if _resolved(target) == rules:
+            return Step("Grok", "already", target, f"-> {rules}"), {
+                "path": str(target),
+                "mode": "link",
+            }
+        if not (mine and mine["mode"] == "link"):
+            return Step("Grok", "skipped", target, SYMLINK), None
+    elif target.exists():
+        if not (mine and mine["mode"] == "copy"):
+            return Step("Grok", "skipped", target, REGULAR_FILE), None
+        try:
+            if _digest(target.read_bytes()) != mine.get("hash"):
+                return Step("Grok", "skipped", target, CHANGED), mine
+            copy = _grok_copy(rules)
+            if target.read_bytes() == copy:
+                return Step("Grok", "already", target, GROK_COPY), mine
+        except (OSError, UnicodeDecodeError):
+            return Step("Grok", "skipped", target, GROK_UNSAFE), mine
+    if dry_run:
+        status = "would update" if target.is_symlink() or copy else "would link"
+        return Step("Grok", status, target, f"-> {rules}"), mine
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        updating = target.is_symlink()
+        if updating:
+            target.unlink()
+        if copy is None:
+            try:
+                target.symlink_to(rules)
+                status = "updated" if updating else "linked"
+                return Step("Grok", status, target, f"-> {rules}"), {
+                    "path": str(target),
+                    "mode": "link",
+                }
+            except OSError:
+                copy = _grok_copy(rules)
+        target.write_bytes(copy)
+        entry = {"path": str(target), "mode": "copy", "hash": _digest(copy)}
+        return Step("Grok", "copied", target, GROK_COPY), entry
+    except (OSError, UnicodeDecodeError):
+        return Step("Grok", "skipped", target, GROK_UNSAFE), mine
+
+
+def _unlink_grok(
+    home: Path, rules: Path, dry_run: bool, owned: dict | None
+) -> tuple[Step, dict | None]:
+    """Take out the rules link made for Grok: (the step, the record to keep, if any). A
+    link to the rules file, or the one link recorded, goes; a copy goes only while it is
+    as link wrote it (its recorded digest). Anything else stays."""
+    grok = _grok_home(home)
+    target = grok / "rules" / GROK_FILE
+    mine = _grok_mine(owned, target)
+    if not target.is_symlink() and not target.exists():
+        return Step("Grok", "absent", target), None
+    if _under_symlink(target.parent, grok):
+        return Step("Grok", "skipped", target, SYMLINK), mine
+    if target.is_symlink():
+        if not (_resolved(target) == rules or (mine and mine["mode"] == "link")):
+            return Step("Grok", "skipped", target, NOT_LINKS), None
+    else:
+        if not (mine and mine["mode"] == "copy"):
+            return Step("Grok", "skipped", target, NOT_LINKS), None
+        try:
+            if _digest(target.read_bytes()) != mine.get("hash"):
+                return Step("Grok", "skipped", target, CHANGED), mine
+        except OSError:
+            return Step("Grok", "skipped", target, GROK_UNSAFE), mine
+    if dry_run:
+        return Step("Grok", "would remove", target), None
+    try:
+        target.unlink()
+    except OSError:
+        return Step("Grok", "skipped", target, GROK_UNSAFE), mine
+    return Step("Grok", "removed", target), None
+
+
+def _check_grok(home: Path, rules: Path) -> Step:
+    grok = _grok_home(home)
+    target = grok / "rules" / GROK_FILE
+    if not grok.is_dir():
+        return Step("Grok", "skipped", grok, GROK_ABSENT)
+    if target.is_symlink():
+        status = "present" if _resolved(target) == rules else "differs"
+        return Step("Grok", status, target, f"-> {_resolved(target)}")
+    if target.exists():
+        return Step("Grok", "present" if _is_copy(target, rules) else "differs", target)
+    return Step("Grok", "absent", target)
 
 
 def _link_paths() -> tuple[set[str], set[str]]:
@@ -247,6 +390,14 @@ def _ownership(home: Path) -> dict[str, list[str]] | None:
     if "mcp_server" in data and not isinstance(data["mcp_server"], dict):
         raise ValueError("invalid faildex link ownership file")
     if "gates" in data and data["gates"] is not False:
+        raise ValueError("invalid faildex link ownership file")
+    grok = data.get("grok")
+    if grok is not None and not (
+        isinstance(grok, dict)
+        and isinstance(grok.get("path"), str)
+        and grok.get("mode") in ("link", "copy")
+        and (grok["mode"] == "link" or isinstance(grok.get("hash"), str))
+    ):
         raise ValueError("invalid faildex link ownership file")
     # Former settings files are not link's to delete; each backup record is checked
     # entry by entry when pruning, and one that does not hold is simply not used.
@@ -734,6 +885,10 @@ def link(
             )
             steps.append(_install_mcp(plugin, program, dry_run, home))
 
+    # Grok Build: a link to the rules among its global rules.
+    step, grok_entry = _link_grok(home, rules, dry_run, owned)
+    steps.append(step)
+
     from faildex.agent_hooks import configure
 
     for agent, folder in (("Codex", ".codex"), ("Cursor", ".cursor")):
@@ -787,6 +942,8 @@ def link(
             record["hooks_off"] = sorted(off)
         if gates_off:
             record["gates"] = False
+        if grok_entry:
+            record["grok"] = grok_entry
         state = home / ".faildex-link.json"
         try:
             state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -935,6 +1092,9 @@ def unlink(
         )
     )
 
+    step, grok_kept = _unlink_grok(home, rules, dry_run, owned)
+    steps.append(step)
+
     plugin = _plugin(home)
     if not plugin.exists():
         steps.append(Step("Antigravity", "absent", plugin))
@@ -950,7 +1110,7 @@ def unlink(
                     folder.rmdir()
                 except OSError:
                     pass  # A user file added after link keeps its containing folders.
-        _keep_skipped(home, owned, steps)
+        _keep_skipped(home, owned, steps, grok_kept)
     return steps
 
 
@@ -1079,7 +1239,7 @@ def _what_is_left(agent: str, path: Path) -> list[Step]:
     return steps
 
 
-def _keep_skipped(home: Path, owned: dict, steps: list[Step]) -> None:
+def _keep_skipped(home: Path, owned: dict, steps: list[Step], grok: dict | None = None) -> None:
     """After --remove, the record keeps only what link made and could not take out (left
     alone, say read-only), and the line end link added to CLAUDE.md when that was left
     alone, so a later --remove can still clean them up; with nothing left, the record
@@ -1100,7 +1260,7 @@ def _keep_skipped(home: Path, owned: dict, steps: list[Step]) -> None:
     if _read_only(state):
         steps.append(Step("faildex", "skipped", state, RECORD_UNSAFE, "record"))
         return
-    if not skipped and not joined:
+    if not skipped and not joined and not grok:
         try:
             state.unlink()
         except OSError:
@@ -1121,6 +1281,8 @@ def _keep_skipped(home: Path, owned: dict, steps: list[Step]) -> None:
         record["mcp_server"] = owned["mcp_server"]
     if joined:
         record["joined"] = joined
+    if grok:
+        record["grok"] = grok
     try:
         state.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     except OSError:
@@ -1221,6 +1383,7 @@ def check(rules: Path, home: Path | None = None, program: str = "faildex") -> li
         except (OSError, ValueError, KeyError, TypeError):
             steps.append(Step("Antigravity", "absent", mcp, what="mcp"))
 
+    steps.append(_check_grok(home, rules))
     for agent, folder in (("Codex", ".codex"), ("Cursor", ".cursor")):
         if (home / folder).is_dir():
             steps += _check_hooks(agent, agent.lower(), home / folder / "hooks.json", program)

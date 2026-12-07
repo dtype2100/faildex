@@ -26,7 +26,7 @@ def test_link_wires_both_agents_and_is_idempotent(tmp_path):
     home = _home(tmp_path)
     rules = tmp_path / "rules.md"
     first = {s.agent: s.status for s in RULES(link(rules, home))}
-    assert first == {"Claude Code": "linked", "Antigravity": "linked"}
+    assert first == {"Claude Code": "linked", "Antigravity": "linked", "Grok": "skipped"}
     claude = (home / ".claude" / "CLAUDE.md").read_text()
     assert claude == f"@/somewhere/working-rules.md\n@{rules.resolve()}\n"
     agents = home / ".gemini/config/plugins/faildex-rules/rules/AGENTS.md"
@@ -54,7 +54,7 @@ def test_unlink_removes_only_what_link_added(tmp_path):
     rules = tmp_path / "rules.md"
     link(rules, home)
     steps = {s.agent: s.status for s in RULES(unlink(rules, home))}
-    assert steps == {"Claude Code": "removed", "Antigravity": "removed"}
+    assert steps == {"Claude Code": "removed", "Antigravity": "removed", "Grok": "absent"}
     # back as it was, with no line end at its end
     assert (home / ".claude" / "CLAUDE.md").read_text() == "@/somewhere/working-rules.md"
     assert not (home / ".gemini/config/plugins/faildex-rules").exists()
@@ -725,7 +725,7 @@ def test_link_writes_a_non_ascii_rules_path_and_rules_as_utf8(tmp_path):
     rules.parent.mkdir()
     rules.write_text(KOREAN, encoding="utf-8")
     first = {s.agent: s.status for s in RULES(link(rules, home))}
-    assert first == {"Claude Code": "linked", "Antigravity": "linked"}
+    assert first == {"Claude Code": "linked", "Antigravity": "linked", "Grok": "skipped"}
     claude = home / ".claude" / "CLAUDE.md"
     assert f"@{rules.resolve()}" in claude.read_text(encoding="utf-8").splitlines()
     # A symlink, or a copy where symlinks are not allowed: either way the rules read as UTF-8.
@@ -734,7 +734,7 @@ def test_link_writes_a_non_ascii_rules_path_and_rules_as_utf8(tmp_path):
     second = {s.agent: s.status for s in RULES(link(rules, home))}
     assert second["Claude Code"] == second["Antigravity"] == "already"
     steps = {s.agent: s.status for s in RULES(unlink(rules, home))}
-    assert steps == {"Claude Code": "removed", "Antigravity": "removed"}
+    assert steps == {"Claude Code": "removed", "Antigravity": "removed", "Grok": "absent"}
     assert rules.read_text(encoding="utf-8") == KOREAN
 
 
