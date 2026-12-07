@@ -272,3 +272,36 @@ def test_a_rules_folder_that_was_there_or_holds_more_stays(home, rules, monkeypa
     (home / ".grok" / "rules" / "mine.md").write_text("x\n")
     unlink(rules, home)
     assert (home / ".grok" / "rules" / "mine.md").exists()
+
+
+def test_copies_under_two_grok_homes_are_each_removable(home, rules, tmp_path, monkeypatch):
+    """GROK_HOME g1, then g2, both copies (no links): each is recorded, and --remove under
+    each grok home takes out its own (review r2 P2-4)."""
+    _no_links(monkeypatch)
+    g1, g2 = tmp_path / "g1", tmp_path / "g2"
+    g1.mkdir()
+    g2.mkdir()
+    monkeypatch.setenv("GROK_HOME", str(g1))
+    assert _grok(link(rules, home)).status == "copied"
+    monkeypatch.setenv("GROK_HOME", str(g2))
+    assert _grok(link(rules, home)).status == "copied"
+    paths = sorted(entry["path"] for entry in _record(home)["grok"])
+    assert paths == sorted([str(_target(g1)), str(_target(g2))])
+    assert _grok(link(rules, home)).status == "already"  # a second run keeps both
+    assert len(_record(home)["grok"]) == 2
+    monkeypatch.setenv("GROK_HOME", str(g1))
+    assert _grok(unlink(rules, home)).status == "removed"
+    assert not _target(g1).exists() and _target(g2).exists()
+    assert _record(home)["grok"]["path"] == str(_target(g2))
+    monkeypatch.setenv("GROK_HOME", str(g2))
+    assert _grok(unlink(rules, home)).status == "removed"
+    assert not _target(g2).exists()
+
+
+def test_a_damaged_entry_in_a_grok_list_is_refused(home, rules):
+    good = {"path": "/g/rules/faildex-rules.md", "mode": "link"}
+    (home / ".faildex-link.json").write_text(
+        json.dumps({"files": [], "dirs": [], "grok": [good, {"path": "/h", "mode": "copy"}]})
+    )
+    with pytest.raises(ValueError):
+        link(rules, home)

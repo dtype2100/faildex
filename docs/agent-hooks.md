@@ -175,7 +175,8 @@ Grok Build loads every `.md` file in `<grok home>/rules/` as a global rule, in e
 folder; the grok home is `$GROK_HOME`, else `~/.grok`. When that folder exists,
 `faildex link` makes `<grok home>/rules/faildex-rules.md` a symbolic link to the rules
 file (creating `rules/`); without a grok home it does nothing for Grok and says so, and
-keeps the record of what it made under another grok home while that is still there.
+keeps the record of what it made under another grok home while that is still there
+(one entry per grok home, so `--remove` under each takes out its own).
 Where no link can be made (Windows without the right to make one), it writes a copy and
 says so; the next `faildex link` refreshes the copy while it is as link wrote it, so
 newly approved rules reach Grok. A file of yours at that path, a link to another file,
