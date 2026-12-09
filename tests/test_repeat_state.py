@@ -25,6 +25,13 @@ KEY = repeat.sentence_key(SUMMARY)
 FINDING = rv.finding_key("핵심요약")
 
 
+@pytest.fixture(autouse=True)
+def _note_on(monkeypatch):
+    """These cases test the note and its ask step, off by default since intent-v3 F3
+    (test_corrections.py covers the default): turned on as `repeat_note` "ask" does."""
+    monkeypatch.setenv("FAILDEX_REPEAT_NOTE", "ask")
+
+
 class Killed(BaseException):
     pass
 

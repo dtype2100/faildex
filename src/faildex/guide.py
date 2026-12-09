@@ -156,6 +156,11 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         'faildex repeat confirm 69eec9466b6e9332 --text "putthesummaryfirst" --finding fedcba9876543210',
         "faildex repeat ignore 69eec9466b6e9332",
     ),
+    "corrections": (
+        "faildex corrections",
+        "faildex corrections --days 7",
+        "faildex corrections --patterns",
+    ),
 }
 
 

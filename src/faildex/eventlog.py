@@ -18,6 +18,9 @@ requirement-list events `asks_blocked`, `asks_caught` and `asks_escaped`, Stop e
 their own; `prompt_repeat` (an instruction sent again: the sentence key and counts, never
 the text); and a finding's `auto` mark.
 
+intent-v3 F3 adds `correction_candidate` (an instruction with a correction expression:
+its key and the ids of the patterns that matched, never the text). It makes no node.
+
 The graph never holds a finding's text: `finding_text` finds it here when it is shown.
 """
 
@@ -37,7 +40,7 @@ STOP_EVENTS = frozenset(
 # event_seq), but they name no gate and no project (contract v5.3 U).
 ASKS_STOP_EVENTS = frozenset({"asks_blocked", "asks_caught", "asks_escaped"})
 SESSION_EVENTS = STOP_EVENTS | ASKS_STOP_EVENTS | {"notice"}
-EVENTS = SESSION_EVENTS | {"gate_trusted", "review", "prompt_repeat"}
+EVENTS = SESSION_EVENTS | {"gate_trusted", "review", "prompt_repeat", "correction_candidate"}
 USER_GATE = "user:"  # a report gate's name in events and in the graph: user:<id>
 ASKS_REASONS = ("asks_missing", "asks_invalid", "asks_open", "asks_removed", "asks_silent")
 SEVERITIES = ("P0", "P1", "P2", "correction")  # highest first
@@ -48,6 +51,7 @@ _GATE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 _FINDING = re.compile(r"[0-9a-f]{16}")
 _PROJECT = re.compile(r"[0-9a-f]{12}")
 _ASK_ID = re.compile(r"R[0-9]{1,2}")
+_PATTERN_ID = re.compile(r"(ko|en)[0-9]{2}")  # corrections.PATTERNS
 _DRIVE = re.compile(r"[A-Za-z]:")
 _I64 = 1 << 63  # the store's integers are signed 64-bit
 
@@ -216,6 +220,13 @@ _FIELDS = {
         "seen": _count,
         "sessions": _count,
     },
+    "correction_candidate": {
+        "intent": lambda v: _text(v) and split_intent(v) is not None,
+        "key": lambda v: isinstance(v, str) and bool(_FINDING.fullmatch(v)),
+        "patterns": lambda v: isinstance(v, list) and bool(v) and all(
+            isinstance(p, str) and _PATTERN_ID.fullmatch(p) for p in v
+        ),
+    },
 }
 _REQUIRED = {
     "notice": ("tool_use_id",),
@@ -231,6 +242,7 @@ _REQUIRED = {
     "asks_caught": ("stop_seq",),
     "asks_escaped": ("reason", "stop_seq"),
     "prompt_repeat": ("intent", "key"),
+    "correction_candidate": ("intent", "key", "patterns"),
 }
 
 
@@ -355,6 +367,8 @@ def order_key(event: dict) -> tuple:
         return (2, event["ts"], "", "", 0, 0, event["event_id"])
     if name == "prompt_repeat":
         return (4, event["ts"], "", "", 0, 0, event["event_id"])
+    if name == "correction_candidate":
+        return (5, event["ts"], "", "", 0, 0, event["event_id"])
     return (3, event["intent_ts"], event["ts"], "", 0, 0, event["event_id"])
 
 
