@@ -729,8 +729,8 @@ def _report_init(path: Path) -> int:
     except OSError as err:
         print(t("err.prefix", message=t("gate.init.failed", path=path, error=err)))
         return 1
-    print(t("gate.report.made", path=path, id=rg.STARTER_ID))
-    print(t("gate.report.korean", id=rg.STARTER_ID))
+    print(t("gate.report.made", path=path, ids=", ".join(rg.STARTER_IDS)))
+    print(t("gate.report.korean", status=rg.STATUS_SUMMARY, ko=rg.LANG_KO))
     print()
     print(t("gate.report.next"))
     return 0
@@ -751,16 +751,30 @@ def _report_list(loaded, as_json: bool) -> int:
         return 0
     for gate in loaded.gates:
         print(f"{gate.id}  {t('gate.trust.' + gate.trust)}")
-        flags = f" ({', '.join(gate.flags)})" if gate.flags else ""
-        print("  " + t("gate.report.pattern", pattern=gate.pattern, flags=flags))
-        where = (
-            t("gate.report.head", chars=gate.head_chars)
-            if gate.scope == "head"
-            else t("gate.report.all", chars=f"{rg.ALL_CHARS:,}")
-        )
-        print("  " + t("gate.report.must." + gate.must, where=where, min=gate.min_chars))
+        if gate.template is not None:
+            print("  " + t("gate.report.template", template=gate.template))
+            print("  " + t("gate.report.template_min", min=gate.min_chars))
+        else:
+            flags = f" ({', '.join(gate.flags)})" if gate.flags else ""
+            print("  " + t("gate.report.pattern", pattern=gate.pattern, flags=flags))
+            where = (
+                t("gate.report.head", chars=gate.head_chars)
+                if gate.scope == "head"
+                else t("gate.report.all", chars=f"{rg.ALL_CHARS:,}")
+            )
+            print("  " + t("gate.report.must." + gate.must, where=where, min=gate.min_chars))
         print("  " + t("gate.report.message", message=gate.message))
+        if gate.shadow:
+            print("  " + t("gate.report.mode.shadow"))
+        if gate.sessions == "human":
+            env = ", ".join(gate.agent_env) or "-"
+            print("  " + t("gate.report.sessions.human", env=env))
     return 0
+
+
+def _checks(gate) -> str:
+    """What a report gate checks, for the trust line: its pattern or its template."""
+    return gate.pattern if gate.template is None else f"template {gate.template}"
 
 
 def report_trust(home: Path, gates: list, *, events: Path | None = None) -> list:
@@ -811,7 +825,7 @@ def _report_trust(home: Path, chosen: list, events: Path | None) -> int:
         return 1
     for gate in fresh:
         digest = rg.spec_hash(gate)[:12]
-        print(t("gate.report.trusted", id=gate.id, hash=digest, pattern=gate.pattern))
+        print(t("gate.report.trusted", id=gate.id, hash=digest, pattern=_checks(gate)))
     return 0
 
 
@@ -835,7 +849,12 @@ def _report_check(chosen: list, message_file: Path) -> int:
             line = t("gate.report.pass", id=gate.id)
         else:
             worst = 1
-            line = t("gate.report.fail", id=gate.id, message=result.reason)
+            if result.code:
+                line = t("gate.report.fail_code", id=gate.id, code=result.code, message=result.reason)
+            else:
+                line = t("gate.report.fail", id=gate.id, message=result.reason)
+            if gate.shadow:
+                line += " " + t("gate.report.shadow")
         if not gate.trusted:
             line += " " + t("gate.report.skipped", state=t("gate.trust." + gate.trust))
         print(line)

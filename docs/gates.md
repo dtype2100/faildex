@@ -457,7 +457,12 @@ project's gates block that Stop, the instruction goes on and they keep waiting, 
 the report it was last blocked on, so the same report after the question is let go as
 `unchanged`. A report gate's events are
 `gate_failed`, `gate_caught` and `gate_escaped` with `gate` `user:<id>`, `project` null,
-`origin` `user`, `sig` the gate's id and `sig_kind` `report`.
+`origin` `user`, `sig` the gate's id and `sig_kind` `report`. A report gate in `shadow`
+mode (the mode `gate init --report` writes) takes no part in the count: when it fails it
+only appends `gate_would_block` (the gate, a reason code such as `status_missing` or
+`not_korean`, the Stop's ids; never the report), and a gate with `sessions: "human"` is
+not run in `claude -p`, the Agent SDK, a session with a variable of its `agent_env` set,
+or an instruction that starts with one of `agent_prompt_prefixes`.
 
 ## Limits
 

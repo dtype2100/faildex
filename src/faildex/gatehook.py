@@ -229,7 +229,12 @@ def prompt_submit(
         if root is not None and root.resolve() != found:
             root = None
     listed = _listed(payload, home)
-    reports = bool(isinstance(prompt, str) and prompt and report_gates(home)[1])
+    by_agent = reports = False
+    if isinstance(prompt, str) and prompt:
+        module, found = report_gates(home)
+        if found:  # the agent prompt prefixes are read only when a report gate may need them
+            by_agent = _agent_prompt(payload, home)
+            reports = bool(_scoped(module, found, payload, by_agent))
     if root is None and not listed and not reports and not path.is_file():
         return ""  # no gates here, or nothing to tell this instruction by; nothing kept
     try:
@@ -243,6 +248,8 @@ def prompt_submit(
                 state = _bare(payload)  # report gates or a list, and no project gate
             if state is not None and listed:
                 state["asks"] = True
+            if state is not None and by_agent:
+                state["agent_prompt"] = True  # for the report gates' `sessions` at Stop
             if state is None and left:  # no instruction to check, but events to write
                 state = {"v": 1, "session_id": session, "prompt_id": None}
             if state is not None and left:
@@ -974,6 +981,30 @@ def report_gates(home: Path | None) -> tuple[object, list]:
     return module, found
 
 
+def _agent_prompt(payload: dict, home: Path | None) -> bool:
+    """Whether the instruction starts with one of `agent_prompt_prefixes` (another agent
+    wrote it); False when it cannot be told."""
+    module = report_module()
+    try:
+        return bool(module is not None and module.agent_prompt(payload.get("prompt"), home))
+    except Exception:  # noqa: BLE001 - a module without it, or a config it cannot read
+        return False
+
+
+def _scoped(module, found: list, payload: dict, by_agent: bool) -> list:
+    """The report gates of `found` this session is for (`sessions`, report gates v2): for
+    a gate limited to sessions a person directs, not a headless run, not a session marked
+    by one of its `agent_env` variables, not an instruction another agent wrote. A module
+    without `applies` (before v2) keeps them all."""
+    if module is None or not found or not hasattr(module, "applies"):
+        return found
+    try:
+        session = module.session_of(payload, agent_prompt=by_agent)
+        return [gate for gate in found if module.applies(gate, session)]
+    except Exception:  # noqa: BLE001 - a scope that cannot be told runs no gate it limits
+        return [gate for gate in found if getattr(gate, "sessions", "all") == "all"]
+
+
 def _report_hash(module, gate) -> str | None:
     try:
         value = module.trust_hash(gate)
@@ -1062,6 +1093,7 @@ def _answer_checks(
     `close_exempt`, when this Stop ends the instruction."""
     found = _Answer()
     module, report = report_gates(home)
+    report = _scoped(module, report, payload, bool(state.get("agent_prompt")))
     if not report and not state.get("asks") and not state.get("checks"):
         return found  # nothing of the answer to check: the transcript is not read
     message = last_message(payload)
@@ -1087,12 +1119,18 @@ def _answer_checks(
                 results = module.check(message, report, permission_mode=mode)
         except Exception:  # noqa: BLE001 - a module that cannot judge blocks nothing
             results = []
+        shadow = {gate.id for gate in report if getattr(gate, "mode", "enforce") == "shadow"}
         for result in results:
             name = f"user:{result.id}"
             if name not in hashes or getattr(result, "skipped", False):
                 continue
             if result.passed:
                 passed.add(name)
+                continue
+            if result.id in shadow:  # report gates v2: recorded, never blocked
+                code = getattr(result, "code", None)
+                write.raw("gate_would_block", gate=name, trust_sha256=hashes[name],
+                          reason=code if isinstance(code, str) else "no_match")  # fmt: skip
                 continue
             found.failing[name] = _Failing(
                 f"report gate `{result.id}` failed: {result.reason}",

@@ -297,7 +297,7 @@ faildex gate init --report
 faildex gate check --report --message-file answer.md
 faildex gate trust --report
 ```
-바뀌는 것: `gate init --report`는 `~/.faildex/report-gates.json`이 없으면 게이트 하나(`summary-first`: 한국어 보고가 핵심요약과 세 줄로 시작해야 함)로 만듭니다. `gate check --report`는 파일 글을 판정하고 아무것도 쓰지 않습니다. `gate trust --report`는 터미널에서 각 게이트의 명세 해시를 `~/.faildex/gate-trust.json`에 기록합니다. 신뢰한 보고문 게이트는 어느 폴더에서나 Stop 때 에이전트의 마지막 답을 검사하고, 실패하는 동안 게이트의 메시지와 함께 돌려보냅니다(사건에는 `user:<id>`로 남음). 답이 그대로 다시 오면 다음 Stop에서 놓아주고 escaped(`unchanged`)로 남깁니다. `min_chars`(300)보다 짧은 답, 계획 모드, 질문(1,000자 이하, 마지막 줄이 `?`로 끝남)은 판정하지 않습니다. 패턴은 답의 형식만 보고, 내용이 맞는지는 보지 않습니다.
+바뀌는 것: `gate init --report`는 `~/.faildex/report-gates.json`이 없으면 섀도 모드의 템플릿 게이트 둘로 만듭니다. `status-summary`는 1,500자 이상의 답이 40자 이하의 상태 줄, 핵심요약/Key summary 제목, 3줄로 시작하는지 보고, `lang-ko`는 300자 이상의 답에서 한글이 글자의 20% 이상인지 봅니다(코드 블록 제외). 둘 다 사람이 직접 지시한 세션만 검사합니다(`"sessions": "human"`: `claude -p`, Agent SDK, `FAILDEX_AGENT_DRIVEN`이 설정된 세션, `agent_prompt_prefixes`로 시작하는 지시는 제외). 섀도 모드의 게이트는 실패해도 막지 않고 `~/.faildex/events.jsonl`에 `gate_would_block`(게이트, 이유 코드, id만, 답 글은 없음)을 남깁니다. 막으려면 `"mode": "enforce"`로 바꿉니다. `gate check --report`는 파일 글을 판정하고 아무것도 쓰지 않습니다. `gate trust --report`는 터미널에서 각 게이트의 명세 해시를 `~/.faildex/gate-trust.json`에 기록합니다. `enforce` 모드로 신뢰한 보고문 게이트는 어느 폴더에서나 Stop 때 에이전트의 마지막 답을 검사하고, 실패하는 동안 게이트의 메시지와 함께 돌려보냅니다(사건에는 `user:<id>`로 남음). 답이 그대로 다시 오면 다음 Stop에서 놓아주고 escaped(`unchanged`)로 남깁니다. `min_chars`(300)보다 짧은 답, 계획 모드, 질문(1,000자 이하, 마지막 줄이 `?`로 끝남)은 판정하지 않습니다. 패턴은 답의 형식만 보고, 내용이 맞는지는 보지 않습니다.
 
 **3. 긴 지시의 요구를 지키게 하기**
 ```bash

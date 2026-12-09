@@ -16,7 +16,8 @@ Contract v5 adds (repeat-v2 contract, N): report gate events, the Stop events of
 named `user:<id>` with `project` null, `origin` "user" and `sig_kind` "report"; the
 requirement-list events `asks_blocked`, `asks_caught` and `asks_escaped`, Stop events of
 their own; `prompt_repeat` (an instruction sent again: the sentence key and counts, never
-the text); and a finding's `auto` mark.
+the text); and a finding's `auto` mark. Report gates v2 add `gate_would_block`: a report
+gate in shadow mode that failed (gate, reason code, Stop sequence; never the answer).
 
 The graph never holds a finding's text: `finding_text` finds it here when it is shown.
 """
@@ -36,9 +37,17 @@ STOP_EVENTS = frozenset(
 # The requirement-list check's Stop events: ordered with the gate events by (stop_seq,
 # event_seq), but they name no gate and no project (contract v5.3 U).
 ASKS_STOP_EVENTS = frozenset({"asks_blocked", "asks_caught", "asks_escaped"})
-SESSION_EVENTS = STOP_EVENTS | ASKS_STOP_EVENTS | {"notice"}
+# A report gate in shadow mode failed: what it would have blocked, never blocked. A Stop
+# event of a report gate (`user:<id>`, no project) with a reason code, never the answer.
+SHADOW_EVENTS = frozenset({"gate_would_block"})
+SESSION_EVENTS = STOP_EVENTS | ASKS_STOP_EVENTS | SHADOW_EVENTS | {"notice"}
 EVENTS = SESSION_EVENTS | {"gate_trusted", "review", "prompt_repeat"}
 USER_GATE = "user:"  # a report gate's name in events and in the graph: user:<id>
+# reportgate.REASON_CODES (not imported: reading the log needs no report gate module)
+WOULD_BLOCK_REASONS = (
+    "no_match", "forbidden_match", "status_missing", "summary_missing", "summary_short",
+    "not_korean",
+)  # fmt: skip
 ASKS_REASONS = ("asks_missing", "asks_invalid", "asks_open", "asks_removed", "asks_silent")
 SEVERITIES = ("P0", "P1", "P2", "correction")  # highest first
 
@@ -175,6 +184,7 @@ _FIELDS = {
     # report gate's block was pending; only a report gate (user:<id>) takes it.
     "gate_escaped": {"reason": lambda v: v in ("cap", "unchanged", "exempt")},
     "gate_flaky": {},
+    "gate_would_block": {"reason": lambda v: v in WOULD_BLOCK_REASONS},
     "gate_error": {"kind": _text},
     "gate_changed": {"blocked": lambda v: isinstance(v, bool)},
     "gate_trusted": {
@@ -223,6 +233,7 @@ _REQUIRED = {
     "gate_caught": ("project", "gate", "stop_seq"),
     "gate_escaped": ("project", "gate", "stop_seq"),
     "gate_flaky": ("project", "gate"),
+    "gate_would_block": ("gate", "reason", "stop_seq"),
     "gate_error": ("project", "gate"),
     "gate_changed": ("project", "gate"),
     "gate_trusted": ("project", "gate"),
@@ -270,7 +281,7 @@ def clean(obj: object) -> dict | None:
     checks = dict(_COMMON)
     if name in SESSION_EVENTS:
         checks |= _SESSION
-    if name in STOP_EVENTS or name == "gate_trusted":
+    if name in STOP_EVENTS or name in SHADOW_EVENTS or name == "gate_trusted":
         checks |= _GATE
     checks |= _FIELDS[name]
     event = {key: obj[key] for key, check in checks.items() if key in obj and check(obj[key])}
@@ -294,6 +305,10 @@ def clean(obj: object) -> dict | None:
             event["project"] = None
         elif event.get("project") is None or event.get("reason") == "exempt":
             return None
+    if name in SHADOW_EVENTS:
+        if not event.get("gate", "").startswith(USER_GATE):
+            return None  # only a report gate has a shadow mode
+        event["project"] = None
     if not all(key in event for key in _REQUIRED[name]):
         return None
     if name == "gate_caught":
@@ -346,7 +361,7 @@ def order_key(event: dict) -> tuple:
     `(ts, event_id)`, reviews by `(intent_ts, ts, event_id)`. Events of different kinds
     are never compared for a state, so their relative order only has to be fixed."""
     name = event["event"]
-    if name in STOP_EVENTS or name in ASKS_STOP_EVENTS:
+    if name in STOP_EVENTS or name in ASKS_STOP_EVENTS or name in SHADOW_EVENTS:
         group = (0, event["agent"], event["session_id"], event["prompt_id"])
         return (*group, event.get("stop_seq", 0), event.get("event_seq", 0), event["event_id"])
     if name == "notice":
