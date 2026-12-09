@@ -40,9 +40,13 @@ blocks. When it fails, the Stop hook appends a `gate_would_block` event to
 `~/.faildex/events.jsonl`: the gate (`user:<id>`), its trust hash, a reason code
 (`status_missing`, `summary_missing`, `summary_short`, `not_korean`, or `no_match` and
 `forbidden_match` for a pattern), the session and instruction ids, the Stop's sequence
-and the time. It never holds the answer's words. Count them to see how often a gate
-would have blocked before you set `"mode": "enforce"` (the default when `mode` is not
-written, so a gate written before shadow mode existed keeps blocking).
+and the time. It never holds the answer's words. A gate is recorded once for each
+instruction: when another check blocks and the agent answers again, the next Stops of
+that instruction add nothing for it. `faildex gate list --report` counts them for each
+gate (once per session, instruction and gate, so a log written before this rule counts
+the same), with the reason codes and the first and last time; `--json` gives the same as
+`would_block`. Read them before you set `"mode": "enforce"` (the default when `mode` is
+not written, so a gate written before shadow mode existed keeps blocking).
 
 ## The starter file
 
@@ -73,17 +77,25 @@ is there already:
 A gate with `template` in place of `pattern` runs a built-in check:
 
 - **`status-summary`** (answers of 1,500 characters or more): among the first four lines
-  that are not blank, one holds a heading of `headings` (default `핵심요약`, `핵심 요약`,
-  `Key summary`; white space and case aside); the line before it, Markdown marks (`#`,
-  `*`, `>`, `_`, `` ` ``) aside, is a status line of 1 to `status_chars` characters
-  (default 40, at most 200), such as `완료했습니다.` or `**미완료: 테스트 1개 실패**`; and
-  the three lines after it that are not blank are neither a Markdown heading nor a table
-  line. Reason codes: `status_missing` (the heading is the first line, or the line before
-  it is longer than `status_chars`), `summary_missing` (no heading in the first four
-  lines), `summary_short` (fewer than three summary lines before a heading or table).
+  that are not blank, one is a heading line: Markdown marks (`#`, `*`, `>`, `_`, `` ` ``)
+  aside, it starts with one of `headings` (default `핵심요약`, `핵심 요약`, `Key summary`;
+  white space and case aside) and at most 20 more characters follow, such as `(3줄)` or
+  `:` (a sentence that names the summary, such as "The key summary is below", is not a
+  heading). The line before it is a status line of 1 to `status_chars` characters, marks
+  aside (default 40, at most 200), such as `완료했습니다.` or `**미완료: 테스트 1개 실패**`;
+  a Markdown heading (a title such as `# F1 보고서`), a thematic break (`---`) or a table
+  line is not one. The three lines after it that are not blank are neither a Markdown
+  heading nor a table line; they need not be list items. Reason codes: `status_missing`
+  (the heading is the first line, or the line before it is not a status line),
+  `summary_missing` (no heading line in the first four lines), `summary_short` (fewer
+  than three summary lines before a heading or table).
 - **`lang-ko`** (answers of 300 characters or more): fails (`not_korean`) when Hangul is
-  less than 20% of the letters, fenced code blocks (```` ``` ```` or `~~~`) and
-  `inline code` aside. An answer with no letter left passes.
+  less than 20% of the letters, code aside: fenced code blocks (```` ``` ```` or `~~~`),
+  indented code lines (4 spaces or a tab first, no Hangul, not a list item), `inline
+  code`, and paths, URLs and identifiers written without backticks (letters and digits
+  joined by `/`, `\`, `.`, `_`, `:`, `=` or `@`, such as `src/faildex/gate.py:12`,
+  `session_id` or `KEY=value`). An answer with no letter left passes. English words
+  with no such mark (`main`, `PR`, `hook`) still count as English.
 
 `min_chars` and `message` may be written to replace the template's defaults; `pattern`,
 `flags`, `scope`, `head_chars` and `must` may not be written with a template.
@@ -121,7 +133,7 @@ checks every session. What a hook can tell, and what it cannot:
 
 | Session | Told by | Detected |
 |---|---|---|
-| `claude -p` (headless) | `CLAUDE_CODE_ENTRYPOINT` is `sdk-cli` in Claude Code's environment, which the hook inherits | yes |
+| `claude -p` (headless) | `CLAUDE_CODE_ENTRYPOINT` is `sdk-cli` in Claude Code's environment, which the hook inherits; also when `claude -p` is started from a session's Bash tool, whose environment holds `cli` (Claude Code 2.1.337 sets the value, it does not keep the inherited one) | yes |
 | Agent SDK | `CLAUDE_CODE_ENTRYPOINT` `sdk-ts` or `sdk-py` (any value starting with `sdk`) | yes |
 | Terminal, desktop app, IDE | `cli`, `claude-desktop`, `claude-vscode`, ...: judged | yes (as a person) |
 | An instruction another agent wrote | it starts with one of `agent_prompt_prefixes` in `~/.faildex/config.json` (read at `UserPromptSubmit`, kept for the instruction's Stops) | only with a prefix you configure |
@@ -137,6 +149,11 @@ variables in every pane, so they do not tell a person from an agent: herdr sets
 included; Orca sets `ORCA_PANE_KEY`, `ORCA_TAB_ID`, `ORCA_WORKTREE_ID`, and
 `ORCA_AGENT_LAUNCH_TOKEN` for any agent it launches. Put one of them in `agent_env` only
 when every session under it is agent-driven.
+
+Claude Code also gives its hooks `CLAUDE_CODE_SESSION_ATTENDED` (`0` in `claude -p`, `1`
+in an interactive session, as seen in version 2.1.337) and `CLAUDE_CODE_CHILD_SESSION`
+(`1` in both). Neither is documented, so faildex does not read them; the second does not
+tell the two apart anyway.
 
 Each gate has these keys. Any other key, a repeated `id`, or one bad value makes the
 whole file invalid: then no report gate is checked, and `faildex gate list --report` says
@@ -184,11 +201,17 @@ that runs commands as you can also edit the file.
 ```bash
 faildex gate init --report
 faildex gate list --report
+faildex gate list --report --json
 faildex gate check --report --message-file answer.md
 faildex gate trust --report
 ```
 
-None of them needs a git repository. `--json` lists the gates as JSON.
+None of them needs a git repository. `--json` lists the gates as JSON: each gate's spec
+(the definition its hash is made of, v2 defaults left out), `spec_sha256`, `trust`, for a
+template gate `effective` (every value it runs with, defaults included: `min_chars`,
+`mode`, `sessions`, `agent_env`, and `headings` and `status_chars` or `ko_share`), and
+`would_block` (`instructions`, `reasons`, `first`, `last`, read from
+`~/.faildex/events.jsonl`).
 
 ## Limits
 
@@ -210,6 +233,12 @@ None of them needs a git repository. `--json` lists the gates as JSON.
   status line says done or not done, only that a short line comes first. An answer that opens
   with a long sentence before the summary, or with the summary heading itself, fails it,
   and many agents write that way: in shadow mode it may record far more often than you
-  would have corrected. Read the `gate_would_block` counts before you enforce it.
+  would have corrected. Replayed over 30 days of one user's transcripts (answers cut to
+  their first 500 and last 400 characters), it caught all 5 of the 5 format corrections
+  on answers of 1,500 characters or more, and the two starter gates would have recorded
+  about 310 instructions with `claude -p`, relayed instructions and agent-driven panes
+  left out (about 480 with only `claude -p` left out): most long answers did not open
+  with a status line and a summary. Read the `gate_would_block` counts before you
+  enforce it.
 - `gate_would_block` events stay in the event log; `faildex ingest` does not load them
   into the graph.

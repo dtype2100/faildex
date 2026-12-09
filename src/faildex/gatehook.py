@@ -231,10 +231,10 @@ def prompt_submit(
     listed = _listed(payload, home)
     by_agent = reports = False
     if isinstance(prompt, str) and prompt:
-        module, found = report_gates(home)
-        if found:  # the agent prompt prefixes are read only when a report gate may need them
+        module, user_gates = report_gates(home)
+        if user_gates:  # the agent prompt prefixes are read only when a report gate may need them
             by_agent = _agent_prompt(payload, home)
-            reports = bool(_scoped(module, found, payload, by_agent))
+            reports = bool(_scoped(module, user_gates, payload, by_agent))
     if root is None and not listed and not reports and not path.is_file():
         return ""  # no gates here, or nothing to tell this instruction by; nothing kept
     try:
@@ -1128,6 +1128,10 @@ def _answer_checks(
                 passed.add(name)
                 continue
             if result.id in shadow:  # report gates v2: recorded, never blocked
+                recorded = state.setdefault("would_block", [])
+                if name in recorded:
+                    continue  # once for each instruction, however many Stops it has
+                recorded.append(name)
                 code = getattr(result, "code", None)
                 write.raw("gate_would_block", gate=name, trust_sha256=hashes[name],
                           reason=code if isinstance(code, str) else "no_match")  # fmt: skip

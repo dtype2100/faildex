@@ -86,6 +86,7 @@ MAX_HEADING = 40
 STATUS_CHARS = 40  # the status line before the heading has at most this many characters
 MAX_STATUS_CHARS = 200
 FIRST_LINES = 4  # the heading is one of the first this many lines that are not blank
+HEADING_EXTRA = 20  # a heading line may go on for this many characters after the heading
 SUMMARY_LINES = 3
 KO_SHARE = 0.2  # lang-ko fails below this share of Hangul among the letters
 MODES = ("enforce", "shadow")
@@ -205,6 +206,26 @@ class ReportGate:
             found["sessions"] = self.sessions
         if tuple(sorted(self.agent_env)) != tuple(sorted(DEFAULT_AGENT_ENV)):
             found["agent_env"] = sorted(self.agent_env)
+        return found
+
+    def effective(self) -> dict:
+        """The values a template gate runs with, defaults included (`spec` leaves the v2
+        defaults out to keep the hash of gates written before v2); {} for a pattern gate,
+        whose spec already has them all."""
+        if self.template is None:
+            return {}
+        found = {
+            "template": self.template,
+            "min_chars": self.min_chars,
+            "mode": self.mode,
+            "sessions": self.sessions,
+            "agent_env": sorted(self.agent_env),
+        }
+        if self.template == STATUS_SUMMARY:
+            found["headings"] = list(self.headings)
+            found["status_chars"] = self.status_chars
+        else:
+            found["ko_share"] = KO_SHARE
         return found
 
 
@@ -590,10 +611,10 @@ def agent_prompt(prompt: object, home: Path | None = None) -> bool:
     `agent_prompt_prefixes` of `home`/.faildex/config.json: another agent wrote it."""
     if not isinstance(prompt, str):
         return False
+    from faildex.loop import matches
     from faildex.repeat import agent_prefixes
 
-    start = prompt.lstrip()
-    return any(prefix and start.startswith(prefix) for prefix in agent_prefixes(home))
+    return matches(prompt, agent_prefixes(home))
 
 
 def applies(gate: ReportGate, session: Session | None) -> bool:
@@ -613,8 +634,11 @@ def applies(gate: ReportGate, session: Session | None) -> bool:
 # The templates ------------------------------------------------------------------------------
 
 _MD_HEADING = re.compile(r"#{1,6}(?:\s|$)")
+_BREAK = re.compile(r"(?:[-*_][^\S\n]*){3,}")  # a thematic break: ---, * * *, ___
 _FENCE_OPEN = re.compile(r"`{3,}|~{3,}")  # at the start of a line, indent aside
 _INLINE_CODE = re.compile(r"`[^`\n]*`")
+_MARKS = "#*>_` \t"  # Markdown marks around a heading or a status line
+_HEADING_TAIL = "*_`:：.-—–"  # what may close a heading line: "핵심요약:", "**Key summary**"
 
 
 def _norm(text: str) -> str:
@@ -626,19 +650,41 @@ def _structured(message: str) -> bool:
     return message.lstrip("\ufeff \t\r\n").startswith(("{", "["))
 
 
+def _heading_line(line: str, keys: list[str]) -> bool:
+    """Whether the line is a summary heading: Markdown marks aside, it starts with one of
+    the headings, and at most HEADING_EXTRA characters (such as "(3줄)") follow it, so a
+    sentence that names or starts with the heading is not one."""
+    core = _norm(line.lstrip(_MARKS))
+    for key in keys:
+        if core.startswith(key):
+            rest = core[len(key) :].strip(_HEADING_TAIL)
+            if len(rest) <= HEADING_EXTRA:
+                return True
+    return False
+
+
+def _status_line(line: str, limit: int) -> bool:
+    """Whether the line before the heading is a status line: not a Markdown heading (a
+    document title such as "# F1 보고서"), a thematic break or a table line, and of 1 to
+    `limit` characters once the Markdown marks are taken off."""
+    if _MD_HEADING.match(line) or _BREAK.fullmatch(line) or line.startswith("|"):
+        return False
+    status = line.strip(_MARKS)
+    return 0 < len(status) <= limit
+
+
 def status_summary(message: str, gate: ReportGate) -> str | None:
     """None when the answer opens as the template asks, else the reason code. Among the
-    first FIRST_LINES lines that are not blank, a line holds one of the headings (white
-    space and case aside); the line before it, Markdown marks (#, *, >, _, `) aside, has
-    1 to `status_chars` characters; and the SUMMARY_LINES lines after it that are not
-    blank are neither a Markdown heading nor a table line."""
+    first FIRST_LINES lines that are not blank, a line is a summary heading
+    (`_heading_line`); the line before it is a status line (`_status_line`, at most
+    `status_chars` characters); and the SUMMARY_LINES lines after it that are not blank
+    are neither a Markdown heading nor a table line."""
     lines = [line.strip() for line in message[:ALL_CHARS].splitlines() if line.strip()]
     keys = [_norm(heading) for heading in gate.headings]
     for index, line in enumerate(lines[:FIRST_LINES]):
-        if not any(key in _norm(line) for key in keys):
+        if not _heading_line(line, keys):
             continue
-        status = lines[index - 1].strip("#*>_` \t") if index else ""
-        if not status or len(status) > gate.status_chars:
+        if not index or not _status_line(lines[index - 1], gate.status_chars):
             return STATUS_MISSING
         after = lines[index + 1 : index + 1 + SUMMARY_LINES]
         good = [a for a in after if not _MD_HEADING.match(a) and not a.startswith("|")]
@@ -667,15 +713,40 @@ def _prose(text: str) -> str:
     return "\n".join(kept)
 
 
+# A path, a URL or an identifier written without backticks: letters and digits joined by
+# '/', '\\', '.', '_', ':', '=' or '@' (src/a.py, session_id, KEY=value, https://...). It
+# starts only where such a run starts, so it reads the answer once.
+_CODE_WORD = re.compile(
+    r"(?<![A-Za-z0-9~+\-])[A-Za-z0-9~+\-]*(?:[/\\._:=@]+[A-Za-z0-9~+\-]+)+"
+)
+_LIST_ITEM = re.compile(r"(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
+
+
+def _hangul(char: str) -> bool:
+    return "\uac00" <= char <= "\ud7a3" or "\u1100" <= char <= "\u11ff" or "\u3130" <= char <= "\u318f"
+
+
+def _indented_code(line: str) -> bool:
+    """A line of an indented code block: 4 spaces or a tab first, no Hangul, and not a
+    list item (a nested item of a list is prose)."""
+    if not line.startswith(("    ", "\t")):
+        return False
+    body = line.strip()
+    return bool(body) and not _LIST_ITEM.match(body) and not any(_hangul(c) for c in body)
+
+
 def korean_share(message: str) -> float:
-    """The share of Hangul among the letters of the answer, code blocks (``` or ~~~
-    fences, and `inline code`) aside; 1.0 when no letter is left."""
-    text = _INLINE_CODE.sub("", _prose(message[:ALL_CHARS]))
+    """The share of Hangul among the letters of the answer, code aside: fenced blocks
+    (``` or ~~~), indented code lines (`_indented_code`), `inline code`, and paths, URLs
+    and identifiers written without backticks (`_CODE_WORD`); 1.0 when no letter is left."""
+    prose = _prose(message[:ALL_CHARS]).split("\n")
+    text = "\n".join(line for line in prose if not _indented_code(line))
+    text = _CODE_WORD.sub(" ", _INLINE_CODE.sub("", text))
     letters = hangul = 0
     for char in text:
         if char.isalpha():
             letters += 1
-            if "\uac00" <= char <= "\ud7a3" or "\u1100" <= char <= "\u11ff" or "\u3130" <= char <= "\u318f":
+            if _hangul(char):
                 hangul += 1
     return hangul / letters if letters else 1.0
 

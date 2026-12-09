@@ -355,6 +355,31 @@ def _read_into(path: str | Path, found: dict) -> None:
                 continue
 
 
+def would_block(events: Iterable[dict]) -> dict[str, dict]:
+    """For each report gate (`user:<id>`), how many instructions its shadow mode would have
+    blocked: `gate_would_block` events counted once per (session, instruction, gate),
+    the first one's reason code counted in `reasons`, and the first and last times. A
+    log written before the hook recorded each instruction once counts the same."""
+    found: dict[str, dict] = {}
+    seen: set[tuple] = set()
+    for event in ordered(e for e in events if e.get("event") == "gate_would_block"):
+        key = (event["agent"], event["session_id"], event["prompt_id"], event["gate"])
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = found.setdefault(
+            event["gate"], {"instructions": 0, "reasons": {}, "first": None, "last": None}
+        )
+        entry["instructions"] += 1
+        entry["reasons"][event["reason"]] = entry["reasons"].get(event["reason"], 0) + 1
+        ts = event["ts"]
+        entry["first"] = ts if entry["first"] is None else min(entry["first"], ts)
+        entry["last"] = ts if entry["last"] is None else max(entry["last"], ts)
+    for entry in found.values():
+        entry["reasons"] = dict(sorted(entry["reasons"].items()))
+    return found
+
+
 def order_key(event: dict) -> tuple:
     """A total order of events that only uses what is in them (contract section 1). Stop
     events sort by `(stop_seq, event_seq)` inside their instruction and gate, trusts by
