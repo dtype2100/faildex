@@ -639,6 +639,7 @@ _FENCE_OPEN = re.compile(r"`{3,}|~{3,}")  # at the start of a line, indent aside
 _INLINE_CODE = re.compile(r"`[^`\n]*`")
 _MARKS = "#*>_` \t"  # Markdown marks around a heading or a status line
 _HEADING_TAIL = "*_`:：.-—–"  # what may close a heading line: "핵심요약:", "**Key summary**"
+_SECTION_NO = re.compile(r"(?:\d{1,2}|[IVX]{1,4})[.)]\s*")  # "### 1. 핵심요약", "## II) Key summary"
 
 
 def _norm(text: str) -> str:
@@ -651,10 +652,15 @@ def _structured(message: str) -> bool:
 
 
 def _heading_line(line: str, keys: list[str]) -> bool:
-    """Whether the line is a summary heading: Markdown marks aside, it starts with one of
-    the headings, and at most HEADING_EXTRA characters (such as "(3줄)") follow it, so a
-    sentence that names or starts with the heading is not one."""
-    core = _norm(line.lstrip(_MARKS))
+    """Whether the line is a summary heading: Markdown marks and a section number
+    (`_SECTION_NO`) aside, it starts with one of the headings, and at most HEADING_EXTRA
+    characters (such as "(3줄)") follow it, so a sentence that names or starts with the
+    heading is not one."""
+    text = line.lstrip(_MARKS)
+    numbered = _SECTION_NO.match(text)
+    if numbered:
+        text = text[numbered.end() :].lstrip(_MARKS)
+    core = _norm(text)
     for key in keys:
         if core.startswith(key):
             rest = core[len(key) :].strip(_HEADING_TAIL)
@@ -715,9 +721,11 @@ def _prose(text: str) -> str:
 
 # A path, a URL or an identifier written without backticks: letters and digits joined by
 # '/', '\\', '.', '_', ':', '=' or '@' (src/a.py, session_id, KEY=value, https://...). It
-# starts only where such a run starts, so it reads the answer once.
+# starts only where such a run starts (no letter, digit or separator before it), so a long
+# run of separators alone ('.' * n after a Hangul letter) is tried once, not once per
+# character: it reads the answer once.
 _CODE_WORD = re.compile(
-    r"(?<![A-Za-z0-9~+\-])[A-Za-z0-9~+\-]*(?:[/\\._:=@]+[A-Za-z0-9~+\-]+)+"
+    r"(?<![A-Za-z0-9~+\-/\\._:=@])[A-Za-z0-9~+\-]*(?:[/\\._:=@]+[A-Za-z0-9~+\-]+)+"
 )
 _LIST_ITEM = re.compile(r"(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
 

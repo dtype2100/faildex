@@ -65,6 +65,9 @@ def test_status_then_summary_and_three_lines_passes():
         "작업을 마쳤고 핵심요약은 아래에 적었습니다.\n완료.\n## 핵심요약\n- a\n- b\n- c",
         "핵심요약은 아래 세 줄로 정리했고 자세한 내용은 표에 있습니다.\n완료.\n## 핵심요약 (3줄)\n- a\n- b\n- c",
         "Merged.\nPR #12 is on main.\n### 핵심요약\n1. a\n2. b\n3. c",
+        "완료.\n### 1. 핵심요약\n- a\n- b\n- c",  # a numbered section heading
+        "Done.\n**2) Key summary**\n- a\n- b\n- c",
+        "완료.\n## I. 핵심요약\n- a\n- b\n- c",
     ],
 )
 def test_status_summary_variants_that_pass(head):
@@ -97,6 +100,11 @@ def test_status_summary_variants_that_pass(head):
             rg.SUMMARY_MISSING,
         ),  # the heading is past the first four lines
         ("완료했습니다.\n아래에 정리했습니다.", rg.SUMMARY_MISSING),
+        (
+            "완료.\n1. 핵심요약은 표에 있고 나머지는 아래 작업 내용에 적었습니다.\n- a\n- b\n- c",
+            rg.SUMMARY_MISSING,
+        ),  # a numbered sentence that starts with the heading is no heading
+        ("완료.\n12345. 핵심요약\n- a\n- b\n- c", rg.SUMMARY_MISSING),  # no section number
         ("완료.\n핵심요약\n1. a\n2. b\n## 작업내용", rg.SUMMARY_SHORT),  # two lines, then a heading
         (
             "완료.\n핵심요약\n1. a\n| 표 | 값 |\n2. b",
@@ -639,9 +647,15 @@ def test_trust_names_the_template(capsys, monkeypatch, tmp_path):
         "a." * 500_000 + "x",
         "    abc def\n" * 80_000,
         "핵심요약 " * 200_000,
+        "가" + "." * 1_000_000,
+        "가" + "=" * 1_000_000,
+        "가" + ":" * 1_000_000,
+        "가 " + "/\\._:=@" * 125_000,
+        "가" + "-" * 1_000_000 + ".",
     ],
     ids=["backticks", "fences", "tildes", "mixed", "blank lines", "letters", "slashes",
-         "dots", "indented", "headings"],
+         "dots", "indented", "headings", "dot run", "equals run", "colon run",
+         "separator mix", "dash run"],
 )
 def test_the_templates_read_a_1mb_answer_in_linear_time(answer):
     import time
