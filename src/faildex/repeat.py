@@ -9,10 +9,13 @@ key, the instruction's id, the conversation, the time and the project go in
 `~/.faildex/prompt-keys.jsonl`, one line each: never the words.
 
 Observed (automatic): an instruction whose key the index holds for another instruction.
-The hook writes one `prompt_repeat` event (key and counts, no words) and prints a note
-the agent reads before it answers. Once the request has come in 3 or more instructions
-over 2 or more conversations, the note asks the agent to ask the person, once, whether it
-is a correction.
+The hook writes one `prompt_repeat` event (key and counts, no words). Since intent-v3 F3
+it tells the agent nothing by default: the exact match caught none of 15 repeated
+corrections (they come back reworded; corrections.py looks for those), and the ask step
+worked 1 time in 4. With `repeat_note` "note" (`~/.faildex/config.json`, or
+FAILDEX_REPEAT_NOTE) it prints a note the agent reads before it answers; with "ask", once
+the request has come in 3 or more instructions over 2 or more conversations, the note
+also asks the agent to ask the person, once, whether it is a correction.
 
 Confirmed (by the person, through the agent): `faildex repeat confirm KEY --text WORDS`
 checks that WORDS give KEY once made normal (the index keeps no words, and no log is read
@@ -72,6 +75,7 @@ CLI_WAIT = 10.0  # how long a command waits for repeat.lock
 MIN_CHARS, MAX_CHARS = 2, 200
 ASK_INSTRUCTIONS = 3
 ASK_SESSIONS = 2
+NOTE_LEVELS = ("off", "note", "ask")
 SHOWN = 40
 CONFIRMED_BY = "faildex:repeat-confirm"
 TEMP_ROOTS = ("/tmp", "/private/tmp", "/var/folders")
@@ -236,13 +240,30 @@ def _write_settings(home: Path | None, data: dict) -> None:
 # What is left out ---------------------------------------------------------------------------
 
 
-def agent_prefixes(home: Path | None = None) -> tuple[str, ...]:
-    """`agent_prompt_prefixes` of `.faildex/config.json` in `home`: no other file is read."""
+def user_config(home: Path | None = None) -> dict:
+    """`.faildex/config.json` in `home`; {} when it is missing or not a JSON object."""
     try:
         data = read_small_json(faildex_home(home) / "config.json")
     except (OSError, ValueError, RecursionError):
-        return ()
-    listed = data.get("agent_prompt_prefixes") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def note_level(home: Path | None = None) -> str:
+    """What the agent is told of a repeated request (intent-v3 F3): "off" (the default:
+    nothing; the index and the events are kept as before), "note" (the note) or "ask"
+    (the note and, past ASK_INSTRUCTIONS over ASK_SESSIONS, the ask-the-user step).
+    FAILDEX_REPEAT_NOTE, then `repeat_note` of `.faildex/config.json`; any other value
+    counts as unset."""
+    for value in (os.environ.get("FAILDEX_REPEAT_NOTE"), user_config(home).get("repeat_note")):
+        if value in NOTE_LEVELS:
+            return value
+    return "off"
+
+
+def agent_prefixes(home: Path | None = None) -> tuple[str, ...]:
+    """`agent_prompt_prefixes` of `.faildex/config.json` in `home`: no other file is read."""
+    listed = user_config(home).get("agent_prompt_prefixes")
     if not isinstance(listed, list):
         return ()
     return tuple(sorted({p for p in listed if isinstance(p, str) and p}))
@@ -861,10 +882,14 @@ def _on_prompt(payload: dict, home: Path | None, events: Path | None, deadline: 
     _commit(home, waiting + ([mine] if mine else []), events, deadline)
     if key is None or seen.present or not seen.rows:
         return ""
+    level = note_level(home)
+    if level == "off":
+        return ""  # recorded above; the model is told nothing (intent-v3 F3)
     sessions = {row.get("session") for row in seen.rows.values()} | {session}
     finding = found["confirmed"].get(key)
     ask = (
-        finding is None
+        level == "ask"
+        and finding is None
         and len(seen.rows) + 1 >= ASK_INSTRUCTIONS
         and len(sessions) >= ASK_SESSIONS
     )

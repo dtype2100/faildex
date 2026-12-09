@@ -76,6 +76,7 @@ PATH_OPTIONS = {
     "review": {"events"},
     "findings": {"events", "store"},
     "repeat": {"events"},
+    "corrections": {"events"},
 }
 
 

@@ -24,7 +24,7 @@ The requirement-list events (`asks_blocked`, `asks_caught`, `asks_escaped`) are 
 events of the built-in gate `builtin:asks`: they make its gate failures as `gate_failed`,
 `gate_caught` and `gate_escaped` make a gate's, the reason a block gave as the signature
 (kind `asks`). A report gate's events carry `project` null and make the gate `user:<id>`.
-`prompt_repeat` makes no node.
+`prompt_repeat` and `correction_candidate` make no node.
 
 Only failures make nodes: an instruction gets an Intent only with a failed call, a
 `gate_failed` or a `review`. A gate that only passed, a review without findings and an

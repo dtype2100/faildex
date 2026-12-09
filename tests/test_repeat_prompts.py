@@ -18,6 +18,13 @@ from faildex import review as rv
 SUMMARY = "핵심 요약."  # the same sentence as "핵심요약" once normalized
 
 
+@pytest.fixture(autouse=True)
+def _note_on(monkeypatch):
+    """These cases test the note and its ask step, off by default since intent-v3 F3
+    (test_corrections.py covers the default): turned on as `repeat_note` "ask" does."""
+    monkeypatch.setenv("FAILDEX_REPEAT_NOTE", "ask")
+
+
 @pytest.fixture
 def work(tmp_path):
     folder = tmp_path / "work"

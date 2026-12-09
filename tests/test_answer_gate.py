@@ -547,6 +547,7 @@ def test_outside_a_repository_all_three_work_through_the_cli(work, report, monke
     from gatekit import hook
 
     monkeypatch.chdir(work)
+    monkeypatch.setenv("FAILDEX_REPEAT_NOTE", "note")  # off by default (intent-v3 F3)
 
     def ups_cli(prompt_id, text):
         data = {"session_id": SESSION, "prompt_id": prompt_id, "hook_event_name": "UserPromptSubmit",

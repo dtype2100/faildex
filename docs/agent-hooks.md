@@ -197,7 +197,7 @@ project; a grok home inside such a checkout is not read for rules.
 Gates (see [gates.md](gates.md)) use two more Claude Code hook events. `faildex link`
 adds them to `~/.claude/settings.json`, so the gates run in every project (in a project
 without a gate file the project gates check nothing, but the same hooks still run the
-repeated-request note, the report gates and the requirement lists), with the timeouts
+repeat index, the correction candidates, the report gates and the requirement lists), with the timeouts
 below.
 `faildex link --no-gates` leaves them out, takes out the ones link wrote and is
 remembered in `~/.faildex-link.json`, so a later `faildex link` keeps them out until

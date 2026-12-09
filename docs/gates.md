@@ -360,14 +360,19 @@ blanks, with `<`, `[` or `/` (system lines, slash commands) or with one of the
 `~/.faildex/repeat.json`. `FAILDEX_REPEAT=0` turns it off.
 
 When another instruction has the same key, the hook writes a `prompt_repeat` event (the
-key, how many earlier instructions, how many conversations) and tells the agent:
+key, how many earlier instructions, how many conversations). By default it tells the
+agent nothing more: in the author's own logs the exact match caught none of 15 repeated
+corrections (they come back reworded; [correction candidates](#correction-candidates)
+look for those), and the ask step below worked 1 time in 4. `"repeat_note": "note"` in
+`~/.faildex/config.json` (or `FAILDEX_REPEAT_NOTE=note`) brings the note back:
 
 ```text
 [faildex repeat] The user has sent this same request in 1 earlier instruction(s): "핵심요약". If it corrects how you answered before, apply it now and in later answers without being asked. If it is a routine request, ignore this note.
 ```
 
-Once the request has come in 3 or more instructions over 2 or more conversations, the
-note also asks the agent to ask you, once, whether to record it as a correction, and
+With `"repeat_note": "ask"`, once the request has come in 3 or more instructions over 2
+or more conversations, the note also asks the agent to ask you, once, whether to record
+it as a correction, and
 gives it the commands, words included and single-quoted for the shell, so a backtick
 or `$` in them runs nothing: `faildex repeat confirm KEY --text '핵심요약'`. If
 you agree, the agent runs it: faildex makes `--text` normal again and records nothing
@@ -408,6 +413,35 @@ two or more instructions, with their words on the screen only. It does not take
 `--scenario`, `--json` or `--store`, and refuses them (exit code 2). When the request
 holds a backtick, the note gives each command on a line of its own rather than in an
 inline code span, which the backtick would end.
+
+### Correction candidates
+
+A correction usually comes back in other words, so the same UserPromptSubmit also looks
+for correction expressions: 70 fixed patterns, 62 Korean (`그게 아니라`, `말했잖`,
+`다시 만들`, `빠졌`, ...) and 8 English (`not what`, `I said`, `again`, `wrong`, `instead`,
+`don't`, `stop`), searched in the first 600 characters, `<pasted_content ...>` tags
+taken out (`faildex corrections --patterns` lists them with their ids, `ko01` to `ko62`
+and `en01` to `en08`). The same instructions are left out as from the repeat index;
+`FAILDEX_CORRECTIONS=0`, or `"correction_candidates": false` in
+`~/.faildex/config.json`, turns it off. On the author's 586 labeled instructions the set
+marks 51 of the 58 corrections and 108 instructions in all (precision 0.47, tuned on that
+same set, so optimistic).
+
+A match is a candidate, not a finding, so the model is given nothing: the hook writes one
+`correction_candidate` event (the instruction id, a 16-hex key of its whole normal form,
+the same as the repeat key when that has one, and the matched pattern ids; never the
+words; its id comes from the instruction and the key, so a hook that runs twice loads it
+once) and shows you one line as `systemMessage`:
+
+```text
+faildex: correction candidate recorded (ko02, ko03); nothing was sent to the agent. `faildex corrections` counts them.
+```
+
+When the requirement-list instruction also applies, the output is JSON with that line as
+`systemMessage` and the instruction as `hookSpecificOutput.additionalContext`; with no
+candidate it stays plain text as before. `faildex corrections [--days N] [--events FILE]`
+counts the candidates of the last N days (30 by default) by day (UTC) and pattern. The
+event makes no node in the graph.
 
 ### Requirement lists
 

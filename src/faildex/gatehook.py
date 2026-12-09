@@ -2,7 +2,7 @@
 instruction started, Stop runs the trusted gates the instruction's changes call for and
 blocks the report on a confirmed failure.
 
-UserPromptSubmit prints nothing (what it prints would enter the conversation). It finds
+UserPromptSubmit prints nothing of its own (what it prints would enter the conversation). It finds
 the project's top folder, the gates trusted now, and the working folder's fingerprint,
 and keeps them in `~/.faildex/gate-state/<session id>.json`.
 
@@ -50,7 +50,7 @@ import sys
 import time
 from pathlib import Path
 
-from faildex import asks
+from faildex import asks, corrections
 from faildex import events as ev
 from faildex import fingerprint as fp
 from faildex import gate as gates
@@ -1278,8 +1278,9 @@ def respond(
     overlapping Stops. `home`: the user's home folder (`~/.faildex` under it holds the
     repeat index, the requirement lists and the report gates; read at call time).
 
-    UserPromptSubmit prints, in this order, the repeat notice (repeat.py) and the
-    requirement-list instruction (asks.py), each only when it applies."""
+    UserPromptSubmit prints, in this order, the repeat notice (repeat.py, off by default)
+    and the requirement-list instruction (asks.py), each only when it applies; a
+    correction candidate (corrections.py) adds a line for the person (`prompt_output`)."""
     started = clock() if started is None else started
     try:
         if skipped():
@@ -1317,4 +1318,21 @@ def _prompt(payload, events, state_home, trust, home) -> str:
             asks.sweep(home, deadline=time.monotonic() + asks.SWEEP_TIME)
     except Exception:  # noqa: BLE001, S110
         pass
-    return "\n\n".join(text for text in said if text)
+    return prompt_output(
+        "\n\n".join(text for text in said if text),
+        corrections.on_prompt(payload, home=home, events=events),
+    )
+
+
+def prompt_output(model: str, person: str) -> str:
+    """UserPromptSubmit's stdout. With nothing for the person, `model` as plain text, as
+    before (Claude Code adds it to the conversation). With a line for the person (a
+    correction candidate, corrections.py), JSON: the line as `systemMessage`, shown only
+    to the person, and `model`, if any, as `additionalContext`; no `additionalContext` at
+    all when the model has nothing to read."""
+    if not person:
+        return model
+    out: dict = {"systemMessage": person}
+    if model:
+        out["hookSpecificOutput"] = {"hookEventName": UPS, "additionalContext": model}
+    return json.dumps(out, ensure_ascii=False)

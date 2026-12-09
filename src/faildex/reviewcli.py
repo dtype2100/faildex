@@ -107,6 +107,16 @@ def add_parsers(add) -> None:
     )
     again.set_defaults(run=run_repeat)
 
+    from faildex.cli import _positive
+
+    fixes = add("corrections")
+    fixes.add_argument("--days", type=_positive, default=SCAN_DAYS, metavar="N", help=t("opt.corrections.days"))
+    fixes.add_argument(
+        "--events", type=_path, default=None, metavar="FILE", help=t("opt.corrections.events")
+    )
+    fixes.add_argument("--patterns", action="store_true", help=t("opt.corrections.patterns"))
+    fixes.set_defaults(run=run_corrections)
+
 
 def _usage(message: str) -> int:
     say(t("err.prefix", message=message))
@@ -355,4 +365,30 @@ def run_findings(args: argparse.Namespace) -> int:
             say("  " + t("findings.hint.gap"))
         elif row["candidate"]:
             say("  " + t("findings.hint.candidate", key=row["key"]))
+    return 0
+
+
+def run_corrections(args: argparse.Namespace) -> int:
+    """`faildex corrections [--days N] [--events FILE] [--patterns]`: the correction
+    candidates of the last N days by day and pattern (corrections.py). No words: the
+    events hold none."""
+    from faildex import corrections
+
+    if args.patterns:
+        for pid, pattern in corrections.PATTERNS:
+            say(f"{pid}  {pattern}")
+        return 0
+    if args.days > SCAN_MAX_DAYS:
+        return _usage(t("corrections.err_days", most=SCAN_MAX_DAYS))
+    found = corrections.counts(args.events or eventlog.default_path(), args.days)
+    total = sum(day[""] for day in found.values())
+    if not total:
+        say(t("corrections.none", days=args.days))
+        return 0
+    say(t("corrections.head", count=total, days=args.days))
+    say(t("corrections.columns"))
+    for day, counted in found.items():
+        ranked = sorted(((k, n) for k, n in counted.items() if k), key=lambda kn: (-kn[1], kn[0]))
+        say(f"{day}  {counted['']:>10}  " + ", ".join(f"{k} {n}" for k, n in ranked))
+    say(t("corrections.legend"))
     return 0
