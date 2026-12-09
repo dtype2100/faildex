@@ -167,6 +167,10 @@ def _check_rules_options(args: argparse.Namespace, parser: argparse.ArgumentPars
         parser.error(t("err.slim_needs_to"))
     if args.slim and (args.auto or args.approved or args.approve is not None):
         parser.error(t("err.slim_alone"))
+    if isinstance(args.evidence, str) and (
+        args.slim or args.auto or args.approved or args.approve is not None
+    ):
+        parser.error(t("err.evidence_alone"))
     if isinstance(args.evidence, str) and args.to is None:
         args.to = Path("~/faildex-rules.md").expanduser()  # the record of the default file
     if args.approved and args.to is None:
@@ -301,6 +305,7 @@ def _approve(args: argparse.Namespace, db, items: list, fingerprint: str | None)
     from faildex.autorule import store_rows, units
     from faildex.insight import approve
     from faildex.rulesfile import Changed, ReadOnly
+    from faildex.ruleviews import RecordFailed
 
     found = hints.usable(args.store, fingerprint)
     found_units = units(store_rows(db)[0], found) if found else None
@@ -309,6 +314,9 @@ def _approve(args: argparse.Namespace, db, items: list, fingerprint: str | None)
         return 1
     try:
         added = approve(items, args.approve, args.to, found_units)
+    except RecordFailed as err:
+        print(_record_failed(args.to, err))
+        return 1
     except Changed:
         print(t("err.prefix", message=t("err.rules_changed", path=args.to)))
         return 1
@@ -323,6 +331,15 @@ def _approve(args: argparse.Namespace, db, items: list, fingerprint: str | None)
         return 1
     print(t("rules.added", count=len(added), path=args.to))
     return 0
+
+
+def _record_failed(rules: Path, err) -> str:
+    """The message when the rules file got rule lines but the record did not."""
+    from faildex import ruleviews
+
+    record = _display_store_path(ruleviews.record_path(rules))
+    message = t("err.record_unwritable", count=err.written, path=rules, record=record, reason=err.reason)
+    return t("err.prefix", message=message)
 
 
 def _auto_approve(args: argparse.Namespace, rows: dict, found: dict, latest) -> int:
@@ -343,6 +360,9 @@ def _auto_approve(args: argparse.Namespace, rows: dict, found: dict, latest) -> 
 
     try:
         added = ruleviews.write(Path(args.to), entries_for)
+    except ruleviews.RecordFailed as err:
+        print(_record_failed(args.to, err))
+        return 1
     except Changed:
         print(t("err.prefix", message=t("err.rules_changed", path=args.to)))
         return 1
@@ -438,8 +458,13 @@ def _slim_rules(args: argparse.Namespace) -> int:
     from faildex.rulesfile import Changed, ReadOnly
 
     where = _display_store_path(args.to)
+    # Which failures are a tool's alone, from the person's own store: never the public
+    # demo logs unless named with --store. Without it, every rule reaches every agent.
+    tools = None
+    if args.store_given or not _reads_demo_logs(args):
+        tools = ruleviews.tool_keys_of(args.store)
     try:
-        done = ruleviews.slim(args.to)
+        done = ruleviews.slim(args.to, tools=tools)
     except FileNotFoundError:
         print(t("err.prefix", message=t("err.approved_missing", path=where)))
         return 1
@@ -467,6 +492,8 @@ def _slim_rules(args: argparse.Namespace) -> int:
         lines.append(f"  {entry.id} · {', '.join(entry.agents)} · {entry.sentence[:72]}")
     for view in done.views:
         lines.append(t("slim.view", path=_display_store_path(view)))
+    if tools is None and done.added:
+        lines.append(t("slim.no_store", store=_display_store_path(args.store)))
     print(safe_console_text("\n".join(lines), sys.stdout))
     return 0
 

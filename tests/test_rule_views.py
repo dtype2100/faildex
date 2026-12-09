@@ -8,11 +8,14 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import relate
+
 from faildex import ruleviews
 from faildex.cli import main
 from faildex.hook import respond
 from faildex.insight import Failure, approve
-from faildex.link import link
+from faildex.link import link, unlink
+from faildex.schema import CallRecord, ingest
 
 HEADER = "# Rules learned from recurring failures (faildex)\n\n"
 CLAUDE_LOG = "/h/.claude/projects/p/a.jsonl"
@@ -59,6 +62,49 @@ def _rules(home: Path) -> Path:
     return path
 
 
+GIT_PUSH = (
+    "- When `git push` fails with `rejected: non-fast-forward` (seen in 2 sessions, 2 calls): "
+    "pull first.\n"
+)
+PYTEST = (
+    "- When `pytest` fails with `ModuleNotFoundError: No module named 'demo'` "
+    "(seen in 2 sessions, 2 calls): install the package first.\n"
+)
+
+
+def _failed(agent, session, tool, sig, command=None) -> CallRecord:
+    return CallRecord(
+        agent, session, 0, tool, False, "2026-01-01T00:00:00Z", command=command, error_sig=sig
+    )
+
+
+def _store(tmp_path: Path) -> Path:
+    """A store with the failures of the rules above: each tool rule's failure in calls
+    that ran no command, in its own agent's sessions; the shell rules' in shell commands."""
+    store = tmp_path / "store"
+    db = relate.connect(str(store))
+    ingest(
+        db,
+        [
+            _failed("antigravity", "a1", "tabs", "invalid arguments for tabs: action: unknown variant <s>"),
+            _failed("claude-code", "c1", "Edit", "old_string not found"),
+            _failed("codex", "x1", "apply_patch", "patch rejected"),
+            _failed("claude-code", "c2", "Bash", "rejected: non-fast-forward", "git push"),
+            _failed(
+                "codex", "x2", "shell_command", "ModuleNotFoundError: No module named 'demo'", "pytest"
+            ),
+        ],
+    )
+    db.commit()
+    db.flush()
+    db.close()
+    return store
+
+
+def _slim(rules: Path, store: Path) -> int:
+    return main(["rules", "--slim", "--to", str(rules), "--store", str(store)])
+
+
 # The record and the ids
 
 
@@ -97,7 +143,7 @@ def test_slim_moves_evidence_out_and_keeps_only_claude_rules(tmp_path, capsys):
     home = Path.home()
     rules = _rules(home)
     before = rules.stat().st_size
-    assert main(["rules", "--slim", "--to", str(rules)]) == 0
+    assert _slim(rules, _store(tmp_path)) == 0
     out = capsys.readouterr().out
     text = rules.read_text(encoding="utf-8")
     assert "Evidence" not in text
@@ -122,18 +168,19 @@ def test_slim_moves_evidence_out_and_keeps_only_claude_rules(tmp_path, capsys):
 
 def test_slim_twice_changes_nothing(tmp_path, capsys):
     rules = _rules(Path.home())
-    assert main(["rules", "--slim", "--to", str(rules)]) == 0
+    store = _store(tmp_path)
+    assert _slim(rules, store) == 0
     first = rules.read_bytes()
     record = Path.home() / ".faildex" / "rules-evidence.md"
     kept = record.read_bytes()
-    assert main(["rules", "--slim", "--to", str(rules)]) == 0
+    assert _slim(rules, store) == 0
     assert rules.read_bytes() == first and record.read_bytes() == kept
 
 
 def test_slim_keeps_hand_written_lines(tmp_path):
     rules = Path.home() / "faildex-rules.md"
     rules.write_text(_legacy() + "\nMy own note.\n", encoding="utf-8")
-    assert main(["rules", "--slim", "--to", str(rules)]) == 0
+    assert _slim(rules, _store(tmp_path)) == 0
     assert rules.read_text(encoding="utf-8").endswith("\nMy own note.\n")
 
 
@@ -172,7 +219,7 @@ def test_evidence_without_to_reads_the_default_record(tmp_path, capsys):
 
 def test_codex_gets_shell_and_its_own_tool_rules_only(tmp_path, public_copy):
     rules = _rules(Path.home())
-    main(["rules", "--slim", "--to", str(rules)])
+    _slim(rules, _store(tmp_path))
     out = json.loads(respond("{}", public_copy, agent="codex", event="session-start", rules=rules))
     context = out["hookSpecificOutput"]["additionalContext"]
     assert "no matches found" in context and "apply_patch" in context
@@ -220,7 +267,7 @@ def test_approve_writes_no_evidence_and_keeps_tool_rules_with_their_agent(tmp_pa
 
 def test_a_new_rule_is_appended_after_the_slimmed_ones(tmp_path):
     rules = _rules(Path.home())
-    main(["rules", "--slim", "--to", str(rules)])
+    _slim(rules, _store(tmp_path))
     before = rules.read_bytes()
     approve([_tool_failure("Edit", "file too large", "claude-code", CLAUDE_LOG)], [1], rules)
     after = rules.read_bytes()
@@ -241,7 +288,7 @@ def test_link_points_antigravity_at_its_own_copy(tmp_path):
     agents.parent.mkdir(parents=True)
     (agents.parent.parent / "plugin.json").write_text('{"name": "faildex-rules"}\n')
     agents.symlink_to(rules)
-    ruleviews.slim(rules, home)
+    ruleviews.slim(rules, home, ruleviews.tool_keys_of(_store(tmp_path)))
     steps = {s.agent: s.status for s in link(rules, home) if s.what == "rules"}
     assert steps["Antigravity"] == "updated"
     view = home / ".faildex" / "rules-antigravity.md"
@@ -253,9 +300,198 @@ def test_link_points_antigravity_at_its_own_copy(tmp_path):
 
 def test_approved_lists_rules_recorded_for_other_agents_with_their_ids(tmp_path, capsys):
     rules = _rules(Path.home())
-    main(["rules", "--slim", "--to", str(rules)])
+    _slim(rules, _store(tmp_path))
     capsys.readouterr()
     assert main(["rules", "--approved", "--to", str(rules)]) == 0
     out = capsys.readouterr().out
     assert out.startswith("4 rules in")
     assert f"id {ruleviews.rule_id(AG_TOOL[2:].rstrip())}" in out
+
+
+# Who a slimmed rule reaches: only a failure the store has from tools alone is narrowed
+
+
+def test_slim_gives_every_shell_command_rule_to_all_agents(tmp_path, capsys):
+    rules = Path.home() / "faildex-rules.md"
+    rules.write_text(
+        HEADER
+        + GIT_PUSH
+        + f"  Evidence: {CLAUDE_LOG}:1, {CLAUDE_LOG}:2\n"
+        + PYTEST
+        + f"  Evidence: {CODEX_LOG}:1\n",
+        encoding="utf-8",
+    )
+    assert _slim(rules, _store(tmp_path)) == 0
+    entries = ruleviews.read_record(rules)
+    assert [e.agents for e in entries] == [("all",), ("all",)]
+    # Neither leaves the Claude Code file, and Antigravity's copy has both.
+    text = rules.read_text(encoding="utf-8")
+    assert "`git push`" in text and "`pytest`" in text and "Evidence" not in text
+    view = (Path.home() / ".faildex" / "rules-antigravity.md").read_text(encoding="utf-8")
+    assert "`git push`" in view and "`pytest`" in view
+
+
+def test_slim_without_a_readable_store_keeps_every_rule_for_every_agent(tmp_path, capsys):
+    rules = _rules(Path.home())
+    assert _slim(rules, tmp_path / "no-store") == 0
+    out = capsys.readouterr().out
+    assert {e.agents for e in ruleviews.read_record(rules)} == {("all",)}
+    text = rules.read_text(encoding="utf-8")
+    assert "Evidence" not in text and "`tabs`" in text and "`apply_patch`" in text
+    assert "no-store" in out  # says why nothing was narrowed
+
+
+def test_legacy_entries_narrow_only_keys_the_store_has_from_tools_alone():
+    text = (
+        HEADER
+        + GIT_PUSH
+        + f"  Evidence: {CLAUDE_LOG}:1\n"
+        + AG_TOOL
+        + f"  Evidence: {AG_LOG}:3\n"
+    )
+    assert [e.agents for e in ruleviews.legacy_entries(text)] == [("all",), ("all",)]
+    tools = {"invalid arguments for tabs: action: unknown variant <s>": {"antigravity"}}
+    assert [e.agents for e in ruleviews.legacy_entries(text, tools)] == [
+        ("all",),
+        ("antigravity",),
+    ]
+
+
+def test_tool_keys_leave_out_failures_of_shell_calls(tmp_path):
+    keys = ruleviews.tool_keys_of(_store(tmp_path))
+    assert keys == {
+        "invalid arguments for tabs: action: unknown variant <s>": {"antigravity"},
+        "old_string not found": {"claude-code"},
+        "patch rejected": {"codex"},
+    }
+
+
+def test_a_shell_call_with_no_command_is_a_shell_rule_on_approve():
+    item = Failure(
+        "syntax error near unexpected token",
+        "text",
+        calls=2,
+        sessions={"s1", "s2"},
+        agents={"claude-code"},
+        tools=Counter({"Bash": 2}),
+        evidence=[f"{CLAUDE_LOG}:1"],
+    )
+    assert item.entry().agents == ("all",)
+
+
+# A rule recorded for some agents reaches more once another agent's failure is approved
+
+
+def test_approving_a_held_tool_rule_for_a_new_agent_widens_it(tmp_path):
+    rules = Path.home() / "faildex-rules.md"
+    rules.write_text(HEADER, encoding="utf-8")
+    sig = "invalid arguments for navigate: pageid: unknown field <s>"
+    ag = _tool_failure("navigate", sig, "antigravity", AG_LOG)
+    assert len(approve([ag], [1], rules)) == 1
+    assert "`navigate`" not in rules.read_text(encoding="utf-8")
+    before = rules.read_bytes()
+    claude = _tool_failure("navigate", sig, "claude-code", CLAUDE_LOG)
+    assert len(approve([claude], [1], rules)) == 1
+    after = rules.read_bytes()
+    assert after.startswith(before) and b"`navigate`" in after[len(before) :]
+    (entry,) = ruleviews.read_record(rules)
+    assert entry.agents == ("antigravity", "claude-code")
+    assert f"{CLAUDE_LOG}:1" in entry.evidence and f"{AG_LOG}:1" in entry.evidence
+    # Once wide enough, approving again changes nothing.
+    assert approve([claude], [1], rules) == []
+    assert rules.read_bytes() == after
+
+
+# The other agents' copies keep their prefix when a line is written by hand
+
+
+def test_a_hand_written_line_goes_after_the_rules_already_in_a_copy(tmp_path):
+    rules = _rules(Path.home())
+    _slim(rules, _store(tmp_path))
+    view = Path.home() / ".faildex" / "rules-antigravity.md"
+    before = view.read_bytes()
+    with rules.open("a", encoding="utf-8") as out:
+        out.write("- My own rule, written by hand.\n")
+    ruleviews.refresh_views(rules)
+    after = view.read_bytes()
+    assert after.startswith(before) and after[len(before) :] == b"- My own rule, written by hand.\n"
+
+
+def test_a_copy_keeps_the_order_of_the_rules_file():
+    entries = [
+        ruleviews.Entry("A", ("all",)),
+        ruleviews.Entry("F", ("antigravity",)),
+        ruleviews.Entry("B", ("all",)),
+    ]
+    text = HEADER + "- A\n" + "- H by hand\n" + "- B\n"
+    assert ruleviews.view("antigravity", text, entries) == (
+        HEADER + "- A\n" + "- H by hand\n" + "- F\n" + "- B\n"
+    )
+
+
+# faildex rules: --evidence ID only shows
+
+
+def test_evidence_id_does_not_go_with_writing_options(tmp_path, capsys):
+    rules = str(Path.home() / "faildex-rules.md")
+    for extra in (["--approve", "1"], ["--auto"], ["--approved"], ["--slim"]):
+        try:
+            main(["rules", "--evidence", "abc", "--to", rules, *extra])
+        except SystemExit as stop:
+            assert stop.code == 2, extra
+        else:
+            raise AssertionError(f"--evidence ID with {extra} was not refused")
+        assert "--evidence" in capsys.readouterr().err
+
+
+# When the record cannot be written after the rules file was
+
+
+def test_the_error_says_the_rules_file_was_written_when_the_record_was_not(
+    tmp_path, capsys, monkeypatch
+):
+    rules = Path.home() / "faildex-rules.md"
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ruleviews, "record", broken)
+    item = _tool_failure("Edit", "old_string not found", "claude-code", CLAUDE_LOG)
+    try:
+        approve([item], [1], rules)
+    except ruleviews.RecordFailed as err:
+        assert err.written == 1 and "disk full" in str(err.reason)
+    else:
+        raise AssertionError("no RecordFailed")
+    assert "`Edit`" in rules.read_text(encoding="utf-8")
+
+
+# faildex link takes over an earlier link's symlink, and records it as its own
+
+
+def test_link_records_the_antigravity_link_it_took_over(tmp_path):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+    rules = home / "faildex-rules.md"
+    rules.write_text(_legacy(), encoding="utf-8")
+    agents = home / ".gemini/config/plugins/faildex-rules/rules/AGENTS.md"
+    agents.parent.mkdir(parents=True)
+    (agents.parent.parent / "plugin.json").write_text('{"name": "faildex-rules"}\n')
+    agents.symlink_to(rules)
+    ruleviews.slim(rules, home, ruleviews.tool_keys_of(_store(tmp_path)))
+    link(rules, home)
+    owned = json.loads((home / ".faildex-link.json").read_text(encoding="utf-8"))
+    assert ".gemini/config/plugins/faildex-rules/rules/AGENTS.md" in owned["files"]
+    steps = unlink(rules, home, dry_run=True)
+    assert not [s for s in steps if s.where == agents and "left alone" in s.note]
+    assert any(s.status == "would remove" for s in steps if s.agent == "Antigravity")
+
+
+def test_the_record_failed_message_says_what_was_written(tmp_path):
+    from faildex.cli import _record_failed
+
+    rules = Path.home() / "faildex-rules.md"
+    message = _record_failed(rules, ruleviews.RecordFailed(2, OSError("disk full")))
+    assert "2 rule line(s) went to" in message and "rules-evidence.md" in message
+    assert "disk full" in message and "nothing written" not in message

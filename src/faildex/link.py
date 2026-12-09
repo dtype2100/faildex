@@ -1045,6 +1045,11 @@ def link(
             else:
                 status = "updated" if updating else "linked"
                 steps.append(Step("Antigravity", status, target, f"-> {ag}"))
+            # A symlink link replaced (an earlier link's, to the rules file) is now the one
+            # link made: link's own, so `--remove` takes it out and a later link may change
+            # it. A file that was there before link stays the user's, as ever.
+            if updating:
+                before.discard(target_rel)
         except OSError:
             steps.append(Step("Antigravity", "skipped", target, PLUGIN_UNSAFE))
 

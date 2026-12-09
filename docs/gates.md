@@ -494,5 +494,20 @@ the report it was last blocked on, so the same report after the question is let 
   carry no `Evidence:` line, and a tool rule reaches only the agents whose sessions produced
   it; the evidence stays in `~/.faildex/rules-evidence.md` (`faildex rules --evidence ID`,
   `faildex rules --slim` for a file written before; see the README).
+- **A rule is narrowed only on the store's word.** `--slim` gives a rule to fewer agents
+  only when your store has its failure from tool calls alone; a rule about a shell command
+  reaches every agent. Run without a readable store of your own, `--slim` records every
+  rule for every agent, and a later `--slim` does not narrow them.
+- **A tool rule widens on `--approve N` only.** When another agent's sessions hit a
+  failure whose rule is recorded for one agent, `faildex rules --approve N` adds that agent
+  (and writes the line to the Claude Code file when it is Claude Code); `--auto` lists no
+  failure that already has a rule, so it never widens one.
+- **Other agents' copies keep the file's order.** A line written by hand lands after the
+  rules a copy already holds, unless a rule recorded for other agents only was approved
+  after the file's last rule: then that rule comes after the new line, and the copy's end
+  changes once.
+- **The record is written after the rules file.** If the record cannot be written, the
+  rule lines are in the rules file without their evidence, and a rule for other agents only
+  is not written anywhere; faildex says so, and approving them again records them.
 - **The synthetic scenario is invented.** Its numbers describe its five made-up
   conversations and nothing else.

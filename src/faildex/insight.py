@@ -299,9 +299,13 @@ class Failure:
     def entry(self):
         """The rule as `ruleviews` records it: a failure of shell commands reaches every
         agent, a tool's failure the agents whose sessions had it."""
-        from faildex.ruleviews import Entry, scope
+        from faildex.ruleviews import Entry, is_shell_tool, scope
 
-        shell = bool(self.commands) or self.sig in SHELL_FIXES
+        shell = (
+            bool(self.commands)
+            or self.sig in SHELL_FIXES
+            or any(is_shell_tool(tool) for tool in self.tools)
+        )
         return Entry(self.rule(), scope(shell, self.agents), list(self.evidence))
 
 
@@ -848,7 +852,9 @@ def approve(items: list[Failure], numbers: list[int], path, found_units=None) ->
 
     The file gets the rule line only, and only when the rule reaches Claude Code; its
     evidence and the agents it reaches go to the record (`ruleviews.write`), and a rule
-    recorded for other agents only counts as held too.
+    recorded for other agents only counts as held too: approved again from another
+    agent's sessions, it reaches that agent as well. Raises `ruleviews.RecordFailed`
+    when the rules file was written but the record was not.
     """
     from faildex import ruleviews
     from faildex.autorule import has_rule, own_keys, unit_for
@@ -878,7 +884,12 @@ def approve(items: list[Failure], numbers: list[int], path, found_units=None) ->
             out.append(item.entry())
         return out
 
-    return [entry.sentence for entry in ruleviews.write(Path(path), entries_for)]
+    # The rules as chosen, so that one recorded for other agents only reaches these too.
+    wanted = []
+    for item in chosen:
+        unit = unit_for(found_units, item.key) if found_units else None
+        wanted.append(unit.entry(item.key) if unit is not None else item.entry())
+    return [entry.sentence for entry in ruleviews.write(Path(path), entries_for, wanted=wanted)]
 
 
 def template_generation(store) -> tuple[str | None, dict | None]:

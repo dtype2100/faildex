@@ -17,7 +17,10 @@ So each rules file is split in two:
 Who a rule reaches: a shell rule reaches every agent (`Agents: all`), since every agent
 runs shell commands; a tool rule only the agents whose sessions failed that way. A rule
 written by hand, or approved before the record existed and never slimmed, reaches every
-agent as before.
+agent as before. `--slim` gives a rule to fewer agents only when the store has its
+failure from tool calls alone (`tool_keys`); any other rule, and every rule when no store
+of the person's own can be read, reaches every agent. A recorded rule reaches more
+agents once `--approve N` approves its failure from another agent's sessions (`write`).
 
 Each other agent gets its copy as a view of the rules file and the record
 (`view`): Codex and Cursor at session start (the hook reads both), Antigravity through
@@ -28,7 +31,8 @@ Claude Code's).
 
 Both files only grow (`rulesfile.append`): a new rule goes at the end, so an agent's
 prompt cache keeps the prefix. `--slim` is the one rewrite, once, of a rules file written
-before.
+before. A copy keeps the rules file's order (`view`), so a line written there by hand
+lands after the rules the copy already had.
 """
 
 from __future__ import annotations
@@ -62,6 +66,16 @@ def rule_id(sentence: str) -> str:
     """A rule's id: the first 8 hex digits of the SHA-1 of its sentence (the rule line
     without `- `). Rules files only grow, so a rule's sentence, and its id, never change."""
     return hashlib.sha1(sentence.strip().encode("utf-8")).hexdigest()[:8]
+
+
+class RecordFailed(Exception):
+    """The rules file got `written` rule lines, but the record (or a copy) could not be
+    written: the evidence of those rules, and any rule for other agents only, is missing."""
+
+    def __init__(self, written: int, reason: BaseException):
+        super().__init__(str(reason))
+        self.written = written
+        self.reason = reason
 
 
 @dataclass
@@ -99,6 +113,70 @@ def scope(shell: bool, agents: Iterable[str]) -> tuple[str, ...]:
     agents whose sessions produced it."""
     found = sorted({agent for agent in agents if agent})
     return (ALL,) if shell or not found else tuple(found)
+
+
+def widened(old: tuple[str, ...], new: Iterable[str]) -> tuple[str, ...]:
+    """The agents a rule reaches once `new` agents are added to `old`."""
+    new = tuple(new)
+    return (ALL,) if ALL in old or ALL in new else scope(False, (*old, *new))
+
+
+def is_shell_tool(tool: str | None) -> bool:
+    """Whether a tool is an agent's shell (`evaluate.shell_tools`, `insight.SHELL_TOOLS`):
+    its failure is a shell's even when the call ran no command template (`for ...`)."""
+    from faildex.evaluate import shell_tools
+    from faildex.insight import SHELL_TOOLS
+
+    return bool(tool) and (tool in SHELL_TOOLS or tool in shell_tools())
+
+
+def rule_key(sentence: str) -> str | None:
+    """The failure key of a rule sentence, lower case (`autorule.held_lines`), or None."""
+    from faildex.autorule import held_lines
+
+    found, _ = held_lines(f"- {sentence}\n")
+    return found[0][1].lower() if found else None
+
+
+# The failed calls of a store: what decides whether a rule is a tool's alone.
+_FAILED_CALLS = """
+MATCH (e:ErrorSig)<-[:FAILED_WITH]-(f:Call)<-[:HAS_CALL]-(s:Session)
+OPTIONAL MATCH (f)-[:RAN]->(k:Command)
+RETURN e.sig AS sig, s.agent AS agent, f.tool AS tool, k.template AS command
+"""
+
+
+def tool_keys(db) -> dict[str, set[str]]:
+    """{failure key (lower case): the agents whose sessions had it} for each key the store
+    has only from calls that ran no command and are not a shell's: the rules `--slim` may
+    give to fewer than all agents. A key any shell call failed with is left out."""
+    from faildex.normalize import shell_sig
+
+    shell, found = set(), {}
+    for row in db.execute(_FAILED_CALLS):
+        sig = row["sig"] or ""
+        key = (shell_sig(sig) or sig).lower()
+        if row["command"] or is_shell_tool(row["tool"]) or shell_sig(sig):
+            shell.add(key)
+        elif row["agent"]:
+            found.setdefault(key, set()).add(row["agent"])
+    return {key: agents for key, agents in found.items() if key not in shell}
+
+
+def tool_keys_of(store: Path) -> dict[str, set[str]] | None:
+    """`tool_keys` of the store at `store`, or None when it cannot be read."""
+    from faildex.store import open_store
+
+    try:
+        db = open_store(store)
+    except Exception:  # noqa: BLE001 - no store: every rule then reaches every agent
+        return None
+    try:
+        return tool_keys(db)
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        db.close()
 
 
 def log_agent(pointer: str) -> str | None:
@@ -178,8 +256,9 @@ def _list(value: str) -> list[str]:
 
 
 def parse_record(text: str) -> list[Entry]:
-    """The entries of a record, in its order, each once (the first, by id)."""
-    entries, seen = [], set()
+    """The entries of a record, in its order, each once (by id, where it first is). A
+    later block of the same id widens it: its agents and evidence are added."""
+    entries, seen = [], {}
     for sentence, lines in blocks(text):
         if sentence is None:
             continue
@@ -193,9 +272,13 @@ def parse_record(text: str) -> list[Entry]:
             elif not low.startswith("id:"):
                 body.append(line if line.endswith("\n") else line + "\n")
         entry = Entry(sentence, agents, evidence, body)
-        if entry.id not in seen:
-            seen.add(entry.id)
+        first = seen.get(entry.id)
+        if first is None:
+            seen[entry.id] = entry
             entries.append(entry)
+        else:
+            first.agents = widened(first.agents, entry.agents)
+            first.evidence += [p for p in entry.evidence if p not in first.evidence]
     return entries
 
 
@@ -206,12 +289,10 @@ def read_record(rules: Path, home: Path | None = None) -> list[Entry]:
         return []
 
 
-def legacy_entries(text: str) -> list[Entry]:
+def legacy_entries(text: str, tools: dict[str, set[str]] | None = None) -> list[Entry]:
     """The rules of a rules file written before the record: each rule with an
-    `Evidence:` line under it, its agents read off the evidence pointers (a shell rule,
-    by its failure key, reaches everyone)."""
-    from faildex.autorule import held_lines
-
+    `Evidence:` line under it. A rule reaches every agent unless `tools` (`tool_keys`)
+    has its failure key: then it reaches the agents the store and its evidence name."""
     entries = []
     for sentence, lines in blocks(text):
         if sentence is None or not any(_is_evidence(line) for line in lines[1:]):
@@ -219,17 +300,14 @@ def legacy_entries(text: str) -> list[Entry]:
         evidence = [p for line in lines[1:] if _is_evidence(line) for p in _list(_value(line))]
         body = [line for line in lines[1:] if not _is_evidence(line)]
         body = [line if line.endswith("\n") else line + "\n" for line in body]
-        agents = scope(_shell_rule(sentence, held_lines), map(log_agent, evidence))
+        key = rule_key(sentence)
+        known = (tools or {}).get(key) if key else None
+        if known is None:
+            agents = (ALL,)  # a shell rule, or the store cannot tell
+        else:
+            agents = scope(False, {*known, *map(log_agent, evidence)})
         entries.append(Entry(sentence, agents, evidence, body))
     return entries
-
-
-def _shell_rule(sentence: str, held_lines: Callable) -> bool:
-    """Whether a rule line is about a shell-level failure (`normalize.shell_sig`)."""
-    from faildex.normalize import shell_sig
-
-    found, _ = held_lines(f"- {sentence}\n")
-    return bool(found) and shell_sig(found[0][1]) is not None
 
 
 # --- writing -------------------------------------------------------------------------
@@ -254,25 +332,41 @@ def strip(text: str, entries: list[Entry], agent: str = CLAUDE) -> str:
 
 
 def view(agent: str, text: str, entries: list[Entry]) -> str:
-    """The copy for `agent` of a rules file (`text`) and its record: the file's lines
-    that are not a recorded rule, then each recorded rule that reaches the agent in the
-    record's order (as the file words it, when it is there); no `Evidence:` line."""
-    recorded = {e.sentence for e in entries}
-    kept, shown = [], {}
+    """The copy for `agent` of a rules file (`text`) and its record, no `Evidence:` line:
+    the file's lines in its order, less the recorded rules that do not reach the agent,
+    and each recorded rule the file does not hold (another agent's) where the record has
+    it: after the file's rule recorded just before it. A line added to the file, by hand
+    or by approving, thus lands after what the copy had."""
+    position = {e.sentence: n for n, e in enumerate(entries)}
+    in_file = {sentence for sentence, _ in blocks(text) if sentence in position}
+    out: list[str] = []
+    done = 0  # the record's entries up to here are placed
+
+    def add(chunk: str) -> None:
+        if out and not out[-1].endswith("\n"):
+            out[-1] += "\n"
+        out.append(chunk)
+
+    def others(upto: int) -> None:
+        nonlocal done
+        for entry in entries[done:upto]:
+            if entry.sentence not in in_file and entry.reaches(agent):
+                add(entry.rule_text())
+        done = max(done, upto)
+
     for sentence, lines in blocks(text):
         lines = [line for line in lines if not _is_evidence(line)]
-        if sentence in recorded:
-            shown[sentence] = "".join(lines)
-        else:
-            kept += lines
-    out = "".join(kept)
-    if out and not out.endswith("\n"):
-        out += "\n"
-    for entry in entries:
-        if entry.reaches(agent):
-            body = shown.get(entry.sentence) or entry.rule_text()
-            out += body if body.endswith("\n") else body + "\n"
-    return out
+        if sentence in position:
+            at = position[sentence]
+            others(at)
+            done = max(done, at + 1)
+            if not entries[at].reaches(agent):
+                continue
+        if lines:
+            add("".join(lines))
+    others(len(entries))
+    result = "".join(out)
+    return result if not result or result.endswith("\n") else result + "\n"
 
 
 def refresh_views(rules: Path, home: Path | None = None) -> list[Path]:
@@ -302,15 +396,17 @@ def refresh_views(rules: Path, home: Path | None = None) -> list[Path]:
 
 
 def record(rules: Path, entries: list[Entry], home: Path | None = None) -> list[Entry]:
-    """Append to the record the entries it does not hold yet (by id); return them."""
+    """Append to the record the entries it does not hold yet (by id), and those that
+    reach more agents than it holds them for (`parse_record` widens); return them."""
     from faildex.rulesfile import append
 
     def missing(text: str) -> list[str]:
-        have = {e.id for e in parse_record(text)}
+        have = {e.id: e.agents for e in parse_record(text)}
         out = []
         for entry in entries:
-            if entry.id not in have:
-                have.add(entry.id)
+            held = have.get(entry.id)
+            if held is None or set(widened(held, entry.agents)) != set(held):
+                have[entry.id] = entry.agents if held is None else widened(held, entry.agents)
                 out.append(entry.block())
         return out
 
@@ -319,26 +415,74 @@ def record(rules: Path, entries: list[Entry], home: Path | None = None) -> list[
     return [e for e in entries if e.id in ids]
 
 
-def write(rules: Path, plan: Callable[[str], list[Entry]], home: Path | None = None) -> list[Entry]:
+def _widen(recorded: list[Entry], wanted: list[Entry], planned: list[Entry]) -> list[Entry]:
+    """The recorded rules that `wanted` (rules approved again, maybe for other agents)
+    makes reach more agents, widened; matched on the failure key (`rule_key`)."""
+    by_key = {}
+    for entry in recorded:
+        key = rule_key(entry.sentence)
+        if key and ALL not in entry.agents:
+            by_key.setdefault(key, entry)
+    taken = {rule_key(entry.sentence) for entry in planned}
+    out: dict[str, Entry] = {}
+    for want in wanted:
+        key = rule_key(want.sentence)
+        old = by_key.get(key) if key not in taken else None
+        if old is None:
+            continue
+        base = out.get(old.id, old)
+        agents = widened(base.agents, want.agents)
+        if set(agents) != set(base.agents):
+            evidence = base.evidence + [p for p in want.evidence if p not in base.evidence]
+            out[old.id] = Entry(old.sentence, agents, evidence, list(old.body))
+    return list(out.values())
+
+
+def write(
+    rules: Path,
+    plan: Callable[[str], list[Entry]],
+    home: Path | None = None,
+    wanted: list[Entry] | None = None,
+) -> list[Entry]:
     """Approve rules: `plan(held)` names the entries to add, given what counts as held
     (`held_text`) on the rules file as it is under its write lock. The rules that reach
     Claude Code are appended to the rules file without evidence; every entry goes to the
-    record; then the other agents' copies are written. Returns the entries planned."""
+    record; then the other agents' copies are written.
+
+    `wanted` are the rules the person chose: one recorded already for other agents only
+    reaches the agents of `wanted` too (the record gets it again, wider), and its line goes
+    to the rules file once it reaches Claude Code. Returns the entries planned and widened.
+
+    Raises `RecordFailed` when rule lines went to the rules file but the record or a copy
+    could not be written."""
+    from faildex.autorule import has_rule
     from faildex.rulesfile import append
 
-    got: dict[str, list[Entry]] = {"planned": []}
+    got: dict[str, list[Entry]] = {"planned": [], "widened": []}
 
     def for_claude(text: str) -> list[str]:
-        planned = plan(held_text(text, read_record(rules, home)))
-        got["planned"] = planned
-        return [entry.rule_text() for entry in planned if entry.reaches(CLAUDE)]
+        recorded = read_record(rules, home)
+        planned = plan(held_text(text, recorded))
+        wider = _widen(recorded, wanted or [], planned)
+        got["planned"], got["widened"] = planned, wider
+        lines = [entry.rule_text() for entry in planned if entry.reaches(CLAUDE)]
+        for entry in wider:
+            key = rule_key(entry.sentence)
+            if entry.reaches(CLAUDE) and not (key and has_rule([key], text)):
+                lines.append(entry.rule_text())
+        return lines
 
-    append(rules, for_claude)
-    planned = got["planned"]
-    if planned:
-        record(rules, planned, home)
-        refresh_views(rules, home)
-    return planned
+    written = append(rules, for_claude)
+    done = got["planned"] + got["widened"]
+    if done:
+        try:
+            record(rules, done, home)
+            refresh_views(rules, home)
+        except Exception as err:  # said apart from "nothing written" (RecordFailed)
+            if not written:
+                raise
+            raise RecordFailed(len(written), err) from err
+    return done
 
 
 @dataclass
@@ -350,16 +494,20 @@ class Slimmed:
     views: list[Path]
 
 
-def slim(rules: Path, home: Path | None = None) -> Slimmed:
+def slim(
+    rules: Path, home: Path | None = None, tools: dict[str, set[str]] | None = None
+) -> Slimmed:
     """Once, for a rules file written before the record: record each rule that has
     evidence under it, then take the evidence lines, and the rules that do not reach
     Claude Code, out of the file; then write the other agents' copies. Run again, it
-    changes nothing. Raises `rulesfile.Changed` when the file changed meanwhile."""
+    changes nothing. `tools` (`tool_keys` of the person's store) names the failures of
+    tools alone; without it every rule reaches every agent. Raises `rulesfile.Changed`
+    when the file changed meanwhile."""
     from faildex.rulesfile import rewrite
 
     rules = Path(rules).expanduser()
     text = rules.read_bytes().decode("utf-8")
-    added = record(rules, legacy_entries(text), home)
+    added = record(rules, legacy_entries(text, tools), home)
     entries = read_record(rules, home)
     rewrite(rules, lambda current: strip(current, entries))
     after = len(rules.read_bytes())

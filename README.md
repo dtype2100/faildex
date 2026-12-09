@@ -674,7 +674,8 @@ an empty list. A rule in the record (below) shows its id.
 
 Agents load the rules file whole at every session start, so it holds only what helps
 the agent: an approved rule's line, with no `Evidence:` line, and a tool rule only for the
-agents whose sessions produced it (a shell rule reaches every agent). The evidence, the
+agents whose sessions produced it (a shell rule reaches every agent; approved again from
+another agent's sessions with `--approve N`, a tool rule reaches that agent too). The evidence, the
 agents each rule reaches and a stable id (the first 8 hex digits of the rule's SHA-1) go to
 `~/.faildex/rules-evidence.md`, which no agent loads; `faildex rules --evidence ID` prints
 one entry. Antigravity's plugin links to its own copy, `~/.faildex/rules-antigravity.md`,
@@ -682,7 +683,9 @@ and Codex and Cursor get theirs at session start; Grok Build links to the rules 
 files only grow, so a new rule goes at the end and an agent's prompt cache keeps the rest.
 A rules file written before this keeps its evidence until `faildex rules --slim --to
 ~/faildex-rules.md` moves it out (once; a second run changes nothing; lines you wrote
-stay); run `faildex link` afterwards so Antigravity loads its copy. On one real file of
+stay). It narrows a rule to some agents only when your store has the rule's failure from
+tool calls alone; without a store of your own, every rule stays with every agent. Run
+`faildex link` afterwards so Antigravity loads its copy. On one real file of
 11 rules (9 of them browser-tool rules seen only in Antigravity) this took the file
 Claude Code loads from 7,463 to 613 bytes.
 
