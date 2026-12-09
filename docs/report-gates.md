@@ -78,7 +78,7 @@ A gate with `template` in place of `pattern` runs a built-in check:
 
 - **`status-summary`** (answers of 1,500 characters or more): among the first four lines
   that are not blank, one is a heading line: Markdown marks (`#`, `*`, `>`, `_`, `` ` ``)
-  aside, it starts with one of `headings` (default `핵심요약`, `핵심 요약`, `Key summary`;
+  and a section number (`1.`, `2)`, `II.`) aside, it starts with one of `headings` (default `핵심요약`, `핵심 요약`, `Key summary`;
   white space and case aside) and at most 20 more characters follow, such as `(3줄)` or
   `:` (a sentence that names the summary, such as "The key summary is below", is not a
   heading). The line before it is a status line of 1 to `status_chars` characters, marks
@@ -238,7 +238,7 @@ template gate `effective` (every value it runs with, defaults included: `min_cha
   on answers of 1,500 characters or more, and the two starter gates would have recorded
   about 310 instructions with `claude -p`, relayed instructions and agent-driven panes
   left out (about 480 with only `claude -p` left out): most long answers did not open
-  with a status line and a summary. Read the `gate_would_block` counts before you
-  enforce it.
+  with a status line and a summary. Keep it in shadow mode for a week, read the
+  `gate_would_block` counts with `gate list --report`, and only then enforce it.
 - `gate_would_block` events stay in the event log; `faildex ingest` does not load them
   into the graph.
