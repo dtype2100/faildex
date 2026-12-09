@@ -418,12 +418,13 @@ def respond(
     silent = quiet(agent, "tool")
     try:
         if event == "session-start":
-            text = (rules or Path("~/faildex-rules.md")).expanduser().read_text(encoding="utf-8")
-            text = "".join(
-                line
-                for line in text.splitlines(keepends=True)
-                if not line.lstrip().lower().startswith("evidence:")
-            )
+            from faildex import ruleviews
+
+            path = (rules or Path("~/faildex-rules.md")).expanduser()
+            text = path.read_text(encoding="utf-8")
+            # This agent's copy: no evidence, no tool rule of another agent's (plan F2).
+            mine = ruleviews.HOOK_AGENT.get(agent, agent)
+            text = ruleviews.view(mine, text, ruleviews.read_record(path))
             if agent == "cursor":
                 return json.dumps({"additional_context": text})
             return json.dumps(

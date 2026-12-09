@@ -194,7 +194,14 @@ def test_auto_approve_writes_the_whole_list_once(tmp_path, capsys):
         "`act` rejected that field; the error listed the accepted fields: fields, kind, page, ref."
         in text
     )
-    assert text.count("  Evidence: ") == 2
+    # The evidence goes to the record, not to the file an agent loads (plan F2).
+    assert "Evidence" not in text
+    from faildex.ruleviews import read_record
+
+    recorded = read_record(to)
+    assert len(recorded) == 2 and all(entry.evidence for entry in recorded)
+    # Claude Code's logs: the tool rule reaches Claude Code, the glob rule every agent.
+    assert sorted(entry.agents for entry in recorded) == [("all",), ("claude-code",)]
     # Written already: the list is empty now, and nothing more is written.
     code, out = _run(capsys, "rules", "--auto", "--approve", "--store", str(store), "--to", str(to))
     assert code == 0 and "added 0 rule(s)" in out and to.read_text() == text

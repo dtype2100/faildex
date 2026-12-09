@@ -83,7 +83,8 @@ The rules default to `~/faildex-rules.md`; `faildex link --rules PATH` selects
 another file. Re-running `faildex link --rules PATH` retargets an existing
 faildex-owned Antigravity rules symlink to the new file (leaving untracked
 symlinks and regular files alone); `faildex link --remove` deletes only
-faildex-owned links and files. Evidence lines are omitted from session context. The generated
+faildex-owned links and files. Evidence lines are omitted from session context, and so
+are tool rules recorded for other agents only (`~/.faildex/rules-evidence.md`). The generated
 command encodes the path as one shell-safe token, so Windows shell differences
 and spaces or special characters in home directories do not change its meaning.
 This encoding is not encryption.

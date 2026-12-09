@@ -296,6 +296,14 @@ class Failure:
         """The failure key a rules file is deduplicated on, whatever the rule's wording."""
         return self.sig
 
+    def entry(self):
+        """The rule as `ruleviews` records it: a failure of shell commands reaches every
+        agent, a tool's failure the agents whose sessions had it."""
+        from faildex.ruleviews import Entry, scope
+
+        shell = bool(self.commands) or self.sig in SHELL_FIXES
+        return Entry(self.rule(), scope(shell, self.agents), list(self.evidence))
+
 
 def failed_tools(db) -> list[str]:
     """The tools, by full name, with failed calls that ran no command (`tool_failures`)."""
@@ -837,14 +845,18 @@ def approve(items: list[Failure], numbers: list[int], path, found_units=None) ->
     (`rulesfile.append`). A failure with exactly one unit among `found_units` (the
     store's template hints, `autorule.unit_for`) gets that unit's exact rule; any other
     gets `Failure.rule`. Raises `rulesfile.Changed` when the file changed while writing.
+
+    The file gets the rule line only, and only when the rule reaches Claude Code; its
+    evidence and the agents it reaches go to the record (`ruleviews.write`), and a rule
+    recorded for other agents only counts as held too.
     """
+    from faildex import ruleviews
     from faildex.autorule import has_rule, own_keys, unit_for
-    from faildex.rulesfile import append
 
     picked = dict.fromkeys(n for n in numbers if 0 < n <= len(items))
     chosen = [items[n - 1] for n in picked]
 
-    def entries_for(text: str) -> list[str]:
+    def entries_for(text: str) -> list:
         out, keys, written = [], [], set()
         for item in chosen:
             # The unit first, once per call however many of its keys were chosen. Its rule
@@ -858,15 +870,15 @@ def approve(items: list[Failure], numbers: list[int], path, found_units=None) ->
                     continue
                 written.add(unit.id)
                 keys.extend(own)
-                out.append(unit.line(item.key))
+                out.append(unit.entry(item.key))
                 continue
             if item.key in keys or has_rule([item.key], text):
                 continue
             keys.append(item.key)
-            out.append(f"- {item.rule()}\n  Evidence: {', '.join(item.evidence)}\n")
+            out.append(item.entry())
         return out
 
-    return [entry.split("\n", 1)[0][2:] for entry in append(path, entries_for)]
+    return [entry.sentence for entry in ruleviews.write(Path(path), entries_for)]
 
 
 def template_generation(store) -> tuple[str | None, dict | None]:

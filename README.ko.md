@@ -640,6 +640,20 @@ e<n>; take a new snapshot.`). 교정은 오류 문장에서 나옵니다: 그 �
 자동 규칙은 그 줄을 쓸 때처럼 단위의 모든 실패 키로 세고, 다른 규칙은 그 키 하나로 셉니다. 쓸 수
 있는 힌트가 없으면 모든 규칙을 그 키 하나로 세고, 전체 `faildex ingest`를 하라는 줄을 한 줄 보입니다.
 파일이 없는 경로, 폴더, UTF-8 텍스트가 아닌 파일은 빈 목록이 아니라 오류(종료 코드 1)입니다.
+아래 기록에 있는 규칙에는 id가 붙습니다.
+
+에이전트는 세션을 시작할 때마다 규칙 파일을 통째로 읽으므로, 이 파일에는 에이전트에게 도움이 되는
+것만 둡니다. 승인된 규칙 줄만 쓰고 `Evidence:` 줄은 쓰지 않으며, 도구 규칙은 그 실패가 나온 세션의
+에이전트에게만 갑니다(셸 규칙은 모든 에이전트에게 갑니다). 근거, 규칙이 가는 에이전트, 바뀌지 않는
+id(규칙 문장 SHA-1의 앞 16진수 8자리)는 어떤 에이전트도 읽지 않는 `~/.faildex/rules-evidence.md`에
+기록하고, `faildex rules --evidence ID`가 그 항목 하나를 보여 줍니다. Antigravity 플러그인은 자기 사본
+`~/.faildex/rules-antigravity.md`에 링크하고, Codex와 Cursor는 세션 시작 때 자기 몫을 받으며, Grok
+Build는 규칙 파일에 링크합니다. 두 파일 모두 뒤에 덧붙이기만 하므로 새 규칙은 끝에 붙고 에이전트의
+프롬프트 캐시는 나머지를 그대로 씁니다. 이전에 쓴 규칙 파일은 `faildex rules --slim --to
+~/faildex-rules.md`로 근거를 한 번 옮깁니다(다시 실행해도 바뀌는 것이 없고, 직접 쓴 줄은 남습니다).
+그 뒤 `faildex link`를 실행해야 Antigravity가 자기 사본을 읽습니다. 규칙 11개(그중 9개는
+Antigravity 세션에서만 나온 브라우저 도구 규칙)인 실제 파일 하나에서 Claude Code가 읽는 파일이
+7,463바이트에서 613바이트가 되었습니다.
 
 `--store`가 없으면 명령은 `FAILDEX_STORE` 환경 변수가 가리키는 스토어를, 없으면 `./store`(저장소 안),
 `~/.faildex/store`, 공개 데모 스토어 순으로 씁니다. `report`, `intent`, `findings`는 `./store`보다 `~/.faildex/store`를 먼저 찾고,
@@ -690,7 +704,7 @@ Codex(`~/.codex/skills/faildex/`), Cursor(`~/.cursor/skills/faildex/`)에 설치
 faildex는 전체 경로로). Antigravity는 플러그인의 MCP 서버를 터미널 샌드박스 밖에서 직접
 띄웁니다. 그 샌드박스는 셸에서 `faildex` 실행을 막을 수 있습니다.
 
-Codex와 Cursor의 사용자 `hooks.json`에는 세션 시작 시 근거 줄을 뺀 규칙을
+Codex와 Cursor의 사용자 `hooks.json`에는 세션 시작 시 근거 줄과 다른 에이전트의 도구 규칙을 뺀 규칙을
 불러오는 훅 하나를 등록합니다. 셸 명령 전에 도는 훅은 넣지 않고, 이전 버전의
 `faildex link`가 쓴 faildex 훅은 지웁니다. 기존 훅은
 보존하고 변경 전에 백업하며, 제거 시 `faildex link`가 쓴 faildex 항목만 뺍니다. Codex는 `/hooks`에서

@@ -592,13 +592,17 @@ def _written(text: str) -> bytes:
     return text.replace("\n", os.linesep).encode("utf-8")
 
 
-def _expected(rel: str, rules: Path, program: str) -> bytes | None:
-    """What this faildex writes at `rel` (relative to home) with this rules file, or None."""
+def _expected(rel: str, rules: Path, program: str, home: Path | None = None) -> bytes | None:
+    """What this faildex writes at `rel` (relative to home) with this rules file, or None.
+    Antigravity's copy is of its own rules (`ruleviews.agent_rules`) once there are any."""
     if rel.endswith("/skills/faildex/SKILL.md"):
         return _written(skill_source().read_text(encoding="utf-8"))
     if rel == _AGENTS_COPY:
+        from faildex.ruleviews import agent_rules
+
+        source = agent_rules(rules, "antigravity", home)
         try:
-            return _written(COPY.format(rules) + rules.read_text(encoding="utf-8"))
+            return _written(COPY.format(source) + source.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
             return None
     if rel == _MANIFEST:
@@ -623,7 +627,7 @@ def _as_written(path: Path, home: Path, rules: Path, program: str, owned: dict |
     except OSError:
         return False
     rel = path.relative_to(home).as_posix()
-    return data == _expected(rel, rules, program) or (owned or {}).get("hashes", {}).get(
+    return data == _expected(rel, rules, program, home) or (owned or {}).get("hashes", {}).get(
         rel
     ) == _digest(data)
 
@@ -895,6 +899,15 @@ def link(
     if not rules.exists() and not dry_run:
         rules.parent.mkdir(parents=True, exist_ok=True)
         rules.write_text(HEADER, encoding="utf-8")
+    from faildex import ruleviews
+
+    if not dry_run:
+        try:
+            ruleviews.refresh_views(rules, home)
+        except OSError:
+            pass  # Antigravity keeps the copy it has, or the rules file itself
+    # Antigravity's own copy of the rules once approved rules are recorded (plan F2).
+    ag = ruleviews.agent_rules(rules, "antigravity", home)
 
     # Claude Code: one import line.
     claude = _claude_md(home)
@@ -966,7 +979,7 @@ def link(
         if not gates_off and step.status != "skipped" and asks_linked(home):
             steps.append(Step("Claude Code", "skipped", asks_folder(home), ASKS_LINK, "allow"))
 
-    # Antigravity: a plugin whose rules file is a link to ours.
+    # Antigravity: a plugin whose rules file is a link to ours (its own copy, `ag`).
     plugin = _plugin(home)
     target = plugin / "rules" / "AGENTS.md"
     target_rel = target.relative_to(home).as_posix()
@@ -988,17 +1001,22 @@ def link(
         )
     elif _symlink_path(target.parent, home):
         steps.append(Step("Antigravity", "skipped", target, "a symlink is there; left alone"))
-    elif target.is_symlink() and _resolved(target) == rules:
-        steps.append(Step("Antigravity", "already", target, f"-> {rules}"))
-    elif target.is_symlink() and not target_owned:
+    elif target.is_symlink() and _resolved(target) == ag:
+        steps.append(Step("Antigravity", "already", target, f"-> {ag}"))
+    elif target.is_symlink() and not target_owned and _resolved(target) not in (rules, ag):
+        # A link to the rules file itself is an earlier link's: it moves to the copy.
         steps.append(Step("Antigravity", "skipped", target, "a symlink is there; left alone"))
-    elif not target.is_symlink() and target.exists() and not _is_copy(target, rules):
+    elif (
+        not target.is_symlink()
+        and target.exists()
+        and not (_is_copy(target, ag) or _is_copy(target, rules))
+    ):
         steps.append(
             Step("Antigravity", "skipped", target, "a regular file is there; not replaced")
         )
     elif dry_run:
         status = "would update" if target.is_symlink() else "would link"
-        steps.append(Step("Antigravity", status, target, f"-> {rules}"))
+        steps.append(Step("Antigravity", status, target, f"-> {ag}"))
     else:
         try:
             updating = target.is_symlink()
@@ -1009,12 +1027,12 @@ def link(
             copied = target.exists()
             if not copied:
                 try:
-                    target.symlink_to(rules)
+                    target.symlink_to(ag)
                 except OSError:
                     copied = True
             if copied:
                 target.write_text(
-                    COPY.format(rules) + rules.read_text(encoding="utf-8"), encoding="utf-8"
+                    COPY.format(ag) + ag.read_text(encoding="utf-8"), encoding="utf-8"
                 )
                 steps.append(
                     Step(
@@ -1026,7 +1044,7 @@ def link(
                 )
             else:
                 status = "updated" if updating else "linked"
-                steps.append(Step("Antigravity", status, target, f"-> {rules}"))
+                steps.append(Step("Antigravity", status, target, f"-> {ag}"))
         except OSError:
             steps.append(Step("Antigravity", "skipped", target, PLUGIN_UNSAFE))
 
@@ -1148,7 +1166,7 @@ def _hashes(home: Path, owned: dict | None, names: list[str], rules: Path, progr
             data = path.read_bytes()
         except OSError:
             continue
-        if data == _expected(rel, rules, program):
+        if data == _expected(rel, rules, program, home):
             hashes[rel] = _digest(data)
         elif rel in old:
             hashes[rel] = old[rel]
@@ -1550,14 +1568,17 @@ def check(rules: Path, home: Path | None = None, program: str = "faildex") -> li
         )
     else:
         target = plugin / "rules" / "AGENTS.md"
+        from faildex.ruleviews import agent_rules
+
         if target.is_symlink():
-            status = "present" if _resolved(target) == rules else "differs"
+            ours = agent_rules(rules, "antigravity", home)
+            status = "present" if _resolved(target) == ours else "differs"
             steps.append(Step("Antigravity", status, target, f"-> {_resolved(target)}"))
         elif target.exists():
             # present only as the copy link would write now, byte for byte, as Grok's
             # copy is checked (PR #85 review, K8): not edited, not out of date
             try:
-                same = target.read_bytes() == _expected(_AGENTS_COPY, rules, "faildex")
+                same = target.read_bytes() == _expected(_AGENTS_COPY, rules, "faildex", home)
             except OSError:
                 same = False
             steps.append(Step("Antigravity", "present" if same else "differs", target, "rules copy"))

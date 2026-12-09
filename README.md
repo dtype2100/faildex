@@ -670,7 +670,21 @@ failure (0 and `-` when the store never saw it). An automatic rule counts as its
 did, over every failure key of its unit; any other rule counts its own key. Without
 usable hints every rule counts its own key, and one line says to run a full `faildex ingest`.
 A path with no file, a folder, or a file that is not UTF-8 text is an error (exit 1), not
-an empty list.
+an empty list. A rule in the record (below) shows its id.
+
+Agents load the rules file whole at every session start, so it holds only what helps
+the agent: an approved rule's line, with no `Evidence:` line, and a tool rule only for the
+agents whose sessions produced it (a shell rule reaches every agent). The evidence, the
+agents each rule reaches and a stable id (the first 8 hex digits of the rule's SHA-1) go to
+`~/.faildex/rules-evidence.md`, which no agent loads; `faildex rules --evidence ID` prints
+one entry. Antigravity's plugin links to its own copy, `~/.faildex/rules-antigravity.md`,
+and Codex and Cursor get theirs at session start; Grok Build links to the rules file. Both
+files only grow, so a new rule goes at the end and an agent's prompt cache keeps the rest.
+A rules file written before this keeps its evidence until `faildex rules --slim --to
+~/faildex-rules.md` moves it out (once; a second run changes nothing; lines you wrote
+stay); run `faildex link` afterwards so Antigravity loads its copy. On one real file of
+11 rules (9 of them browser-tool rules seen only in Antigravity) this took the file
+Claude Code loads from 7,463 to 613 bytes.
 
 Without `--store`, commands read the store named by the `FAILDEX_STORE`
 environment variable when it is set, then `./store` (inside a checkout), then
@@ -727,7 +741,7 @@ with faildex's full path): Antigravity starts a plugin's MCP servers itself, out
 terminal sandbox, which can refuse to run `faildex` from a shell.
 
 Codex and Cursor also receive one hook in their user `hooks.json`: session start
-loads approved rules without evidence lines. No hook runs before a shell command, and
+loads approved rules without evidence lines or other agents' tool rules. No hook runs before a shell command, and
 a faildex one an earlier version's `faildex link` wrote there is taken out. Existing hooks are preserved and backed up before changes;
 removal deletes only the faildex hook entries link wrote. In Codex, review and trust the new
 commands with `/hooks` before opening a new session. See [hook setup](docs/agent-hooks.md).

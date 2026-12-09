@@ -163,6 +163,12 @@ def _reads_demo_logs(args: argparse.Namespace) -> bool:
 
 def _check_rules_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Usage errors of `faildex rules` (exit code 2), before anything is read."""
+    if args.slim and args.to is None:
+        parser.error(t("err.slim_needs_to"))
+    if args.slim and (args.auto or args.approved or args.approve is not None):
+        parser.error(t("err.slim_alone"))
+    if isinstance(args.evidence, str) and args.to is None:
+        args.to = Path("~/faildex-rules.md").expanduser()  # the record of the default file
     if args.approved and args.to is None:
         parser.error(t("err.approved_needs_to"))
     if args.approved and (args.auto or args.approve is not None):
@@ -218,9 +224,11 @@ def _auto_rules(args: argparse.Namespace) -> int:
         return 1
     if args.approve is not None:
         return _auto_approve(args, rows, found, latest)
+    from faildex.ruleviews import held_text, read_record
+
     target = Path(args.to).resolve()
     rules = target.read_bytes().decode("utf-8", errors="replace") if target.is_file() else ""
-    picks = select(rows, found, rules, latest)
+    picks = select(rows, found, held_text(rules, read_record(target)), latest)
 
     from faildex.autorule import MAX_PICKS, MIN_CONVERSATIONS, RECENT_DAYS
     from faildex.insight import shown_sig
@@ -320,20 +328,21 @@ def _approve(args: argparse.Namespace, db, items: list, fingerprint: str | None)
 def _auto_approve(args: argparse.Namespace, rows: dict, found: dict, latest) -> int:
     """`faildex rules --auto --approve [--expect ID]`: write the whole automatic list, as
     it is for the rules file when its write lock is held (`rulesfile.append`)."""
+    from faildex import ruleviews
     from faildex.autorule import select
-    from faildex.rulesfile import Changed, ReadOnly, append
+    from faildex.rulesfile import Changed, ReadOnly
 
     result = {}
 
-    def entries_for(text: str) -> list[str]:
+    def entries_for(text: str) -> list:
         picks = select(rows, found, text, latest)
         result["id"] = picks.list_id
         if args.expect is not None and args.expect != picks.list_id:
             return []
-        return [unit.line() for unit in picks.picked]
+        return [unit.entry() for unit in picks.picked]
 
     try:
-        added = append(args.to, entries_for)
+        added = ruleviews.write(Path(args.to), entries_for)
     except Changed:
         print(t("err.prefix", message=t("err.rules_changed", path=args.to)))
         return 1
@@ -378,7 +387,15 @@ def _approved_rules(args: argparse.Namespace) -> int:
     if "\x00" in text:
         print(t("err.prefix", message=t("err.approved_not_text", path=where)))
         return 1
-    found, unreadable = held_lines(text)
+    from faildex.ruleviews import held_text, read_record
+
+    # With the rules recorded for other agents only, and each recorded rule's id.
+    recorded = read_record(target)
+    ids = {}
+    for entry in recorded:
+        for _, key, _ in held_lines(f"- {entry.sentence}\n")[0]:
+            ids.setdefault(key.lower(), entry.id)
+    found, unreadable = held_lines(held_text(text, recorded))
     lines = [t("approved.head", count=len(found), path=where)]
     if found:
         # The units as `--auto` makes them, of one generation of the store (`hints.usable`).
@@ -398,9 +415,10 @@ def _approved_rules(args: argparse.Namespace) -> int:
             counted = unit_stats(grouped, key, fix) if grouped is not None else None
             sessions, last = counted or stats.get(key.lower(), (0, None))
             day = last.strftime("%Y-%m-%d") if last else "-"
-            lines.append(
-                t("approved.line", number=number, key=key, tool=tool, sessions=sessions, last=day)
-            )
+            line = t("approved.line", number=number, key=key, tool=tool, sessions=sessions, last=day)
+            if key.lower() in ids:
+                line += t("approved.id", id=ids[key.lower()])
+            lines.append(line)
         if grouped is None:
             store_suffix = f" --store {_shell_path(args.store)}" if args.store_given else ""
             lines.append(t("approved.no_hints", command=f"faildex ingest{store_suffix}"))
@@ -410,9 +428,73 @@ def _approved_rules(args: argparse.Namespace) -> int:
     return 0
 
 
+def _slim_rules(args: argparse.Namespace) -> int:
+    """`faildex rules --slim --to FILE`: the evidence of a rules file written before the
+    record goes to the record, and the file keeps only Claude Code's rules (`ruleviews`)."""
+    import sys
+
+    from faildex import ruleviews
+    from faildex.insight import safe_console_text
+    from faildex.rulesfile import Changed, ReadOnly
+
+    where = _display_store_path(args.to)
+    try:
+        done = ruleviews.slim(args.to)
+    except FileNotFoundError:
+        print(t("err.prefix", message=t("err.approved_missing", path=where)))
+        return 1
+    except Changed:
+        print(t("err.prefix", message=t("err.rules_changed", path=args.to)))
+        return 1
+    except ReadOnly:
+        print(t("err.prefix", message=t("err.rules_read_only", path=args.to)))
+        return 1
+    except (OSError, UnicodeDecodeError) as err:
+        print(t("err.prefix", message=t("err.rules_unwritable", path=args.to, reason=err)))
+        return 1
+    kept = sum(entry.reaches(ruleviews.CLAUDE) for entry in done.entries)
+    lines = [
+        t("slim.size", path=where, before=done.before, after=done.after),
+        t(
+            "slim.record",
+            count=len(done.added),
+            total=len(done.entries),
+            kept=kept,
+            path=_display_store_path(ruleviews.record_path(args.to)),
+        ),
+    ]
+    for entry in done.entries:
+        lines.append(f"  {entry.id} · {', '.join(entry.agents)} · {entry.sentence[:72]}")
+    for view in done.views:
+        lines.append(t("slim.view", path=_display_store_path(view)))
+    print(safe_console_text("\n".join(lines), sys.stdout))
+    return 0
+
+
+def _rule_evidence(args: argparse.Namespace) -> int:
+    """`faildex rules --evidence ID`: one rule of the record, with its agents and evidence."""
+    import sys
+
+    from faildex import ruleviews
+    from faildex.insight import safe_console_text
+
+    wanted = args.evidence.strip().lower()
+    found = [e for e in ruleviews.read_record(args.to) if e.id.startswith(wanted) and wanted]
+    record = _display_store_path(ruleviews.record_path(args.to))
+    if len(found) != 1:
+        print(t("err.prefix", message=t("err.evidence_id", id=args.evidence, path=record)))
+        return 1
+    print(safe_console_text(found[0].block().rstrip("\n"), sys.stdout))
+    return 0
+
+
 def _rules(args: argparse.Namespace) -> int:
     import sys
 
+    if args.slim:
+        return _slim_rules(args)
+    if isinstance(args.evidence, str):
+        return _rule_evidence(args)
     if args.approved:
         return _approved_rules(args)
     if args.auto:
@@ -1572,7 +1654,15 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     rules.add_argument("--approved", action="store_true", help=t("opt.rules.approved"))
     rules.add_argument("--expect", metavar="ID", help=t("opt.rules.expect"))
     rules.add_argument("--to", type=_path, default=None, help=t("opt.rules.to"))
-    rules.add_argument("--evidence", action="store_true", help=t("opt.rules.evidence"))
+    rules.add_argument(
+        "--evidence",
+        nargs="?",
+        const=True,
+        default=False,
+        metavar="ID",
+        help=t("opt.rules.evidence"),
+    )
+    rules.add_argument("--slim", action="store_true", help=t("opt.rules.slim"))
     rules.set_defaults(run=_rules)
 
     linker = add("link")

@@ -489,5 +489,10 @@ the report it was last blocked on, so the same report after the question is let 
   by the list; your next request for it is, by the repeat index.
 - **Repeats are exact once made normal.** The same request in other words has another
   key; it is not counted with the first.
+- **Rules files are loaded whole.** Whatever an agent loads at session start (the rules
+  file, these hooks' notices) costs tokens in every session. Approved rules therefore
+  carry no `Evidence:` line, and a tool rule reaches only the agents whose sessions produced
+  it; the evidence stays in `~/.faildex/rules-evidence.md` (`faildex rules --evidence ID`,
+  `faildex rules --slim` for a file written before; see the README).
 - **The synthetic scenario is invented.** Its numbers describe its five made-up
   conversations and nothing else.

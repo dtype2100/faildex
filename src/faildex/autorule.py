@@ -222,6 +222,19 @@ class Unit:
         evidence = self.evidence if sig is None else self.by_sig[sig][2]
         return f"- {self.rule(sig=sig)}\n  Evidence: {', '.join(evidence)}\n"
 
+    def entry(self, sig: str | None = None):
+        """The rule as `ruleviews` records it: a shell rule (glob, `=`) reaches every
+        agent, a tool rule the agents of the conversations it was seen in."""
+        from faildex.ruleviews import Entry, scope
+
+        if sig is None:
+            conversations, evidence = self.conversations, self.evidence
+        else:
+            conversations, _, evidence = self.by_sig[sig]
+        agents = {conversation.split(":", 1)[0] for conversation in conversations}
+        shell = self.template in ("glob", "equals")
+        return Entry(self.rule(sig=sig), scope(shell, agents), list(evidence))
+
 
 class Picks:
     """What `select` found: the rules to write, and why the rest were left out."""

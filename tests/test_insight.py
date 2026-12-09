@@ -85,7 +85,12 @@ def test_approve_writes_only_chosen_rules_once(tmp_path):
     text = path.read_text()
     assert text.count("git pull") == 1
     assert "linker" not in text
-    assert "Evidence: demo/s1.jsonl:1" in text
+    # The evidence goes to the record, not to the file an agent loads (plan F2).
+    assert "Evidence" not in text
+    from faildex.ruleviews import read_record
+
+    (entry,) = read_record(path)
+    assert entry.evidence[0] == "demo/s1.jsonl:1" and entry.agents == ("all",)
 
 
 def test_approve_appends_to_a_utf8_rules_file(tmp_path):

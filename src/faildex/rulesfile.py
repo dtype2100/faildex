@@ -108,8 +108,11 @@ def _unlink(tmp: str) -> None:
         pass
 
 
-def append(path: str | Path, entries_for: Callable[[str], list[str]]) -> list[str]:
+def append(
+    path: str | Path, entries_for: Callable[[str], list[str]], header: str = HEADER
+) -> list[str]:
     """Add the entries `entries_for(text)` names for the file's current text; return them.
+    A new file starts with `header`.
 
     Raises `Changed` when the file changed between the read and the swap (nothing is
     written then), and OSError when it cannot be read or written; on any failure the
@@ -133,7 +136,7 @@ def append(path: str | Path, entries_for: Callable[[str], list[str]]) -> list[st
         # New lines end the way the file's lines do: CRLF if it has any, else LF.
         newline = "\r\n" if "\r\n" in text else "\n"
         if not text:
-            head = HEADER
+            head = header
         elif not text.endswith("\n"):
             head = text + newline
         else:
@@ -148,3 +151,30 @@ def append(path: str | Path, entries_for: Callable[[str], list[str]]) -> list[st
             _unlink(tmp)
             raise
     return entries
+
+
+def rewrite(path: str | Path, change: Callable[[str], str]) -> bool:
+    """Put `change(text)` in the file in place of its text, as `append` writes (lock,
+    SHA-256 check, temporary file); whether anything changed. `faildex rules --slim` is
+    its one user: the one time faildex takes lines out of a rules file.
+
+    Raises `Changed` when the file changed between the read and the swap, `ReadOnly`
+    when its write permission was taken off; the file is then as it was."""
+    target = Path(path).resolve()
+    with held(lock_path(target)):
+        if target.is_file() and not os.access(target, os.W_OK):
+            raise ReadOnly(target)
+        before = _read(target)
+        text = before.decode("utf-8") if before else ""
+        after = change(text)
+        if after == text:
+            return False
+        tmp = stage(target, after.encode("utf-8"))
+        try:
+            if _digest(_read(target)) != _digest(before):
+                raise Changed(target)
+            _replace(tmp, target)
+        except BaseException:
+            _unlink(tmp)
+            raise
+    return True
