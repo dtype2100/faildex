@@ -61,7 +61,9 @@ def test_status_then_summary_and_three_lines_passes():
         "완료.\n핵심 요약\n- a\n- b\n- c",
         "**미완료: 테스트 1개 실패**\n\n**핵심요약**\n1. a\n\n2. b\n3. c",
         "Done.\n## Key Summary\n* a\n* b\n* c",
-        "# 완료\n> 핵심요약:\n1) a\n2) b\n3) c",
+        "**완료**\n> 핵심요약:\n1) a\n2) b\n3) c",
+        "작업을 마쳤고 핵심요약은 아래에 적었습니다.\n완료.\n## 핵심요약\n- a\n- b\n- c",
+        "핵심요약은 아래 세 줄로 정리했고 자세한 내용은 표에 있습니다.\n완료.\n## 핵심요약 (3줄)\n- a\n- b\n- c",
         "Merged.\nPR #12 is on main.\n### 핵심요약\n1. a\n2. b\n3. c",
     ],
 )
@@ -73,6 +75,19 @@ def test_status_summary_variants_that_pass(head):
     "head, code",
     [
         ("## 핵심요약\n1. a\n2. b\n3. c", rg.STATUS_MISSING),  # no status line first
+        ("# F1 보고서\n## 핵심요약\n- a\n- b\n- c", rg.STATUS_MISSING),  # a title is no status
+        ("# 완료\n> 핵심요약:\n1) a\n2) b\n3) c", rg.STATUS_MISSING),  # nor is any heading
+        ("---\n핵심요약\n- a\n- b\n- c", rg.STATUS_MISSING),  # a thematic break
+        ("* * *\n핵심요약\n- a\n- b\n- c", rg.STATUS_MISSING),
+        ("| 상태 | 완료 |\n핵심요약\n- a\n- b\n- c", rg.STATUS_MISSING),  # a table line
+        (
+            "The key summary is below, see the details.\n- a\n- b\n- c",
+            rg.SUMMARY_MISSING,
+        ),  # prose that names the summary is no heading
+        (
+            "Key summary of the work done today and what is left.\n- a\n- b\n- c",
+            rg.SUMMARY_MISSING,
+        ),  # a line that starts with the heading but goes on as a sentence
         (
             "요청하신 작업을 모두 마쳤고 보고서와 영상도 함께 올려 두었으며 다음 단계도 정리했습니다.\n핵심요약\n1. a\n2. b\n3. c",
             rg.STATUS_MISSING,
@@ -156,6 +171,37 @@ def test_lang_ko_skips_short_and_structured_answers():
 
 def test_an_answer_with_no_letters_passes_lang_ko():
     assert _one(KO, "1234567890 " * 40).passed is True
+
+
+PATHS = (
+    "src/faildex/reportgate.py:629 tests/test_report_gate_v2.py docs/report-gates.md "
+    "session_id prompt_id CLAUDE_CODE_ENTRYPOINT=sdk-cli https://example.com/a/b.html"
+)
+
+
+def test_paths_and_identifiers_do_not_count_for_lang_ko():
+    """A Korean technical report names many files without backticks; they are not English."""
+    answer = "\n".join(
+        f"- {PATHS}를 고쳤습니다. 확인 완료." for _ in range(5)
+    )
+    assert len(answer) > 300
+    assert rg.korean_share(answer) >= rg.KO_SHARE
+    assert _one(KO, answer).passed is True
+    english = "\n".join(f"- I fixed {PATHS} and checked it." for _ in range(5))
+    assert _one(KO, english).code == rg.NOT_KOREAN
+
+
+def test_an_indented_code_block_does_not_count_for_lang_ko():
+    code = "\n".join("    result = compute(value, other) and more english words" for _ in range(30))
+    answer = "아래 코드를 바꿨고 테스트를 통과했습니다.\n\n" + code + "\n\n확인했습니다.\n"
+    assert len(answer) > 300
+    assert _one(KO, answer).passed is True
+    nested = "\n".join(
+        f"- 항목 {n}\n    - English nested bullet item that explains things {n}" for n in range(8)
+    )  # an indented list item is prose, not code
+    assert _one(KO, nested).code == rg.NOT_KOREAN
+    english = "I changed the code below.\n\n" + code + "\n\nAll tests pass now, see above.\n"
+    assert _one(KO, english).code == rg.NOT_KOREAN
 
 
 # Validation and the spec hash ---------------------------------------------------------------
@@ -429,6 +475,21 @@ def test_shadow_and_enforce_together(plain):
     assert [e["gate"] for e in _events("gate_failed")] == ["user:status"]
 
 
+def test_a_shadow_gate_records_once_per_instruction(plain):
+    """A Stop that an enforced gate blocks runs again; the shadow gate that fails each time
+    is recorded once for the instruction, not once for each Stop."""
+    _load([{**SS, "mode": "enforce"}, {**KO, "mode": "shadow"}])
+    _hook(plain, "UserPromptSubmit")
+    assert _hook(plain, "Stop", BAD)["decision"] == "block"
+    assert _hook(plain, "Stop", BAD + "\nmore english")["decision"] == "block"
+    _hook(plain, "Stop", BAD + "\nstill english")
+    assert [e["gate"] for e in _events("gate_would_block")] == ["user:ko"]
+    _hook(plain, "UserPromptSubmit", prompt="p-2")
+    _hook(plain, "Stop", BAD, prompt="p-2")
+    found = [(e["prompt_id"], e["gate"]) for e in _events("gate_would_block")]
+    assert sorted(found) == [("p-1", "user:ko"), ("p-2", "user:ko")]
+
+
 def test_a_question_or_plan_mode_records_no_would_block(plain):
     _load([{**KO, "mode": "shadow"}])
     _hook(plain, "UserPromptSubmit")
@@ -485,6 +546,62 @@ def test_init_writes_the_v2_starter_and_list_shows_it(capsys, monkeypatch, tmp_p
     assert rows[0]["mode"] == "shadow" and rows[0]["sessions"] == "human"
 
 
+def test_list_json_shows_the_values_in_effect(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _cli(capsys, "init", "--report")
+    rows = json.loads(_cli(capsys, "list", "--report", "--json")[1])["gates"]
+    status, ko = rows
+    assert "headings" not in status  # the spec: defaults left out (its hash is unchanged)
+    assert status["effective"] == {
+        "template": "status-summary", "min_chars": 1500, "mode": "shadow", "sessions": "human",
+        "agent_env": ["FAILDEX_AGENT_DRIVEN"], "headings": list(rg.DEFAULT_HEADINGS),
+        "status_chars": 40,
+    }  # fmt: skip
+    assert ko["effective"] == {
+        "template": "lang-ko", "min_chars": 300, "mode": "shadow", "sessions": "human",
+        "agent_env": ["FAILDEX_AGENT_DRIVEN"], "ko_share": rg.KO_SHARE,
+    }  # fmt: skip
+
+
+def test_list_counts_would_block_once_per_instruction(capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _cli(capsys, "init", "--report")
+    log = _home() / ".faildex" / "events.jsonl"
+    lines = [
+        _line(event_id="a1", session_id="s1", prompt_id="p1", stop_seq=1),
+        _line(event_id="a2", session_id="s1", prompt_id="p1", stop_seq=2),  # same instruction
+        _line(
+            event_id="a3",
+            session_id="s1",
+            prompt_id="p2",
+            reason=rg.SUMMARY_MISSING,
+            ts="2026-12-10T00:00:00Z",
+        ),
+        _line(
+            event_id="a4", session_id="s2", prompt_id="p1", gate="user:lang-ko", reason=rg.NOT_KOREAN
+        ),
+    ]
+    log.write_text("".join(json.dumps(e) + "\n" for e in lines), encoding="utf-8")
+    rows = {r["id"]: r for r in json.loads(_cli(capsys, "list", "--report", "--json")[1])["gates"]}
+    assert rows["status-summary"]["would_block"]["instructions"] == 0  # user:status is not it
+    assert rows["lang-ko"]["would_block"] == {
+        "instructions": 1, "reasons": {rg.NOT_KOREAN: 1},
+        "first": "2026-12-09T00:00:00Z", "last": "2026-12-09T00:00:00Z",
+    }  # fmt: skip
+    log.write_text(
+        "".join(json.dumps({**e, "gate": "user:status-summary"}) + "\n" for e in lines[:3]),
+        encoding="utf-8",
+    )
+    rows = {r["id"]: r for r in json.loads(_cli(capsys, "list", "--report", "--json")[1])["gates"]}
+    assert rows["status-summary"]["would_block"] == {
+        "instructions": 2, "reasons": {rg.STATUS_MISSING: 1, rg.SUMMARY_MISSING: 1},
+        "first": "2026-12-09T00:00:00Z", "last": "2026-12-10T00:00:00Z",
+    }  # fmt: skip
+    code, out = _cli(capsys, "list", "--report")
+    assert code == 0
+    assert "would have blocked 2 instructions (status_missing 1, summary_missing 1)" in out
+
+
 def test_check_marks_a_shadow_failure(capsys, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     _cli(capsys, "init", "--report")
@@ -517,8 +634,14 @@ def test_trust_names_the_template(capsys, monkeypatch, tmp_path):
         "~" * 500_000 + "\n" + "a" * 500_000,
         "가나다 abc `x` ~~~\n" * 60_000,
         "\n" * 1_000_000 + "x",
+        "a" * 1_000_000,
+        "a/" * 500_000,
+        "a." * 500_000 + "x",
+        "    abc def\n" * 80_000,
+        "핵심요약 " * 200_000,
     ],
-    ids=["backticks", "fences", "tildes", "mixed", "blank lines"],
+    ids=["backticks", "fences", "tildes", "mixed", "blank lines", "letters", "slashes",
+         "dots", "indented", "headings"],
 )
 def test_the_templates_read_a_1mb_answer_in_linear_time(answer):
     import time

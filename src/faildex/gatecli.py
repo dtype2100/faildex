@@ -737,13 +737,19 @@ def _report_init(path: Path) -> int:
 
 
 def _report_list(loaded, as_json: bool) -> int:
+    from faildex import eventlog
     from faildex import reportgate as rg
 
+    counts = eventlog.would_block(eventlog.read_events(eventlog.default_path()))
+    none = {"instructions": 0, "reasons": {}, "first": None, "last": None}
     if as_json:
-        rows = [
-            {**gate.spec(), "spec_sha256": rg.spec_hash(gate), "trust": gate.trust}
-            for gate in loaded.gates
-        ]
+        rows = []
+        for gate in loaded.gates:
+            row = {**gate.spec(), "spec_sha256": rg.spec_hash(gate), "trust": gate.trust}
+            if gate.template is not None:
+                row["effective"] = gate.effective()
+            row["would_block"] = counts.get(gate.key, none)
+            rows.append(row)
         print(json.dumps({"file": str(loaded.path), "gates": rows}, indent=2, ensure_ascii=False))
         return 0
     if not loaded.gates:
@@ -766,6 +772,11 @@ def _report_list(loaded, as_json: bool) -> int:
         print("  " + t("gate.report.message", message=gate.message))
         if gate.shadow:
             print("  " + t("gate.report.mode.shadow"))
+        found = counts.get(gate.key)
+        if found is not None:
+            reasons = ", ".join(f"{code} {n}" for code, n in found["reasons"].items())
+            print("  " + t("gate.report.would_block", count=found["instructions"],
+                           reasons=reasons, first=found["first"], last=found["last"]))  # fmt: skip
         if gate.sessions == "human":
             env = ", ".join(gate.agent_env) or "-"
             print("  " + t("gate.report.sessions.human", env=env))
