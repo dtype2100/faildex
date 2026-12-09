@@ -13,7 +13,7 @@ import pytest
 from faildex import reportgate as rg
 from faildex.cli import main
 
-STARTER = rg.starter()["gates"][0]
+STARTER = rg.summary_first()["gates"][0]  # the v1 example, a pattern gate
 PAD = "\n".join(f"- item {n}: the change and how it was checked." for n in range(12))
 
 
@@ -53,8 +53,8 @@ def _run(capsys, *argv):
 # W2-1: the file ---------------------------------------------------------------------------
 
 
-def test_the_starter_follows_the_contract():
-    (gate,) = rg.starter()["gates"]
+def test_the_v1_example_follows_the_contract():
+    (gate,) = rg.summary_first()["gates"]
     assert gate["id"] == "summary-first" and gate["scope"] == "head"
     assert (gate["head_chars"], gate["min_chars"]) == (1500, 300)
     assert gate["message"] == "Open the report with a three-line key summary (핵심요약)."
@@ -542,7 +542,7 @@ def test_trust_outside_a_terminal_is_refused(capsys, monkeypatch, tmp_path):
 def test_trust_in_a_terminal(capsys, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)  # not a git repository: report gates do not need one
     _tty(monkeypatch, True)
-    _run(capsys, "init", "--report")
+    _write([STARTER])
     code, out = _run(capsys, "trust", "--report")
     (gate,) = rg.load(_home()).gates
     assert code == 0 and gate.trust == "trusted"
@@ -569,10 +569,10 @@ def test_init_twice_keeps_the_file(capsys, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     code, out = _run(capsys, "init", "--report")
     path = rg.gates_path(_home())
-    assert code == 0 and str(path) in out and "summary-first" in out
-    assert "for reports written in Korean" in out
+    assert code == 0 and str(path) in out and "status-summary, lang-ko" in out
+    assert "shadow" in out and "never block" in out
     assert json.loads(path.read_text(encoding="utf-8")) == rg.starter()
-    path.write_text(path.read_text(encoding="utf-8").replace("1500", "1200"), encoding="utf-8")
+    path.write_text(path.read_text(encoding="utf-8").replace("shadow", "enforce"), encoding="utf-8")
     edited = path.read_text(encoding="utf-8")
     code, out = _run(capsys, "init", "--report")
     assert code == 0 and "left as it is" in out
@@ -584,7 +584,7 @@ def test_list(capsys, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     code, out = _run(capsys, "list", "--report")
     assert code == 1 and "gate init --report" in out
-    _run(capsys, "init", "--report")
+    _write([STARTER])
     code, out = _run(capsys, "list", "--report")
     assert code == 0
     assert "summary-first  not trusted" in out and STARTER["pattern"] in out
@@ -605,7 +605,7 @@ def test_list(capsys, monkeypatch, tmp_path):
 
 def test_check_exit_codes(capsys, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    _run(capsys, "init", "--report")
+    _write([STARTER])
     good = tmp_path / "good.md"
     good.write_text("**핵심요약**\n" + SUMMARY + PAD, encoding="utf-8")
     bad = tmp_path / "bad.md"
@@ -626,7 +626,7 @@ def test_check_exit_codes(capsys, monkeypatch, tmp_path):
 
 def test_check_reads_a_message_file_with_a_byte_order_mark(capsys, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    _run(capsys, "init", "--report")
+    _write([STARTER])
     answer = tmp_path / "bom.md"
     answer.write_bytes(("핵심요약\r\n" + SUMMARY + PAD).encode("utf-8-sig"))
     code, out = _run(capsys, "check", "--report", "--message-file", str(answer))
@@ -656,7 +656,7 @@ def test_korean_output(capsys, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FAILDEX_LANG", "ko")
     code, out = _run(capsys, "init", "--report")
-    assert code == 0 and "summary-first" in out and "썼습니다" in out
+    assert code == 0 and "status-summary" in out and "썼습니다" in out and "섀도" in out
     assert "그대로" in _run(capsys, "init", "--report")[1]
     code, out = _run(capsys, "list", "--report")
     assert code == 0 and "신뢰되지 않음" in out

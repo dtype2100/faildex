@@ -7,7 +7,13 @@ from `~/.faildex/report-gates.json`, one file for the user across every project.
 ```
 
 A gate checks only the form of the answer: whether its pattern is found in the first
-`head_chars` characters (`scope: "head"`) or in the first ALL_CHARS characters (`"all"`).
+`head_chars` characters (`scope: "head"`) or in the first ALL_CHARS characters (`"all"`),
+or, with `template` instead of a pattern, a built-in check: `status-summary` (a short
+status line, then a key summary heading and three lines) or `lang-ko` (the answer is in
+Korean). A gate with `mode: "shadow"` never blocks: the Stop hook records a
+`gate_would_block` event instead. `sessions: "human"` limits a gate to sessions a person
+directs (not `claude -p`, the Agent SDK, a session marked by an `agent_env` variable, or an
+instruction starting with one of `agent_prompt_prefixes`).
 Answers shorter than `min_chars` (counted without leading and trailing white space) are
 not checked. The patterns run in a separate Python process (`python -I`) that is stopped
 after TIMEOUT seconds: a pattern that backtracks without end is then skipped, never a
@@ -20,13 +26,14 @@ changed since (key order and written defaults aside) is `changed` and is not che
 trusted again. Events name a report gate `user:<id>` (`ReportGate.key`).
 
 The Stop hook calls `load(Path.home())`, then `check(answer, loaded.gates,
-permission_mode=...)`. See docs/report-gates.md.
+permission_mode=..., session=session_of(...))`. See docs/report-gates.md.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import queue
 import re
 import subprocess
@@ -59,8 +66,44 @@ MUSTS = ("match", "not_match")
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 _FINDING = re.compile(r"[0-9a-f]{16}")
 _GATE_KEYS = frozenset(
-    ["id", "pattern", "flags", "scope", "head_chars", "min_chars", "message", "must", "finding"]
-)
+    ["id", "pattern", "flags", "scope", "head_chars", "min_chars", "message", "must", "finding",
+     "template", "mode", "sessions", "agent_env", "headings", "status_chars"]
+)  # fmt: skip
+_PATTERN_KEYS = ("pattern", "flags", "scope", "head_chars", "must")  # not with a template
+
+# v2: built-in templates, the session scope and the mode ------------------------------------
+STATUS_SUMMARY = "status-summary"
+LANG_KO = "lang-ko"
+TEMPLATES = (STATUS_SUMMARY, LANG_KO)
+TEMPLATE_MIN_CHARS = {STATUS_SUMMARY: 1500, LANG_KO: 300}
+TEMPLATE_MESSAGES = {
+    STATUS_SUMMARY: "Open with a short done/not-done line, then a key summary (핵심요약) of three lines.",
+    LANG_KO: "Answer in Korean (code blocks aside).",
+}
+DEFAULT_HEADINGS = ("핵심요약", "핵심 요약", "Key summary")
+MAX_HEADINGS = 10
+MAX_HEADING = 40
+STATUS_CHARS = 40  # the status line before the heading has at most this many characters
+MAX_STATUS_CHARS = 200
+FIRST_LINES = 4  # the heading is one of the first this many lines that are not blank
+SUMMARY_LINES = 3
+KO_SHARE = 0.2  # lang-ko fails below this share of Hangul among the letters
+MODES = ("enforce", "shadow")
+SESSIONS = ("all", "human")
+# A set (not empty) variable of these names marks a session another agent drives.
+DEFAULT_AGENT_ENV = ("FAILDEX_AGENT_DRIVEN",)
+MAX_AGENT_ENV = 20
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+HEADLESS_PREFIX = "sdk"  # CLAUDE_CODE_ENTRYPOINT sdk-cli (claude -p), sdk-ts, sdk-py
+
+# Why a gate failed, as events carry it (never the answer's words).
+NO_MATCH = "no_match"  # a pattern that must match did not
+FORBIDDEN = "forbidden_match"  # a pattern that must not match did
+STATUS_MISSING = "status_missing"
+SUMMARY_MISSING = "summary_missing"
+SUMMARY_SHORT = "summary_short"
+NOT_KOREAN = "not_korean"
+REASON_CODES = (NO_MATCH, FORBIDDEN, STATUS_MISSING, SUMMARY_MISSING, SUMMARY_SHORT, NOT_KOREAN)
 _FILE_KEYS = frozenset(["version", "gates"])
 
 # The reason a passing result gives; a failing one gives the gate's message. The last four
@@ -71,6 +114,8 @@ SHORT = "short"
 PLAN = "plan mode"
 TIMEOUT_REASON = "timeout"
 ERROR = "error"
+STRUCTURED = "structured"  # a template skips an answer that starts with '{' or '[' (JSON)
+OTHER_SESSION = "other session"  # `sessions: "human"` and this session is not one
 
 # For reports written in Korean: the first line that is not empty (a byte order mark,
 # white space, '#', '*' and '>' aside) starts with 핵심요약, and three lines that are not
@@ -85,7 +130,8 @@ STARTER_PATTERN = (
 )
 STARTER_HEAD_CHARS = 1500
 
-STARTER_ID = "summary-first"
+STARTER_ID = "summary-first"  # the v1 example (summary_first())
+STARTER_IDS = (STATUS_SUMMARY, LANG_KO)
 
 
 class ReportGateError(ValueError):
@@ -104,6 +150,12 @@ class ReportGate:
     must: str = "match"
     finding: str | None = None  # the finding key this gate answers (for the gap note)
     trust: str = "untrusted"  # trusted, untrusted, or changed (trusted before)
+    template: str | None = None  # a built-in check in place of the pattern
+    mode: str = "enforce"  # shadow: record gate_would_block, never block
+    sessions: str = "all"  # human: only sessions a person directs
+    agent_env: tuple[str, ...] = DEFAULT_AGENT_ENV
+    headings: tuple[str, ...] = DEFAULT_HEADINGS
+    status_chars: int = STATUS_CHARS
 
     @property
     def key(self) -> str:
@@ -114,32 +166,72 @@ class ReportGate:
     def trusted(self) -> bool:
         return self.trust == "trusted"
 
+    @property
+    def shadow(self) -> bool:
+        return self.mode == "shadow"
+
     def spec(self) -> dict:
-        """The definition with its defaults filled and its flags sorted."""
-        return {
-            "id": self.id,
-            "pattern": self.pattern,
-            "flags": sorted(self.flags),
-            "scope": self.scope,
-            "head_chars": self.head_chars,
-            "min_chars": self.min_chars,
-            "message": self.message,
-            "must": self.must,
-            "finding": self.finding,
-        }
+        """The definition with its defaults filled and its flags sorted. A v2 key is in it
+        only when it differs from its default, so a gate written before v2 keeps its spec
+        and its hash (and stays trusted)."""
+        if self.template is None:
+            found = {
+                "id": self.id,
+                "pattern": self.pattern,
+                "flags": sorted(self.flags),
+                "scope": self.scope,
+                "head_chars": self.head_chars,
+                "min_chars": self.min_chars,
+                "message": self.message,
+                "must": self.must,
+                "finding": self.finding,
+            }
+        else:
+            found = {
+                "id": self.id,
+                "template": self.template,
+                "min_chars": self.min_chars,
+                "message": self.message,
+                "finding": self.finding,
+            }
+            if self.template == STATUS_SUMMARY:
+                if self.headings != DEFAULT_HEADINGS:
+                    found["headings"] = list(self.headings)
+                if self.status_chars != STATUS_CHARS:
+                    found["status_chars"] = self.status_chars
+        if self.mode != "enforce":
+            found["mode"] = self.mode
+        if self.sessions != "all":
+            found["sessions"] = self.sessions
+        if tuple(sorted(self.agent_env)) != tuple(sorted(DEFAULT_AGENT_ENV)):
+            found["agent_env"] = sorted(self.agent_env)
+        return found
 
 
 @dataclass(frozen=True)
 class ReportResult:
     """One gate's verdict. `skipped`: the gate did not judge the answer (short, plan mode,
-    timeout, error) and does not block; `passed` is then True. `reason` is English: the
-    gate's message when it failed, else one of MATCHED, NOT_MATCHED, SHORT, PLAN,
-    TIMEOUT_REASON or ERROR."""
+    timeout, error, a JSON answer for a template, a session the gate is not for) and does
+    not block; `passed` is then True. `reason` is English: the gate's message when it
+    failed, else one of MATCHED, NOT_MATCHED, SHORT, PLAN, TIMEOUT_REASON, ERROR,
+    STRUCTURED or OTHER_SESSION. `code`, for a failure only, is one of REASON_CODES."""
 
     id: str
     passed: bool
     skipped: bool
     reason: str
+    code: str | None = None
+
+
+@dataclass(frozen=True)
+class Session:
+    """What a hook can tell of the session: CLAUDE_CODE_ENTRYPOINT, the names of the
+    environment variables that are set (not empty), and whether the instruction started
+    with one of `agent_prompt_prefixes` (another agent wrote it)."""
+
+    entrypoint: str | None = None
+    env: frozenset = frozenset()
+    agent_prompt: bool = False
 
 
 @dataclass
@@ -163,7 +255,21 @@ def trust_path(home: Path) -> Path:
 
 
 def starter() -> dict:
-    """The file `faildex gate init --report` writes: the contract's one example."""
+    """The file `faildex gate init --report` writes: the two templates, in shadow mode
+    (they record what they would block and never block), for sessions a person directs."""
+    return {
+        "version": 1,
+        "gates": [
+            {"id": STATUS_SUMMARY, "template": STATUS_SUMMARY, "mode": "shadow",
+             "sessions": "human"},
+            {"id": LANG_KO, "template": LANG_KO, "mode": "shadow", "sessions": "human"},
+        ],
+    }  # fmt: skip
+
+
+def summary_first() -> dict:
+    """A file with the v1 example: the pattern gate `summary-first` (enforced, every
+    session), for reports that open with 핵심요약 on their first line."""
     return {
         "version": 1,
         "gates": [
@@ -206,9 +312,18 @@ def _gate(entry: object, number: int) -> ReportGate:
             f"{where}: id must be 1-40 of a-z, 0-9, '-' and '_', starting with a letter or digit"
         )
     where = f"gate {gate_id}"
+    template = entry.get("template")
+    if template is not None:
+        return _template_gate(entry, gate_id, where, template)
+    for key in ("headings", "status_chars"):
+        if key in entry:
+            raise ReportGateError(f"{where}: {key} goes only with template {STATUS_SUMMARY}")
     pattern = entry.get("pattern")
     if not isinstance(pattern, str) or not 1 <= len(pattern) <= MAX_PATTERN:
-        raise ReportGateError(f"{where}: pattern must be text of 1 to {MAX_PATTERN} characters")
+        raise ReportGateError(
+            f"{where}: pattern must be text of 1 to {MAX_PATTERN} characters"
+            f" (or give a template: {', '.join(TEMPLATES)})"
+        )
     try:  # a lone surrogate ("\ud800" in the JSON) has no UTF-8: it could not be hashed
         pattern.encode("utf-8")
     except UnicodeEncodeError as err:
@@ -231,20 +346,11 @@ def _gate(entry: object, number: int) -> ReportGate:
     min_chars = _int(
         entry.get("min_chars", DEFAULT_MIN_CHARS), "min_chars", where, 0, MAX_MIN_CHARS
     )
-    message = entry.get("message")
-    if (
-        not isinstance(message, str)
-        or not message.strip()
-        or len(message) > MAX_MESSAGE
-        or not _one_line(message)
-    ):
-        raise ReportGateError(f"{where}: message must be one line of 1 to {MAX_MESSAGE} characters")
+    message = _message(entry.get("message"), where)
     must = entry.get("must", "match")
     if must not in MUSTS:
         raise ReportGateError(f"{where}: must must be match or not_match")
-    finding = entry.get("finding")
-    if finding is not None and (not isinstance(finding, str) or not _FINDING.fullmatch(finding)):
-        raise ReportGateError(f"{where}: finding must be a finding key (16 of 0-9, a-f)")
+    finding = _finding(entry.get("finding"), where)
     try:
         re.compile(pattern, _bits(flags))
     except (re.error, RecursionError, OverflowError, ValueError, TypeError) as err:
@@ -259,6 +365,95 @@ def _gate(entry: object, number: int) -> ReportGate:
         min_chars=min_chars,
         must=must,
         finding=finding,
+        **_v2(entry, where),
+    )
+
+
+def _message(message: object, where: str) -> str:
+    if (
+        not isinstance(message, str)
+        or not message.strip()
+        or len(message) > MAX_MESSAGE
+        or not _one_line(message)
+    ):
+        raise ReportGateError(f"{where}: message must be one line of 1 to {MAX_MESSAGE} characters")
+    return message
+
+
+def _finding(finding: object, where: str) -> str | None:
+    if finding is not None and (not isinstance(finding, str) or not _FINDING.fullmatch(finding)):
+        raise ReportGateError(f"{where}: finding must be a finding key (16 of 0-9, a-f)")
+    return finding
+
+
+def _v2(entry: dict, where: str) -> dict:
+    """`mode`, `sessions` and `agent_env`, which any gate may have."""
+    mode = entry.get("mode", "enforce")
+    if mode not in MODES:
+        raise ReportGateError(f"{where}: mode must be enforce or shadow")
+    sessions = entry.get("sessions", "all")
+    if sessions not in SESSIONS:
+        raise ReportGateError(f"{where}: sessions must be all or human")
+    names = entry.get("agent_env", list(DEFAULT_AGENT_ENV))
+    if (
+        not isinstance(names, list)
+        or len(names) > MAX_AGENT_ENV
+        or any(not isinstance(name, str) or not _ENV_NAME.fullmatch(name) for name in names)
+        or len(set(names)) != len(names)
+    ):
+        raise ReportGateError(
+            f"{where}: agent_env must be a list of at most {MAX_AGENT_ENV} environment variable"
+            " names (A-Z, a-z, 0-9 and _), each once"
+        )
+    return {"mode": mode, "sessions": sessions, "agent_env": tuple(names)}
+
+
+def _template_gate(entry: dict, gate_id: str, where: str, template: object) -> ReportGate:
+    if template not in TEMPLATES:
+        raise ReportGateError(f"{where}: template must be {' or '.join(TEMPLATES)}")
+    given = [key for key in _PATTERN_KEYS if key in entry]
+    if given:
+        raise ReportGateError(f"{where}: a template gate takes no {', '.join(given)}")
+    headings, status_chars = DEFAULT_HEADINGS, STATUS_CHARS
+    if template == STATUS_SUMMARY:
+        listed = entry.get("headings", list(DEFAULT_HEADINGS))
+        if (
+            not isinstance(listed, list)
+            or not 1 <= len(listed) <= MAX_HEADINGS
+            or any(
+                not isinstance(h, str)
+                or not _norm(h)
+                or len(h) > MAX_HEADING
+                or not _one_line(h)
+                for h in listed
+            )
+        ):
+            raise ReportGateError(
+                f"{where}: headings must be a list of 1 to {MAX_HEADINGS} one-line texts of 1 to"
+                f" {MAX_HEADING} characters"
+            )
+        headings = tuple(listed)
+        status_chars = _int(
+            entry.get("status_chars", STATUS_CHARS), "status_chars", where, 1, MAX_STATUS_CHARS
+        )
+    else:
+        for key in ("headings", "status_chars"):
+            if key in entry:
+                raise ReportGateError(f"{where}: {key} goes only with template {STATUS_SUMMARY}")
+    min_chars = _int(
+        entry.get("min_chars", TEMPLATE_MIN_CHARS[template]), "min_chars", where, 0, MAX_MIN_CHARS
+    )
+    message = _message(entry.get("message", TEMPLATE_MESSAGES[template]), where)
+    return ReportGate(
+        id=gate_id,
+        pattern="",
+        message=message,
+        min_chars=min_chars,
+        finding=_finding(entry.get("finding"), where),
+        template=template,
+        headings=headings,
+        status_chars=status_chars,
+        **_v2(entry, where),
     )
 
 
@@ -368,6 +563,127 @@ def write_trust(home: Path, gates, *, at: str | None = None, wait: float | None 
             written.append(entry)
         gates_module.replace_json(target, record)
     return written
+
+
+# The session: who directs it ---------------------------------------------------------------
+
+
+def session_of(payload: dict, environ=None, *, agent_prompt: bool = False) -> Session:
+    """What the hook can tell of its session. Claude Code gives a hook no field that says
+    `claude -p` or another agent; it sets CLAUDE_CODE_ENTRYPOINT in its own environment,
+    which the hook inherits (`cli`, `claude-desktop`, ... for a person; `sdk-cli` for
+    `claude -p`, `sdk-ts`/`sdk-py` for the Agent SDK). `environ` is os.environ unless
+    given; `agent_prompt` says the instruction started with an agent prompt prefix
+    (`agent_prompt`, read at UserPromptSubmit, where the prompt is)."""
+    environ = os.environ if environ is None else environ
+    entry = environ.get("CLAUDE_CODE_ENTRYPOINT")
+    names = frozenset(name for name, value in environ.items() if isinstance(value, str) and value)
+    return Session(
+        entrypoint=entry if isinstance(entry, str) and entry else None,
+        env=names,
+        agent_prompt=bool(agent_prompt),
+    )
+
+
+def agent_prompt(prompt: object, home: Path | None = None) -> bool:
+    """Whether the instruction starts (after leading blanks) with one of the
+    `agent_prompt_prefixes` of `home`/.faildex/config.json: another agent wrote it."""
+    if not isinstance(prompt, str):
+        return False
+    from faildex.repeat import agent_prefixes
+
+    start = prompt.lstrip()
+    return any(prefix and start.startswith(prefix) for prefix in agent_prefixes(home))
+
+
+def applies(gate: ReportGate, session: Session | None) -> bool:
+    """Whether the gate judges answers of this session. `sessions: "all"`: always.
+    `"human"`: not in a headless run (CLAUDE_CODE_ENTRYPOINT sdk-*), not when one of the
+    gate's `agent_env` variables is set, not for an instruction another agent wrote; a
+    session nothing is known of (None, as in `gate check --report`) is judged."""
+    if gate.sessions == "all" or session is None:
+        return True
+    if session.entrypoint is not None and session.entrypoint.startswith(HEADLESS_PREFIX):
+        return False
+    if any(name in session.env for name in gate.agent_env):
+        return False
+    return not session.agent_prompt
+
+
+# The templates ------------------------------------------------------------------------------
+
+_MD_HEADING = re.compile(r"#{1,6}(?:\s|$)")
+_FENCE_OPEN = re.compile(r"`{3,}|~{3,}")  # at the start of a line, indent aside
+_INLINE_CODE = re.compile(r"`[^`\n]*`")
+
+
+def _norm(text: str) -> str:
+    """A heading as it is compared: no white space, case folded."""
+    return "".join(text.split()).casefold()
+
+
+def _structured(message: str) -> bool:
+    return message.lstrip("\ufeff \t\r\n").startswith(("{", "["))
+
+
+def status_summary(message: str, gate: ReportGate) -> str | None:
+    """None when the answer opens as the template asks, else the reason code. Among the
+    first FIRST_LINES lines that are not blank, a line holds one of the headings (white
+    space and case aside); the line before it, Markdown marks (#, *, >, _, `) aside, has
+    1 to `status_chars` characters; and the SUMMARY_LINES lines after it that are not
+    blank are neither a Markdown heading nor a table line."""
+    lines = [line.strip() for line in message[:ALL_CHARS].splitlines() if line.strip()]
+    keys = [_norm(heading) for heading in gate.headings]
+    for index, line in enumerate(lines[:FIRST_LINES]):
+        if not any(key in _norm(line) for key in keys):
+            continue
+        status = lines[index - 1].strip("#*>_` \t") if index else ""
+        if not status or len(status) > gate.status_chars:
+            return STATUS_MISSING
+        after = lines[index + 1 : index + 1 + SUMMARY_LINES]
+        good = [a for a in after if not _MD_HEADING.match(a) and not a.startswith("|")]
+        return None if len(good) == SUMMARY_LINES == len(after) else SUMMARY_SHORT
+    return SUMMARY_MISSING
+
+
+def _prose(text: str) -> str:
+    """The text without its fenced code blocks, line by line in linear time: a line that
+    starts (indent aside) with 3 or more ` or ~ opens a block, which a line of only the
+    same character, at least as many, closes; a block left open runs to the end."""
+    kept: list[str] = []
+    fence: tuple[str, int] | None = None
+    for line in text.split("\n"):
+        stripped = line.lstrip(" \t")
+        if fence is None:
+            opened = _FENCE_OPEN.match(stripped)
+            if opened:
+                fence = (opened.group()[0], len(opened.group()))
+            else:
+                kept.append(line)
+            continue
+        run = len(stripped) - len(stripped.lstrip(fence[0]))
+        if run >= fence[1] and not stripped[run:].strip():
+            fence = None
+    return "\n".join(kept)
+
+
+def korean_share(message: str) -> float:
+    """The share of Hangul among the letters of the answer, code blocks (``` or ~~~
+    fences, and `inline code`) aside; 1.0 when no letter is left."""
+    text = _INLINE_CODE.sub("", _prose(message[:ALL_CHARS]))
+    letters = hangul = 0
+    for char in text:
+        if char.isalpha():
+            letters += 1
+            if "\uac00" <= char <= "\ud7a3" or "\u1100" <= char <= "\u11ff" or "\u3130" <= char <= "\u318f":
+                hangul += 1
+    return hangul / letters if letters else 1.0
+
+
+def _template(message: str, gate: ReportGate) -> str | None:
+    if gate.template == STATUS_SUMMARY:
+        return status_summary(message, gate)
+    return NOT_KOREAN if korean_share(message) < KO_SHARE else None
 
 
 # Checking an answer -----------------------------------------------------------------------
@@ -483,35 +799,56 @@ def check(
     permission_mode: str | None = None,
     deadline: float | None = None,
     include_untrusted: bool = False,
+    session: Session | None = None,
 ) -> list[ReportResult]:
     """One result per trusted gate (every gate given, with `include_untrusted`), in their
     order. A gate judges the answer unless the answer is shorter than its min_chars (SHORT),
-    `permission_mode` is "plan" (PLAN), or the searches were not done in time or could not
-    run (TIMEOUT_REASON, ERROR): those are skipped, and pass. All the searches run in one
-    separate process, stopped after TIMEOUT seconds or at `deadline` (time.monotonic, the
-    Stop hook's budget left), whichever comes first. A failing result's reason is the
-    gate's message. The same answer and gates give the same results (a timeout aside);
-    at most `head_chars` or ALL_CHARS characters of the answer are read."""
+    `permission_mode` is "plan" (PLAN), the gate is not for `session` (OTHER_SESSION,
+    `applies`), a template gate's answer starts with '{' or '[' (STRUCTURED), or the
+    searches were not done in time or could not run (TIMEOUT_REASON, ERROR): those are
+    skipped, and pass. The patterns run in one separate process, stopped after TIMEOUT
+    seconds or at `deadline` (time.monotonic, the Stop hook's budget left), whichever comes
+    first; the templates run here (they read the answer once, in linear time). A failing
+    result's reason is the gate's message and its code one of REASON_CODES. The same
+    answer and gates give the same results (a timeout aside); at most `head_chars` or
+    ALL_CHARS characters of the answer are read."""
     message = message if isinstance(message, str) else ""
     chosen = [gate for gate in gates if include_untrusted or gate.trusted]
     if permission_mode == "plan":
         return [ReportResult(gate.id, True, True, PLAN) for gate in chosen]
     size = len(message.strip())
-    judged = [index for index, gate in enumerate(chosen) if size >= gate.min_chars]
+    skips: dict[int, str] = {}
+    for index, gate in enumerate(chosen):
+        if not applies(gate, session):
+            skips[index] = OTHER_SESSION
+        elif size < gate.min_chars:
+            skips[index] = SHORT
+        elif gate.template is not None and _structured(message):
+            skips[index] = STRUCTURED
+    judged = [i for i, gate in enumerate(chosen) if i not in skips and gate.template is None]
     until = time.monotonic() + TIMEOUT
     until = until if deadline is None else min(until, deadline)
     jobs = [(chosen[i], _text(message, chosen[i])) for i in judged]
     hits = dict(zip(judged, _search(jobs, until) if jobs else []))
     results = []
     for index, gate in enumerate(chosen):
-        hit = hits.get(index, SHORT)
+        if index in skips:
+            results.append(ReportResult(gate.id, True, True, skips[index]))
+            continue
+        if gate.template is not None:
+            code = _template(message, gate)
+            reason = MATCHED if code is None else gate.message
+            results.append(ReportResult(gate.id, code is None, False, reason, code))
+            continue
+        hit = hits.get(index, ERROR)
         if not isinstance(hit, bool):
             results.append(ReportResult(gate.id, True, True, hit))
         elif gate.must == "match":
-            results.append(ReportResult(gate.id, hit, False, MATCHED if hit else gate.message))
+            reason, code = (MATCHED, None) if hit else (gate.message, NO_MATCH)
+            results.append(ReportResult(gate.id, hit, False, reason, code))
         else:
             reason = gate.message if hit else NOT_MATCHED
-            results.append(ReportResult(gate.id, not hit, False, reason))
+            results.append(ReportResult(gate.id, not hit, False, reason, FORBIDDEN if hit else None))
     return results
 
 

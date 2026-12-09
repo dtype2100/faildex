@@ -2,8 +2,8 @@
 stand-in: the trust hash in the events, the order project gates → report gates → the
 requirement list, and the events as `eventlog` reads them (contract v5.3 U).
 
-Every folder and file is the test's own; the report gate is the starter `faildex gate
-init --report` writes, trusted through the library.
+Every folder and file is the test's own; the report gate is the v1 example `summary-first`
+(`reportgate.summary_first`), trusted through the library.
 """
 
 import json
@@ -32,7 +32,7 @@ def gate():
     """The starter report gate, trusted; the loaded gate."""
     path = rg.gates_path(Path.home())
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(rg.starter()), encoding="utf-8")
+    path.write_text(json.dumps(rg.summary_first()), encoding="utf-8")
     rg.write_trust(Path.home(), rg.load(Path.home()).gates)
     (found,) = rg.load(Path.home()).gates
     assert found.trusted
@@ -105,7 +105,7 @@ def test_the_same_answer_again_is_let_go_as_unchanged(plain, gate):
 
 
 def test_a_gate_changed_after_it_was_trusted_does_not_run(plain, gate):
-    data = rg.starter()
+    data = rg.summary_first()
     data["gates"][0]["min_chars"] = 10
     rg.gates_path(Path.home()).write_text(json.dumps(data), encoding="utf-8")
     hook(plain, "UserPromptSubmit", text="write the report")
