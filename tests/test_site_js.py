@@ -210,7 +210,11 @@ def test_the_page_shows_the_rule_approving_the_failure_writes(public_copy, tmp_p
                          check=True, timeout=300)
     shown = next(n for n in json.loads(out.stdout)["notices"]["rg"] if n["known_failure"] == sig)
     assert written == [shown["rule"]]
-    assert f"\n- {shown['rule']}\n  Evidence: " in (tmp_path / "rules.md").read_text(encoding="utf-8")
+    text = (tmp_path / "rules.md").read_text(encoding="utf-8")
+    # intent-v3 F2: the rules file holds the rule's line only; its evidence goes to the
+    # record (rules-evidence.md), which no agent loads.
+    assert f"\n- {shown['rule']}\n" in text
+    assert "Evidence:" not in text
 
 
 def test_the_page_lists_each_way_out_with_its_real_number_of_calls(public_copy):
