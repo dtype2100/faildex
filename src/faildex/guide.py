@@ -131,6 +131,7 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         "faildex gate init --report",
         "faildex gate check --report --message-file answer.md",
         "faildex gate trust --report",
+        "faildex gate replay --report",
     ),
     "intent": (
         "faildex intent list",

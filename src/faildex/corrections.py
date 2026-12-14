@@ -31,12 +31,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from faildex import events as ev
-from faildex import repeat
+from faildex import loop, repeat
 
 NAME = "correction_candidate"
 HEAD = 600  # characters searched
 EVENT_WAIT = 0.2
 _PASTED = re.compile(r"<pasted_content[^>]*>")
+_COMMAND = ("<command-name>", "<command-message>")  # a slash command, in a transcript
 
 # The v2 set, in its order: ko01-ko46 and en01-en08 are v1, ko47-ko62 were added for the
 # corrections v1 missed. An id never changes meaning; a new pattern gets a new id.
@@ -81,6 +82,18 @@ def candidate(text: str, home: Path | None = None) -> list[str]:
     if not isinstance(text, str) or repeat.left_out(_PASTED.sub("", text), home):
         return []
     return matches(text)
+
+
+def by_person(text: str, home: Path | None = None) -> bool:
+    """Whether a person wrote the instruction, as far as its start tells once
+    `<pasted_content ...>` tags are taken out: not a line Claude Code adds (it starts with
+    `<`, such as the notice of a finished task), nor one another agent sent (it starts with
+    `[` or one of the `agent_prompt_prefixes`). A go-ahead word is a person's, and so is a
+    slash command, which a transcript keeps as `<command-name>` and `<command-message>`."""
+    bare = _PASTED.sub("", text).lstrip()
+    if bare.startswith(_COMMAND):
+        return True
+    return not bare.startswith(("<", "[")) and not loop.matches(bare, repeat.agent_prefixes(home))
 
 
 def prompt_key(text: str) -> str | None:

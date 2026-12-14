@@ -109,6 +109,29 @@ def test_matches_come_in_pattern_order_once_each():
     assert corrections.matches("wrong, wrong, again wrong") == ["en04", "en05"]
 
 
+@pytest.mark.parametrize(
+    ("text", "person"),
+    [
+        ("make the report shorter", True),
+        ("continue", True),  # a go-ahead word: a person's, though no correction
+        ("/review the last change", True),
+        # Claude Code keeps a slash command in the transcript between tags.
+        ("<command-message>review</command-message>\n<command-name>/review</command-name>", True),
+        ("<command-name>/review</command-name>\n<command-args></command-args>", True),
+        ('<pasted_content id="1">a log</pasted_content>', True),
+        ('  <pasted_content id="1">[a line of a log]', False),
+        ("<task-notification>a background task ended</task-notification>", False),
+        ("  <system-reminder>the date changed</system-reminder>", False),
+        ("[orch] start task 3", False),
+        ("PM: start task 3", False),  # a configured prefix
+        ("  PM: start task 3", False),
+    ],
+)
+def test_who_wrote_an_instruction_goes_by_how_it_starts(text, person):
+    write_config(agent_prompt_prefixes=["PM: "])
+    assert corrections.by_person(text) is person
+
+
 def test_the_key_is_16_hex_of_the_whole_normal_form_and_equals_the_sentence_key_when_short():
     import hashlib
 

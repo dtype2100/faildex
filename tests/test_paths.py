@@ -72,7 +72,7 @@ PATH_OPTIONS = {
     "mcp": {"store"},
     "ingest": {"claude", "codex", "codex_sessions", "cursor", "antigravity", "events", "store"},
     "export-web": {"out", "store"},
-    "gate": {"events", "message_file"},
+    "gate": {"events", "message_file", "claude"},
     "review": {"events"},
     "findings": {"events", "store"},
     "repeat": {"events"},

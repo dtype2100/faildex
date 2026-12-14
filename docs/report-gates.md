@@ -45,8 +45,9 @@ instruction: when another check blocks and the agent answers again, the next Sto
 that instruction add nothing for it. `faildex gate list --report` counts them for each
 gate (once per session, instruction and gate, so a log written before this rule counts
 the same), with the reason codes and the first and last time; `--json` gives the same as
-`would_block`. Read them before you set `"mode": "enforce"` (the default when `mode` is
-not written, so a gate written before shadow mode existed keeps blocking).
+`would_block`. Read them, and [replay the gate over past sessions](#replay-past-sessions),
+before you set `"mode": "enforce"` (the default when `mode` is not written, so a gate
+written before shadow mode existed keeps blocking).
 
 ## The starter file
 
@@ -196,6 +197,86 @@ Like `gate trust`, it writes only when its standard input is a terminal. That st
 agent from approving its own gate by accident; **it is not a security boundary**: anything
 that runs commands as you can also edit the file.
 
+## Replay past sessions
+
+A failing gate is not yet a reason to block: when most long answers fail it, it also
+failed before most corrections, whatever they were about. `faildex gate replay --report
+[ID...]` runs your report gates, trusted or not, over the Claude Code sessions already on
+this machine, and sets what blocking would have cost beside the corrections that came
+next. Run it before you enforce a gate, or to try one you have not trusted.
+
+It reads the transcripts under `~/.claude/projects` (`--claude DIR` for another folder),
+30 days back from the newest instruction in them (`--days N`, at most 3,650). It writes
+nothing, asks no model, and prints no word of a prompt or an answer. With invented
+numbers:
+
+```text
+~/.claude/projects: 1,200 instructions from 2026-10-01 to 2026-10-31, 1,150 with an answer
+
+status-summary  trusted
+  would have blocked 90 of the 120 instructions it judged (75%): status_missing 60, summary_missing 30
+  cost, each of those answers written once more: 1.50% of all usage; 0.40% if the agent keeps the form until the conversation is compacted
+  the person's next instruction reads like a correction: 12 of 80 after a failing answer (15%), 30 of 200 after any other (15%)
+  those after a failing answer took 2.00% of all usage; blocking pays for itself once it prevents about 9 of their average size (3 if the form is kept)
+```
+
+Line by line:
+
+1. **Would have blocked.** The answers are judged by the Stop hook's own code, in its
+   order, and counted once per instruction, so these are the instructions the hook would
+   have recorded as `gate_would_block` had the gate been trusted in shadow mode then.
+2. **Cost.** Usage is tokens weighed by their price against a new input token: cache
+   write 1.25 (5 minutes) or 2 (1 hour), cache read 0.1, output 5. One block is taken to
+   cost `0.1 x context + (5 + 2) x answer + 0.1 x answer x later calls`: the conversation
+   read again, the answer written and stored a second time, and that answer read again by
+   each later call until the conversation is compacted. The first share blocks every
+   failing answer; the second only the first one of each stretch between two
+   compactions, as if the agent then kept the form.
+3. **The next instruction.** An instruction a person typed goes by the answers since their
+   previous one: after a failing answer when the gate failed any of them, after any other
+   when it failed none. It reads like a correction when it holds one of the fixed
+   expressions of `faildex corrections`. When the first rate is not higher than the
+   second, past sessions give no sign that people correct this form.
+4. **What it has to prevent.** What was spent on those corrections, each until the
+   person's next instruction, and how many of them, at their average cost, blocking has
+   to make unnecessary to cost nothing in the end.
+
+`--json` gives the same numbers unrounded, the counts of what was not judged and why, and
+two lists of places (`PATH:LINE` and the instruction's id): `blocked`, and `corrections`
+with each one's share of usage, the most expensive first. Open those, count the ones about
+this gate's form, and add up their shares: that sum, not the number of corrections, is
+what the cost has to stay under.
+
+It exits 1 when a gate left 5 answers unfinished because its pattern took over 2 seconds
+(that gate is not replayed, the next ones are), when the folder holds no instruction, or
+on an error.
+
+What the numbers cannot tell:
+
+- **Reading like a correction goes by words.** About half of those matched are no
+  correction (precision 0.47, recall 0.88 on the author's own instructions), and the rest
+  may be about anything. Corrections that come an instruction later, are typed while the
+  agent works, or are never typed are missed.
+- **A higher rate after failing answers does not prove that the form caused it.** Long
+  answers may be corrected more for other reasons. The rates also move with the window:
+  try `--days 7` beside the default.
+- **The cost is an estimate.** A second answer shorter than the first makes it too high;
+  more than one call to write it, or a second and third block (at most three per
+  instruction), make it too low. Past sessions do not show whether the agent keeps the
+  form once blocked, so the lower share is an assumption.
+- **What a correction cost is all that was spent until the next instruction.** Part of it
+  may have been wanted anyway, so the number to prevent is, if anything, higher.
+- **A transcript does not hold everything.** Sessions marked by an `agent_env` variable
+  are judged, today's `agent_prompt_prefixes` are used, transcripts without `promptId`
+  are not counted, and some of Claude Code's own calls, such as the one that compacts a
+  conversation, are in no transcript. Sessions in temporary folders count, as the hook
+  checks them too.
+
+A gate that fails nearly every answer does not catch slips: the agent does not write that
+form. Ask for the form in your rules file first. To try a looser gate, add it to the file
+under another `id`: the Stop hook runs no gate you have not trusted, and the replay judges
+it beside the first.
+
 ## Commands
 
 ```bash
@@ -204,9 +285,11 @@ faildex gate list --report
 faildex gate list --report --json
 faildex gate check --report --message-file answer.md
 faildex gate trust --report
+faildex gate replay --report
+faildex gate replay --report --days 7 --json status-summary
 ```
 
-None of them needs a git repository. `--json` lists the gates as JSON: each gate's spec
+None of them needs a git repository. `list --json` gives the gates as JSON: each gate's spec
 (the definition its hash is made of, v2 defaults left out), `spec_sha256`, `trust`, for a
 template gate `effective` (every value it runs with, defaults included: `min_chars`,
 `mode`, `sessions`, `agent_env`, and `headings` and `status_chars` or `ko_share`), and
@@ -232,13 +315,9 @@ template gate `effective` (every value it runs with, defaults included: `min_cha
 - **A template sees the form, not the content.** `status-summary` cannot tell that the
   status line says done or not done, only that a short line comes first. An answer that opens
   with a long sentence before the summary, or with the summary heading itself, fails it,
-  and many agents write that way: in shadow mode it may record far more often than you
-  would have corrected. Replayed over 30 days of one user's transcripts (answers cut to
-  their first 500 and last 400 characters), it caught all 5 of the 5 format corrections
-  on answers of 1,500 characters or more, and the two starter gates would have recorded
-  about 310 instructions with `claude -p`, relayed instructions and agent-driven panes
-  left out (about 480 with only `claude -p` left out): most long answers did not open
-  with a status line and a summary. Keep it in shadow mode for a week, read the
-  `gate_would_block` counts with `gate list --report`, and only then enforce it.
+  and many agents write that way: it may fail far more often than you would have
+  corrected. Keep it in shadow mode, see what blocking would cost with `gate replay
+  --report`, and only then enforce it. If your rules file asks for the summary first, ask
+  there for the status line too, or the gate and the rule contradict each other.
 - `gate_would_block` events stay in the event log; `faildex ingest` does not load them
   into the graph.

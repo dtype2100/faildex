@@ -1,17 +1,20 @@
 """`faildex gate init|list|check|run|trust|adopt`: the project's deterministic gates from
 the command line. See gate.py for the gate file and the trust record, adopt.py for adopting
 a gate made from a finding, docs/gates.md for use. With --report, init, list, check and
-trust work on the user's report gates instead (reportgate.py), in or out of a repository.
+trust work on the user's report gates instead (reportgate.py), in or out of a repository,
+and replay runs those over past Claude Code sessions (gatereplay.py).
 
 Exit codes: 0 when done (check: every gate gave the same result twice; run: every gate
 passed; adopt: the gate may be adopted, or was), 1 on an error or a gate that did not pass
-(run), was not identical (check) or may not be adopted (adopt), 2 on wrong options.
+(run), was not identical (check), may not be adopted (adopt) or did not finish (replay),
+2 on wrong options.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -21,8 +24,9 @@ from faildex import fingerprint as fp
 from faildex import gate as gates
 from faildex.i18n import t
 
-ACTIONS = ("init", "list", "check", "run", "trust", "adopt")
-REPORT_ACTIONS = ("init", "list", "check", "trust")
+ACTIONS = ("init", "list", "check", "run", "trust", "adopt", "replay")
+REPORT_ACTIONS = ("init", "list", "check", "trust", "replay")
+REPLAY_DAYS = 30
 HOOK_TIMEOUTS = (("UserPromptSubmit", 30), ("Stop", 600))
 STARTER_ID = "no-conflict-markers"
 STARTER_SCRIPT = "gates/no_conflict_markers.py"
@@ -62,7 +66,7 @@ if found:
 
 def add_parser(add) -> argparse.ArgumentParser:
     """The `gate` command's parser, made with cli.build_parser's `add`."""
-    from faildex.cli import _path
+    from faildex.cli import _path, _positive
 
     sub = add("gate")
     sub.add_argument(
@@ -84,6 +88,8 @@ def add_parser(add) -> argparse.ArgumentParser:
     sub.add_argument(
         "--message-file", type=_path, default=None, metavar="FILE", help=t("opt.gate.message_file")
     )
+    sub.add_argument("--claude", type=_path, default=None, metavar="DIR", help=t("opt.gate.claude"))
+    sub.add_argument("--days", type=_positive, default=None, metavar="N", help=t("opt.gate.days"))
     sub.set_defaults(run=run, gate_parser=sub)
     return sub
 
@@ -93,7 +99,7 @@ def _check_options(args) -> None:
     wrong = []
     if args.hooks is not None and args.action != "init":
         wrong.append("--hooks")
-    if args.json and args.action != "list":
+    if args.json and args.action not in ("list", "replay"):
         wrong.append("--json")
     if args.all and args.action != "run":
         wrong.append("--all")
@@ -119,10 +125,20 @@ def _check_options(args) -> None:
         wrong.append("--events")
     if args.message_file is not None and not (args.report and args.action == "check"):
         wrong.append("--message-file")
+    for flag, value in (("--claude", args.claude), ("--days", args.days)):
+        if value is not None and args.action != "replay":
+            wrong.append(flag)
     if wrong:
         parser.error(t("gate.err.option", options=", ".join(wrong), action=args.action))
     if args.report and args.action == "check" and args.message_file is None:
         parser.error(t("gate.report.needs_file"))
+    if args.action == "replay":
+        from faildex.reviewcli import SCAN_MAX_DAYS
+
+        if not args.report:
+            parser.error(t("gate.replay.needs_report"))
+        if args.days is not None and args.days > SCAN_MAX_DAYS:
+            parser.error(t("corrections.err_days", most=SCAN_MAX_DAYS))
     if args.action == "adopt":
         if len(args.ids) != 1:
             parser.error(t("gate.adopt.one"))
@@ -689,8 +705,8 @@ def _adopt(root: Path, gate, args) -> int:
 
 
 def report(args) -> int:
-    """`gate init|list|check|trust --report`: the report gates in ~/.faildex/report-gates.json.
-    No git repository is needed."""
+    """`gate init|list|check|trust|replay --report`: the report gates in
+    ~/.faildex/report-gates.json. No git repository is needed."""
     from faildex import reportgate as rg
 
     home = Path.home()
@@ -714,6 +730,8 @@ def report(args) -> int:
         return _report_list(loaded, args.json)
     if args.action == "trust":
         return _report_trust(home, chosen, args.events)
+    if args.action == "replay":
+        return _report_replay(home, loaded.path, chosen, args)
     return _report_check(chosen, args.message_file)
 
 
@@ -870,3 +888,86 @@ def _report_check(chosen: list, message_file: Path) -> int:
             line += " " + t("gate.report.skipped", state=t("gate.trust." + gate.trust))
         print(line)
     return worst
+
+
+def _report_replay(home: Path, path: Path, chosen: list, args) -> int:
+    """`gate replay --report`: the gates over past Claude Code sessions (gatereplay.py)."""
+    from faildex import gatereplay
+
+    if not chosen:
+        if args.json:
+            print(json.dumps({"file": str(path), "gates": []}, indent=2))
+        else:
+            print(t("gate.report.none", path=path))
+        return 0
+    root = home / ".claude" / "projects" if args.claude is None else args.claude
+    problem = None
+    if not root.exists():
+        problem = t("err.not_found", paths=root)
+    elif not root.is_dir():
+        problem = t("err.not_a_folder", path=root, flag="--claude", folder=root.parent)
+    found = None
+    if problem is None:
+        found = gatereplay.replay(root, chosen, home, args.days or REPLAY_DAYS)
+        if found is None:
+            problem = t("gate.replay.empty", path=root)
+    if problem is not None:
+        print(t("err.prefix", message=problem))
+        return 1
+    if args.json:  # ASCII: a path any console can show
+        print(json.dumps({"file": str(path), **found}, indent=2))
+    else:
+        print("\n".join(_replay_lines(found)))
+    return 1 if any(gate["would_block"] is None for gate in found["gates"]) else 0
+
+
+def _replay_lines(found: dict) -> list[str]:
+    """The replay as text, from the dict --json prints."""
+    from faildex.insight import tilde_path
+
+    def line(key: str, **values) -> str:
+        return t(f"gate.replay.{key}", **values)
+
+    def rate(part: int, whole: int) -> str:
+        return f"{part / whole:.0%}" if whole else "-"
+
+    def up(number: float) -> str:
+        return f"{math.ceil(number):,}"
+
+    lines = [
+        line("head", claude=tilde_path(found["claude"]), instructions=f"{found['instructions']:,}",
+             first=found["first"][:10], last=found["last"][:10], answered=f"{found['answered']:,}")
+    ]  # fmt: skip
+    if found["unreadable"]:
+        lines.append(line("unreadable", count=found["unreadable"], files=f"{found['files']:,}"))
+    for gate in found["gates"]:
+        lines += ["", f"{gate['id']}  {t('gate.trust.' + gate['trust'])}"]
+        blocked = gate["would_block"]
+        if blocked is None:
+            lines.append("  " + line("gave_up", count=gate["gave_up"]))
+            continue
+        count, judged = blocked["instructions"], gate["judged"]
+        reasons = ", ".join(f"{code} {n}" for code, n in blocked["reasons"].items()) or "-"
+        lines.append("  " + line("would_block", count=f"{count:,}", judged=f"{judged:,}",
+                                 rate=rate(count, judged), reasons=reasons))  # fmt: skip
+        if not count:
+            continue
+        cost = gate["cost"]
+        if cost["every"] is not None:
+            shares = {name: f"{cost[name]:.2%}" for name in ("every", "kept")}
+            lines.append("  " + line("cost", **shares))
+        after = {}
+        for name, group in (("failed", "after_failing"), ("other", "after_others")):
+            number, of = gate["next"][group]["corrections"], gate["next"][group]["instructions"]
+            after |= {
+                name: f"{number:,}",
+                f"{name}_all": f"{of:,}",
+                f"{name}_rate": rate(number, of),
+            }
+        lines.append("  " + line("next", **after))
+        if gate["needed"] is not None:
+            needed = {name: up(number) for name, number in gate["needed"].items()}
+            lines.append("  " + line("needed", share=f"{gate['corrections_cost']:.2%}", **needed))
+    if any(gate.get("corrections") for gate in found["gates"]):
+        lines += ["", line("foot")]
+    return lines
