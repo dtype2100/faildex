@@ -186,7 +186,7 @@ marked: the Stop hook skips them.
 
 ## Trust
 
-`faildex gate trust --report [ID...]` records each report gate's **spec hash** (its
+`faildex gate trust [ID...] --report` records each report gate's **spec hash** (its
 definition with the defaults filled in; key order and written defaults do not change it)
 in `~/.faildex/gate-trust.json`, under `report_gates`, beside the project gates' entries,
 and appends a `gate_trusted` event (gate `user:<id>`, no project). Change a gate and it is
@@ -226,17 +226,19 @@ Line by line:
 
 1. **Would have blocked.** The answers are judged by the Stop hook's own code, in its
    order, and counted once per instruction, so these are the instructions the hook would
-   have recorded as `gate_would_block` had the gate been trusted in shadow mode then. Here
-   each gate's pattern has 2 seconds of its own; the hook shares them among the gates of
-   one answer.
+   have recorded as `gate_would_block` had the gate been trusted in shadow mode then. A
+   message whose text runs over several lines of a transcript is judged by the last of
+   them, the line the hook takes when it reads the transcript. Here each gate's pattern
+   has 2 seconds of its own; the hook shares them among the gates of one answer.
 2. **Cost.** Usage is tokens weighed by their price against a new input token: cache
    write 1.25 (5 minutes) or 2 (1 hour), cache read 0.1, output 5. One block is taken to
    cost `0.1 x context + (5 + 2) x answer + 0.1 x answer x later calls`: the conversation
    read again, the answer written and stored a second time, and that answer read again by
-   each later call until the conversation is compacted. The first share is one block for
-   each of those instructions, at its first failing answer; the second counts only the
-   first of them in each stretch between two compactions, as if the agent then kept the
-   form. An answer whose usage no transcript gives counts as 0, and a line says how many.
+   each later call until the conversation is compacted (older lines a transcript repeats
+   are no calls). The first share is one block for each of those instructions, at its
+   first failing answer in time; the second counts only the first of them written in each
+   stretch between two compactions, as if the agent then kept the form. An answer whose
+   usage no transcript gives counts as 0, and a line says how many.
 3. **The next instruction.** An instruction a person typed goes by the answers since their
    previous one, those of sessions the gate is for: after a failing answer when the gate
    failed any of them, after any other when it failed none. It reads like a correction
@@ -244,8 +246,9 @@ Line by line:
    rate is not higher than the second, past sessions give no sign that people correct
    this form.
 4. **What it has to prevent.** What was spent on those corrections, each until the
-   person's next instruction, and how many of them, at their average cost, blocking has
-   to make unnecessary to cost nothing in the end.
+   person's next instruction (the calls written before it, and the subagents of the
+   instructions begun before it), and how many of them, at their average cost, blocking
+   has to make unnecessary to cost nothing in the end.
 
 `--json` gives the same numbers unrounded, the counts of what was not judged and why, and
 two lists of places (`PATH:LINE` and the instruction's id): `blocked`, and `corrections`
@@ -275,17 +278,19 @@ What the numbers cannot tell:
 - **A conversation continued in a new file counts as a new one.** An answer's later calls
   stop at the end of its file, which makes the cost too low; the lower share starts again
   in the new file, which makes it too high; and the person's first instruction there is
-  in neither group.
+  in neither group. An answer there that goes on with an instruction of the old file is
+  not judged, as the Stop hook, which keeps its state by session, does not judge it.
 - **A Stop hook that sent the answer back changes both sides.** When another check had
   blocked that answer anyway, blocking it for this gate as well would have cost little,
   yet a full block is counted. Where this gate itself blocked, the person saw the
   rewrite, not the failing answer, and the rates say nothing about the form: replay a
   gate before you enforce it.
 - **A transcript does not hold everything.** Sessions marked by an `agent_env` variable
-  are judged, today's `agent_prompt_prefixes` are used, instructions without a `promptId`
-  or a time are not counted, and some of Claude Code's own calls, such as the one that compacts a
-  conversation, are in no transcript. Sessions in temporary folders count, as the hook
-  checks them too.
+  are judged, and their instructions count as a person's, so another agent's follow-ups
+  may read like corrections. Today's `agent_prompt_prefixes` are used, instructions
+  without a `promptId` or a time are not counted, and some of Claude Code's own calls,
+  such as the one that compacts a conversation, are in no transcript. Sessions in
+  temporary folders count, as the hook checks them too.
 
 A gate that fails nearly every answer does not catch slips: the agent does not write that
 form. Ask for the form in your rules file first. To try a looser gate, add it to the file
