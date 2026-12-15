@@ -716,6 +716,18 @@ def test_a_corrections_cost_ends_where_the_persons_next_instruction_was_written(
     assert correction["share"] == pytest.approx(150 / 1061)
 
 
+def test_a_corrections_cost_holds_the_subagents_of_instructions_begun_before_the_next(tmp_path):
+    """Not only its own: those of a notice that came after it as well."""
+    log = Log().user("p1", "report").call("m1", LONG, input_tokens=10)
+    log.user("p2", CORRECTION).call("m2", SHORT, input_tokens=100)
+    log.user("p3", NOTICE).call("m3", SHORT, input_tokens=1).write(tmp_path / "a.jsonl")
+    agent = Log(sidechain=True).user("p3", "look at it").call("a1", input_tokens=50)
+    agent.write(tmp_path / "a" / "subagents" / "agent-1.jsonl")
+    found, gate = _one(tmp_path)
+    assert found["usage"] == 161
+    assert gate["corrections"][0]["share"] == pytest.approx(151 / 161)
+
+
 def test_a_corrections_cost_leaves_out_what_an_instruction_not_counted_spent(tmp_path):
     """One without a time is not counted, nor is its usage, in a correction's either."""
     log = Log().user("p1", "report").call("m1", LONG, input_tokens=10)
