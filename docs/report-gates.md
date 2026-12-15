@@ -200,8 +200,8 @@ that runs commands as you can also edit the file.
 ## Replay past sessions
 
 A failing gate is not yet a reason to block: when most long answers fail it, it also
-failed before most corrections, whatever they were about. `faildex gate replay --report
-[ID...]` runs your report gates, trusted or not, over the Claude Code sessions already on
+failed before most corrections, whatever they were about. `faildex gate replay [ID...]
+--report` runs your report gates, trusted or not, over the Claude Code sessions already on
 this machine, and sets what blocking would have cost beside the corrections that came
 next. Run it before you enforce a gate, or to try one you have not trusted.
 
@@ -218,25 +218,31 @@ status-summary  trusted
   cost, each of those answers written once more: 1.50% of all usage; 0.40% if the agent keeps the form until the conversation is compacted
   the person's next instruction reads like a correction: 12 of 80 after a failing answer (15%), 30 of 200 after any other (15%)
   those after a failing answer took 2.00% of all usage; blocking pays for itself once it prevents about 9 of their average size (3 if the form is kept)
+
+"Reads like a correction" goes by words: about half are no correction, and others are about something else. --json lists each with its share of usage, the most expensive first: add up the shares of those about the gate's form and set the sum against the cost.
 ```
 
 Line by line:
 
 1. **Would have blocked.** The answers are judged by the Stop hook's own code, in its
    order, and counted once per instruction, so these are the instructions the hook would
-   have recorded as `gate_would_block` had the gate been trusted in shadow mode then.
+   have recorded as `gate_would_block` had the gate been trusted in shadow mode then. Here
+   each gate's pattern has 2 seconds of its own; the hook shares them among the gates of
+   one answer.
 2. **Cost.** Usage is tokens weighed by their price against a new input token: cache
    write 1.25 (5 minutes) or 2 (1 hour), cache read 0.1, output 5. One block is taken to
    cost `0.1 x context + (5 + 2) x answer + 0.1 x answer x later calls`: the conversation
    read again, the answer written and stored a second time, and that answer read again by
-   each later call until the conversation is compacted. The first share blocks every
-   failing answer; the second only the first one of each stretch between two
-   compactions, as if the agent then kept the form.
+   each later call until the conversation is compacted. The first share is one block for
+   each of those instructions, at its first failing answer; the second counts only the
+   first of them in each stretch between two compactions, as if the agent then kept the
+   form. An answer whose usage no transcript gives counts as 0, and a line says how many.
 3. **The next instruction.** An instruction a person typed goes by the answers since their
-   previous one: after a failing answer when the gate failed any of them, after any other
-   when it failed none. It reads like a correction when it holds one of the fixed
-   expressions of `faildex corrections`. When the first rate is not higher than the
-   second, past sessions give no sign that people correct this form.
+   previous one, those of sessions the gate is for: after a failing answer when the gate
+   failed any of them, after any other when it failed none. It reads like a correction
+   when it holds one of the fixed expressions of `faildex corrections`. When the first
+   rate is not higher than the second, past sessions give no sign that people correct
+   this form.
 4. **What it has to prevent.** What was spent on those corrections, each until the
    person's next instruction, and how many of them, at their average cost, blocking has
    to make unnecessary to cost nothing in the end.
@@ -266,9 +272,18 @@ What the numbers cannot tell:
   form once blocked, so the lower share is an assumption.
 - **What a correction cost is all that was spent until the next instruction.** Part of it
   may have been wanted anyway, so the number to prevent is, if anything, higher.
+- **A conversation continued in a new file counts as a new one.** An answer's later calls
+  stop at the end of its file, which makes the cost too low; the lower share starts again
+  in the new file, which makes it too high; and the person's first instruction there is
+  in neither group.
+- **A Stop hook that sent the answer back changes both sides.** When another check had
+  blocked that answer anyway, blocking it for this gate as well would have cost little,
+  yet a full block is counted. Where this gate itself blocked, the person saw the
+  rewrite, not the failing answer, and the rates say nothing about the form: replay a
+  gate before you enforce it.
 - **A transcript does not hold everything.** Sessions marked by an `agent_env` variable
-  are judged, today's `agent_prompt_prefixes` are used, transcripts without `promptId`
-  are not counted, and some of Claude Code's own calls, such as the one that compacts a
+  are judged, today's `agent_prompt_prefixes` are used, instructions without a `promptId`
+  or a time are not counted, and some of Claude Code's own calls, such as the one that compacts a
   conversation, are in no transcript. Sessions in temporary folders count, as the hook
   checks them too.
 
@@ -286,10 +301,11 @@ faildex gate list --report --json
 faildex gate check --report --message-file answer.md
 faildex gate trust --report
 faildex gate replay --report
-faildex gate replay --report --days 7 --json status-summary
+faildex gate replay status-summary --report --days 7 --json
 ```
 
-None of them needs a git repository. `list --json` gives the gates as JSON: each gate's spec
+None of them needs a git repository. Gate ids go before the options: Python 3.10 and 3.11
+take none after them. `list --json` gives the gates as JSON: each gate's spec
 (the definition its hash is made of, v2 defaults left out), `spec_sha256`, `trust`, for a
 template gate `effective` (every value it runs with, defaults included: `min_chars`,
 `mode`, `sessions`, `agent_env`, and `headings` and `status_chars` or `ko_share`), and

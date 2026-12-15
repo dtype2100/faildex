@@ -14,7 +14,8 @@ places (`PATH:LINE`).
   judges it: `reportgate.applies`, `gatehook.exempt`, then `reportgate.check`; the gate
   need not be trusted.
 - **Usage** is tokens weighed by their price against new input (WEIGHTS), each API message
-  once. A subagent's usage belongs to the instruction that started it.
+  once. A subagent's usage belongs to the instruction that started it. A main-thread line
+  without a promptId ends the instruction before it: what follows is a copy of older lines.
 - **One block** costs the call made once more, the answer written and kept a second time,
   and that answer read again by every later call until the conversation is compacted
   (`_block`). It takes the second answer to be as long as the first: an estimate.
@@ -39,6 +40,7 @@ from faildex.eventlog import intent_id, second
 # compared is a share of all usage, which a model's own ratios hardly move.
 WEIGHTS = {"input": 1, "cache_write_5m": 1.25, "cache_write_1h": 2, "cache_read": 0.1, "output": 5}
 GIVE_UP = 5  # a gate that leaves this many answers unfinished is not replayed any further
+MOST_TOKENS = 10**12  # more than any API message holds: a count above it is damaged
 QUESTION = "question"
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -47,7 +49,7 @@ _TIME = "%Y-%m-%dT%H:%M:%SZ"
 class _Answer:
     text: str
     mode: object  # the permission mode in force
-    entrypoint: str | None
+    entrypoint: str | None  # the session's, as the line or one before it says
     message: str  # the API message's id
     source: str  # PATH:LINE
     context: tuple[str, int]  # its file, and how often that was compacted before it
@@ -72,6 +74,8 @@ class _Logs:
     """What the transcripts hold."""
 
     instructions: dict[str, _Instruction] = field(default_factory=dict)  # by promptId, as read
+    # (promptId, None) where an instruction begins, (promptId, answer) for each answer: as read
+    order: list[tuple[str, _Answer | None]] = field(default_factory=list)
     usage: dict[str, tuple] = field(default_factory=dict)  # message id: (promptId, tokens)
     answered: set[str] = field(default_factory=set)  # the message ids taken as answers
     files: int = 0
@@ -94,7 +98,10 @@ def replay(root: Path, gates: list, home: Path, days: int) -> dict | None:
     if not times:
         return None
     last = max(times)
-    start = (datetime.strptime(last, _TIME) - timedelta(days=days)).strftime(_TIME)
+    try:
+        start = (datetime.strptime(last, _TIME) - timedelta(days=days)).strftime(_TIME)
+    except (ValueError, OverflowError):  # the window reaches back past the year 1
+        start = ""
     kept = {key: one for key, one in logs.instructions.items() if one.ts and one.ts >= start}
     spent = dict.fromkeys(kept, 0.0)
     for prompt, tokens in logs.usage.values():
@@ -111,7 +118,7 @@ def replay(root: Path, gates: list, home: Path, days: int) -> dict | None:
         "answered": sum(bool(one.answers) for one in kept.values()),
         "usage": round(sum(spent.values())),
         "weights": dict(WEIGHTS),
-        "gates": [_gate(gate, kept, logs.usage, spent) for gate in gates],
+        "gates": [_gate(gate, logs, kept, spent) for gate in gates],
     }
 
 
@@ -123,14 +130,17 @@ def _read(root: Path, home: Path) -> _Logs:
     for path in sorted(Path(root).rglob("*.jsonl")):
         logs.files += 1
         try:
-            _read_file(path, logs, home)
+            readable = path.is_file()  # not a folder, nor a pipe that would never end
+            if readable:
+                _read_file(path, logs, home)
         except OSError:
-            logs.unreadable += 1
+            readable = False
+        logs.unreadable += not readable
     return logs
 
 
 def _read_file(path: Path, logs: _Logs, home: Path) -> None:
-    prompt = mode = None
+    prompt = mode = entry = None
     calls: set[str] = set()  # the main thread's messages so far
     compacted = 0
     open_answers: list[_Answer] = []  # those of the context being read
@@ -143,25 +153,33 @@ def _read_file(path: Path, logs: _Logs, home: Path) -> None:
     for line, record in _records(path):
         side = record.get("isSidechain") is True  # a subagent's own transcript
         mode = record.get("permissionMode") or mode
+        entry = _str(record.get("entrypoint")) or entry
         if record.get("type") == "user":
             found = record.get("promptId")
             if not repeat.valid_id(found):
+                if not side:
+                    prompt = None
                 continue
             # A background subagent's later tool results carry the main thread's newer id.
             if not side or prompt is None:
                 prompt = found
             text = _prompt_text(record)
-            if not side and text is not None and found not in logs.instructions:
-                person = _by_person(record, text, home)
-                logs.instructions[found] = _Instruction(
-                    intent=intent_id(AGENT, str(record.get("sessionId")), found),
-                    ts=second(record.get("timestamp")),
-                    file=str(path),
-                    source=f"{path}:{line}",
-                    person=person,
-                    correction=person and bool(corrections.candidate(text, home)),
-                    agent_prompt=rg.agent_prompt(text, home),
-                )
+            if side or not text or found in logs.instructions:
+                continue
+            session = record.get("sessionId")
+            if not repeat.valid_id(session):  # a damaged line: the file is named after it
+                session = path.stem
+            person = _by_person(record, text, home)
+            logs.instructions[found] = _Instruction(
+                intent=intent_id(AGENT, session, found),
+                ts=second(record.get("timestamp")),
+                file=str(path),
+                source=f"{path}:{line}",
+                person=person,
+                correction=person and bool(corrections.candidate(text, home)),
+                agent_prompt=rg.agent_prompt(text, home),
+            )
+            logs.order.append((found, None))
         elif record.get("type") == "system" and record.get("subtype") == "compact_boundary":
             close()
             compacted += 1
@@ -184,13 +202,14 @@ def _read_file(path: Path, logs: _Logs, home: Path) -> None:
             answer = _Answer(
                 text=text,
                 mode=mode,
-                entrypoint=_str(record.get("entrypoint")),
+                entrypoint=entry,
                 message=key,
                 source=f"{path}:{line}",
                 context=(str(path), compacted),
                 calls=len(calls),
             )
             logs.instructions[prompt].answers.append(answer)
+            logs.order.append((prompt, answer))
             open_answers.append(answer)
     close()
 
@@ -216,13 +235,14 @@ def _count_usage(logs: _Logs, key: str, prompt: str | None, usage: object) -> No
 
 
 def _tokens(usage: object) -> tuple[int, ...]:
-    """The tokens of one API message in the order of WEIGHTS. A count that is missing or no
-    whole number is 0; a cache write that does not say for how long is for 5 minutes."""
+    """The tokens of one API message in the order of WEIGHTS. A count that is missing, no
+    whole number, below 0 or above MOST_TOKENS is 0; a cache write that does not say for
+    how long is for 5 minutes."""
     usage = usage if isinstance(usage, dict) else {}
 
     def count(box: object, name: str) -> int:
         value = box.get(name) if isinstance(box, dict) else None
-        return value if type(value) is int else 0
+        return value if type(value) is int and 0 <= value <= MOST_TOKENS else 0
 
     written = count(usage, "cache_creation_input_tokens")
     hour = min(written, count(usage.get("cache_creation"), "ephemeral_1h_input_tokens"))
@@ -262,22 +282,20 @@ def _judge(gate: rg.ReportGate, one: _Instruction, answer: _Answer) -> _Verdict:
 
 
 def _verdicts(gate: rg.ReportGate, kept: dict) -> dict | None:
-    """{promptId: the verdict on each of its answers}; None once GIVE_UP answers were left
+    """{an answer's message id: the verdict on it}; None once GIVE_UP answers were left
     unfinished (a pattern that backtracks without end takes 2 seconds for each)."""
     found = {}
     unfinished = 0
-    for prompt, one in kept.items():
-        found[prompt] = []
+    for one in kept.values():
         for answer in one.answers:
-            verdict = _judge(gate, one, answer)
-            found[prompt].append(verdict)
+            verdict = found[answer.message] = _judge(gate, one, answer)
             unfinished += verdict.why in (rg.TIMEOUT_REASON, rg.ERROR)
             if unfinished == GIVE_UP:
                 return None
     return found
 
 
-def _gate(gate: rg.ReportGate, kept: dict, usage: dict, spent: dict) -> dict:
+def _gate(gate: rg.ReportGate, logs: _Logs, kept: dict, spent: dict) -> dict:
     row = {
         "id": gate.id,
         "spec_sha256": rg.spec_hash(gate),
@@ -288,16 +306,18 @@ def _gate(gate: rg.ReportGate, kept: dict, usage: dict, spent: dict) -> dict:
     if verdicts is None:
         return {**row, "gave_up": GIVE_UP, "would_block": None}
     blocked, times = [], []
-    passed = 0
+    passed = unpriced = 0
     not_judged: Counter = Counter()
     every = 0.0
     firsts: dict[tuple, float] = {}  # the cost of the first block of each context
-    for prompt, one in kept.items():
-        judged = list(zip(one.answers, verdicts[prompt]))
+    for one in kept.values():
+        judged = [(answer, verdicts[answer.message]) for answer in one.answers]
         failing = next((pair for pair in judged if pair[1].code), None)
         if failing is not None:
             answer, verdict = failing  # the hook, too, records a gate once per instruction
-            cost = _block(usage[answer.message][1], answer.later)
+            tokens = logs.usage[answer.message][1]
+            unpriced += not any(tokens)  # no transcript gave its usage
+            cost = _block(tokens, answer.later)
             every += cost
             firsts.setdefault(answer.context, cost)
             blocked.append({"intent": one.intent, "reason": verdict.code, "source": answer.source})
@@ -307,7 +327,7 @@ def _gate(gate: rg.ReportGate, kept: dict, usage: dict, spent: dict) -> dict:
         elif judged:
             not_judged[judged[0][1].why] += 1
     first = sum(firsts.values())
-    groups, found = _corrections(kept, verdicts, spent)
+    groups, found = _corrections(logs, kept, verdicts, spent)
     took = sum(cost for cost, _ in found)
     total = sum(spent.values())
 
@@ -327,7 +347,12 @@ def _gate(gate: rg.ReportGate, kept: dict, usage: dict, spent: dict) -> dict:
             "first": min(times, default=None),
             "last": max(times, default=None),
         },
-        "cost": {"every": share(every), "kept": share(first), "kept_instructions": len(firsts)},
+        "cost": {
+            "every": share(every),
+            "kept": share(first),
+            "kept_instructions": len(firsts),
+            "unpriced": unpriced,
+        },
         "next": groups,
         "corrections_cost": share(took),
         "needed": {"every": needed(every), "kept": needed(first)} if took else None,
@@ -336,11 +361,13 @@ def _gate(gate: rg.ReportGate, kept: dict, usage: dict, spent: dict) -> dict:
     }
 
 
-def _corrections(kept: dict, verdicts: dict, spent: dict) -> tuple[dict, list]:
-    """What the person said next: a person's instruction goes by the answers since their
-    previous one in the file, `after_failing` when the gate failed any of them, else
-    `after_others` (none: in neither). With the corrections after a failing answer, the
-    most expensive first, each as (usage until the person's next instruction, place)."""
+def _corrections(logs: _Logs, kept: dict, verdicts: dict, spent: dict) -> tuple[dict, list]:
+    """What the person said next, in the order the lines were written: a person's
+    instruction goes by the answers the gate is for since their previous one in the file,
+    `after_failing` when the gate failed any of them, else `after_others` (none: in
+    neither). An instruction outside the window still ends what came before it. With the
+    corrections after a failing answer, the most expensive first, each as (usage until the
+    person's next instruction, place)."""
     groups = {
         name: {"instructions": 0, "corrections": 0} for name in ("after_failing", "after_others")
     }
@@ -348,26 +375,30 @@ def _corrections(kept: dict, verdicts: dict, spent: dict) -> tuple[dict, list]:
     file = current = None
     failing: list[str] = []
     answered = False
-    for prompt, one in kept.items():
-        if one.file != file:
-            file, current, failing, answered = one.file, None, [], False
-        if one.person:
-            current = None
-            if answered:
-                group = groups["after_failing" if failing else "after_others"]
-                group["instructions"] += 1
-                group["corrections"] += one.correction
-            if failing and one.correction:
-                current = [0.0, {"intent": one.intent, "source": one.source, "after": failing}]
-                found.append(current)
-            failing, answered = [], False
-        if current is not None:
-            current[0] += spent[prompt]
-        for answer, verdict in zip(one.answers, verdicts[prompt]):
-            if verdict.why == rg.OTHER_SESSION:
+    for prompt, answer in logs.order:
+        one = logs.instructions[prompt]
+        where = one.file if answer is None else answer.context[0]
+        if where != file:
+            file, current, failing, answered = where, None, [], False
+        if answer is not None:
+            verdict = verdicts.get(answer.message)  # none outside the window
+            if verdict is None or verdict.why == rg.OTHER_SESSION:
                 continue
             answered = True
             if verdict.code:
                 failing.append(answer.source)
+            continue
+        if one.person:
+            current = None
+            if answered and prompt in kept:
+                group = groups["after_failing" if failing else "after_others"]
+                group["instructions"] += 1
+                group["corrections"] += one.correction
+            if failing and one.correction and prompt in kept:
+                current = [0.0, {"intent": one.intent, "source": one.source, "after": failing}]
+                found.append(current)
+            failing, answered = [], False
+        if current is not None and prompt in kept:
+            current[0] += spent[prompt]
     found.sort(key=lambda pair: -pair[0])
     return groups, found

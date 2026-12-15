@@ -4,6 +4,7 @@ sessions, to set what blocking would have cost beside the corrections that came 
 Every transcript here is synthetic; every file is in the test's own folder or home."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -114,6 +115,7 @@ CASES = {
     "korean": ("claude-desktop", "default", "보고", ["완료.\n" + "항목을 고쳤습니다. " * 40]),
     "short": ("cli", "default", "report", [SHORT]),
     "question": ("cli", "default", "report", ["a word " * 60 + "\nGo on?"]),
+    "relayed-question": ("cli", "default", "[PM] report", ["a word " * 60 + "\nGo on?"]),
     "json": ("cli", "default", "report", ['{"items": "' + "x" * 2000 + '"}']),
     "plan": ("cli", "plan", "report", [LONG]),
     "headless": ("sdk-cli", "default", "report", [LONG]),
@@ -173,7 +175,7 @@ def test_the_replay_finds_what_the_stop_hook_records(plain, tmp_path, monkeypatc
     status = result["gates"][0]
     assert status["would_block"]["instructions"] == 6 and status["judged"] == 8
     assert status["not_judged"] == {
-        "other session": 2, "plan mode": 1, "question": 1, "short": 3, "structured": 1
+        "other session": 3, "plan mode": 1, "question": 1, "short": 3, "structured": 1
     }  # fmt: skip
 
 
@@ -202,6 +204,30 @@ def test_an_instruction_begins_at_its_first_line_with_text(tmp_path):
     assert [row["intent"] for row in gate["blocked"]] == ["claude-code:s1:p1"]
 
 
+@pytest.mark.parametrize("session", ["secret words", {"a": "secret words"}, None])
+def test_a_session_id_that_is_no_id_gives_way_to_the_files_name(tmp_path, session):
+    """Claude Code names a transcript after its session; the id of a damaged line carries
+    no text out."""
+    Log(session).user("p1", "report").call("m1", LONG).write(tmp_path / "s9.jsonl")
+    _, gate = _one(tmp_path)
+    assert [row["intent"] for row in gate["blocked"]] == ["claude-code:s9:p1"]
+
+
+@pytest.mark.parametrize("prompt", ["a:b", "a b", "x" * 129])
+def test_a_prompt_id_that_cannot_name_an_instruction_is_none(tmp_path, prompt):
+    Log().user(prompt, "report").call("m1", LONG).write(tmp_path / "a.jsonl")
+    Log("s2").user("p2", "report").call("m2", SHORT).write(tmp_path / "b.jsonl")
+    found, _ = _one(tmp_path)
+    assert found["instructions"] == 1
+
+
+@pytest.mark.parametrize("stop", ["max_tokens", "stop_sequence", "refusal", "pause_turn"])
+def test_only_the_end_of_a_turn_is_an_answer(tmp_path, stop):
+    Log().user("p1", "report").call("m1", LONG, stop=stop).write(tmp_path / "a.jsonl")
+    found, gate = _one(tmp_path)
+    assert (found["answered"], gate["judged"]) == (0, 0)
+
+
 def test_an_api_error_and_an_answer_without_an_instruction_are_no_answers(tmp_path):
     log = Log().call("m0", LONG).user("p1", "report").call("m1", LONG)
     for record in log.records[-2:]:
@@ -224,6 +250,15 @@ def test_records_that_are_not_as_expected_stop_nothing(tmp_path):
         file.write('{"type": "assistant", "mess\n[1, 2]\n\n')
     _, gate = _one(tmp_path)
     assert [row["intent"] for row in gate["blocked"]] == ["claude-code:s1:p1"]
+
+
+def test_an_answer_without_an_entrypoint_takes_its_sessions(tmp_path):
+    log = Log(entrypoint="sdk-cli").user("p1", "report").call("m1", LONG)
+    for record in log.records[1:]:
+        del record["entrypoint"]
+    log.write(tmp_path / "a.jsonl")
+    _, gate = _one(tmp_path)
+    assert (gate["judged"], gate["not_judged"]) == (0, {"other session": 1})
 
 
 @pytest.mark.parametrize("folder", ["s1/subagents", "t"])  # read before its session, and after
@@ -259,6 +294,38 @@ def test_the_window_ends_at_the_newest_instruction(tmp_path):
     assert gate["would_block"]["instructions"] == 2
 
 
+def test_a_time_near_the_year_1_is_counted_back_without_error(tmp_path):
+    log = Log().user("p1", "report", ts="0001-01-02T00:00:00Z").call("m1", LONG)
+    log.write(tmp_path / "a.jsonl")
+    found, gate = _one(tmp_path)
+    assert (found["instructions"], gate["would_block"]["instructions"]) == (1, 1)
+
+
+def test_an_empty_line_is_not_the_first_line_with_text(tmp_path):
+    log = Log().user("p1", "", ts="2026-01-01T00:00:00Z").user("p1", "report").call("m1", LONG)
+    log.write(tmp_path / "a.jsonl")
+    found, _ = _one(tmp_path)
+    assert found["first"] == "2026-01-02T00:00:00Z"
+
+
+def test_an_instruction_without_a_time_is_left_out_with_its_usage(tmp_path):
+    log = Log().user("p1", "report", ts=None).call("m1", LONG, input_tokens=5)
+    log.user("p2", "report").call("m2", LONG, input_tokens=7).write(tmp_path / "a.jsonl")
+    found, gate = _one(tmp_path)
+    assert (found["instructions"], found["usage"]) == (1, 7)
+    assert [row["intent"] for row in gate["blocked"]] == ["claude-code:s1:p2"]
+
+
+def test_first_and_last_go_by_time_not_by_file(tmp_path):
+    log = Log().user("p1", "report", ts="2026-01-03T00:00:00Z").call("m1", LONG)
+    log.write(tmp_path / "a.jsonl")
+    log = Log("s2").user("p2", "report", ts="2026-01-01T00:00:00Z").call("m2", LONG)
+    log.write(tmp_path / "b.jsonl")
+    _, gate = _one(tmp_path)
+    blocked = gate["would_block"]
+    assert (blocked["first"], blocked["last"]) == ("2026-01-01T00:00:00Z", "2026-01-03T00:00:00Z")
+
+
 def test_no_instruction_gives_nothing(tmp_path):
     assert _replay(tmp_path) is None
     Log().user(None, "report").call("m1", LONG).write(tmp_path / "old.jsonl")  # no promptId
@@ -277,9 +344,11 @@ def test_tokens_weigh_by_their_price(tmp_path):
     log.call("m3", input_tokens=None, output_tokens=True, cache_read_input_tokens="9")
     log.call("m4", cache_creation_input_tokens=100,  # never more than was written
              cache_creation={"ephemeral_1h_input_tokens": 900})  # fmt: skip
+    log.call("m5", input_tokens=-1000, output_tokens=2)  # no count of tokens: 0
+    log.call("m6", output_tokens=10**400)
     log.write(tmp_path / "a.jsonl")
     found = _replay(tmp_path)
-    expected = 1 + 5 * 2 + 0.1 * 30 + 1.25 * 100 + 2 * 10 + 1.25 * 1000 + 2 * 100
+    expected = 1 + 5 * 2 + 0.1 * 30 + 1.25 * 100 + 2 * 10 + 1.25 * 1000 + 2 * 100 + 5 * 2
     assert found["usage"] == round(expected)
     assert found["weights"] == {
         "input": 1, "cache_write_5m": 1.25, "cache_write_1h": 2, "cache_read": 0.1, "output": 5
@@ -289,7 +358,7 @@ def test_tokens_weigh_by_their_price(tmp_path):
 @pytest.mark.parametrize(
     "usage", [None, "none", {"cache_creation": {"ephemeral_1h_input_tokens": 9}}]
 )
-def test_an_answer_without_usable_usage_costs_nothing(tmp_path, usage):
+def test_an_answer_without_usable_usage_is_counted_apart(tmp_path, usage):
     log = Log().user("p1", "report").call("m1", LONG)
     for record in log.records[1:]:
         record["message"]["usage"] = usage
@@ -298,7 +367,7 @@ def test_an_answer_without_usable_usage_costs_nothing(tmp_path, usage):
     log.user("p2", "next").call("m2", SHORT, input_tokens=7).write(tmp_path / "a.jsonl")
     found, gate = _one(tmp_path)
     assert (found["usage"], gate["would_block"]["instructions"]) == (7, 1)
-    assert gate["cost"]["every"] == 0
+    assert (gate["cost"]["every"], gate["cost"]["unpriced"]) == (0, 1)
 
 
 @pytest.mark.parametrize("names", [("a", "b"), ("b", "a")])
@@ -333,6 +402,21 @@ def test_an_answer_copied_after_a_compaction_counts_once(tmp_path):
     assert gate["corrections"][0]["share"] == pytest.approx(90 / 100)
 
 
+@pytest.mark.parametrize("names", [("a", "b"), ("b", "a")])
+def test_what_follows_a_line_without_an_id_is_no_instructions(tmp_path, names):
+    """A continued session's file may repeat an older answer after a newer instruction:
+    the line before it has no promptId. Whichever file is read first, the answer and its
+    usage stay with the instruction they came from."""
+    first, second = names
+    old = Log().user("p0", "report", ts="2025-01-01T00:00:00Z").call("m0", LONG, input_tokens=900)
+    old.write(tmp_path / f"{first}.jsonl")
+    new = Log("s2").user("p9", "hello").call("m9", SHORT, input_tokens=100)
+    new.user(None, "report").call("m0", LONG, input_tokens=900).write(tmp_path / f"{second}.jsonl")
+    found, gate = _one(tmp_path)
+    assert (found["instructions"], found["usage"]) == (1, 100)
+    assert (gate["judged"], gate["would_block"]["instructions"]) == (0, 0)
+
+
 def test_the_cost_of_a_block(tmp_path):
     """The call made once more (its context of 1,000 read again), the answer of 100
     written and kept a second time, and read again by each later call of the main thread
@@ -356,13 +440,14 @@ def test_kept_counts_the_first_block_of_each_context(tmp_path):
     log = Log().user("p1", "report").call("m1", LONG, input_tokens=100)
     log.user("p2", "next").call("m2", LONG, input_tokens=300)
     log.compact().user("p3", "more").call("m3", LONG, input_tokens=100)
+    log.compact().user("p5", "more").call("m5", LONG, input_tokens=100)
     log.write(tmp_path / "a.jsonl")
     Log("s2").user("p4", "report").call("m4", LONG, input_tokens=100).write(tmp_path / "b.jsonl")
     _, gate = _one(tmp_path)
-    assert gate["would_block"]["instructions"] == 4
-    assert gate["cost"]["kept_instructions"] == 3
-    assert gate["cost"]["every"] == pytest.approx(60 / 600)
-    assert gate["cost"]["kept"] == pytest.approx(30 / 600)
+    assert gate["would_block"]["instructions"] == 5
+    assert gate["cost"]["kept_instructions"] == 4
+    assert gate["cost"]["every"] == pytest.approx(70 / 700)
+    assert gate["cost"]["kept"] == pytest.approx(40 / 700)
 
 
 # The corrections that came next --------------------------------------------------------------
@@ -435,6 +520,61 @@ def test_lines_no_person_typed_are_no_instruction_of_a_person(tmp_path):
     _, gate = _one(tmp_path, {**STATUS, "sessions": "all"})
     assert gate["would_block"]["instructions"] == 3
     assert _next(gate) == ((0, 0), (0, 0))
+
+
+def test_an_answer_counts_where_it_was_written(tmp_path):
+    """An instruction whose id comes back after the person's next one: its later answer
+    came after that instruction, not before it."""
+    log = Log().user("p1", "report").call("m1", SHORT).user("p2", CORRECTION).call("m2", SHORT)
+    log.user("p1").call("m3", LONG).write(tmp_path / "a.jsonl")
+    _, gate = _one(tmp_path)
+    assert (_next(gate), gate["corrections"]) == (((0, 0), (1, 1)), [])
+    assert gate["would_block"]["instructions"] == 1
+
+
+def test_an_instruction_without_a_time_still_ends_the_answers_before_it(tmp_path):
+    """It is left out of the count, not out of the order: the answer to it is not judged,
+    so what came after it is in neither group."""
+    log = Log().user("p1", "report").call("m1", LONG).user("p2", CORRECTION, ts=None)
+    log.call("m2", SHORT).user("p3", CORRECTION).call("m3", SHORT).write(tmp_path / "a.jsonl")
+    found, gate = _one(tmp_path)
+    assert found["instructions"] == 2
+    assert (_next(gate), gate["corrections"]) == (((0, 0), (0, 0)), [])
+
+
+def test_an_answer_goes_with_the_file_it_was_written_in(tmp_path):
+    """A continued session's file goes on with an instruction of an earlier file: its
+    answer there comes before the person's next instruction in that file."""
+    Log().user("p1", "report").call("m1", SHORT).write(tmp_path / "a.jsonl")
+    log = Log("s2").user("p1").call("m2", LONG).user("p2", CORRECTION).call("m3", SHORT)
+    log.write(tmp_path / "b.jsonl")
+    _, gate = _one(tmp_path)
+    assert _next(gate) == ((1, 1), (0, 0))
+
+
+@pytest.mark.parametrize("entrypoint", ["sdk-cli", "sdk-ts", "sdk-py"])
+def test_no_headless_run_has_a_person(tmp_path, entrypoint):
+    log = Log(entrypoint=entrypoint).user("p1", "report").call("m1", LONG)
+    log.user("p2", CORRECTION).call("m2", SHORT).write(tmp_path / "a.jsonl")
+    _, gate = _one(tmp_path, {**STATUS, "sessions": "all"})
+    assert _next(gate) == ((0, 0), (0, 0))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/review don't touch the tests",
+        (
+            "<command-message>review</command-message>\n<command-name>/review</command-name>\n"
+            "<command-args>that is wrong</command-args>"
+        ),
+    ],
+)
+def test_a_slash_command_is_a_persons_but_no_correction(tmp_path, text):
+    log = Log().user("p1", "report").call("m1", LONG).user("p2", text).call("m2", SHORT)
+    log.write(tmp_path / "a.jsonl")
+    _, gate = _one(tmp_path)
+    assert _next(gate) == ((1, 0), (0, 0))
 
 
 def test_a_correction_costs_until_the_persons_next_instruction(tmp_path):
@@ -517,6 +657,22 @@ def test_a_pattern_that_does_not_finish_is_given_up(tmp_path, monkeypatch, reaso
     assert gates[1]["would_block"]["instructions"] == 8
 
 
+def test_five_unfinished_answers_of_one_instruction_are_enough(tmp_path, monkeypatch):
+    log = Log().user("p1", "report")
+    for number in range(8):
+        log.call(f"m{number}", LONG)
+    log.write(tmp_path / "a.jsonl")
+    tried = []
+
+    def slow(jobs, deadline):
+        tried.append(jobs)
+        return [rg.TIMEOUT_REASON] * len(jobs)
+
+    monkeypatch.setattr(rg, "_search", slow)
+    _, gate = _one(tmp_path, {"id": "slow", "pattern": "x", "message": "No."})
+    assert gate["would_block"] is None and len(tried) == 5
+
+
 def test_a_few_unfinished_answers_are_left_out(tmp_path, monkeypatch):
     log = Log()
     for number in range(4):
@@ -531,7 +687,11 @@ def test_a_few_unfinished_answers_are_left_out(tmp_path, monkeypatch):
 
 
 def _run(capsys, *argv):
-    code = main(["gate", "replay", "--report", *(str(arg) for arg in argv)])
+    """The command, gate ids first: Python 3.10 and 3.11 take no positional argument
+    after an option here."""
+    ids = [str(arg) for arg in argv if str(arg) in ("status", "ko", "slow", "other")]
+    rest = [str(arg) for arg in argv if str(arg) not in ids]
+    code = main(["gate", "replay", *ids, "--report", *rest])
     return code, capsys.readouterr().out
 
 
@@ -562,8 +722,9 @@ def test_the_text_sets_the_cost_beside_the_corrections(tmp_path, capsys):
         " prevents about 2 of their average size (1 if the form is kept)\n"
         "\n"
         '"Reads like a correction" goes by words: about half are no correction, and others are'
-        " about something else. Count the ones about the gate's form; --json gives the place of"
-        " each, the most expensive first.\n"
+        " about something else. --json lists each with its share of usage, the most expensive"
+        " first: add up the shares of those about the gate's form and set the sum against the"
+        " cost.\n"
     )
 
 
@@ -582,7 +743,8 @@ def test_the_text_leaves_out_what_there_is_nothing_to_say_of(tmp_path, capsys):
     ]
     log.user("p2", "next").call("m2", LONG).write(tmp_path / "a.jsonl")  # fails, no usage
     code, out = _run(capsys, "--claude", tmp_path, "status")
-    assert code == 0 and "cost" not in out and "took" not in out
+    assert code == 0 and "of all usage" not in out
+    assert "  no transcript gives the usage of 1 of those answers: each counts as 0\n" in out
     assert "reads like a correction: 0 of 0 after a failing answer (-), 0 of 1" in out
 
 
@@ -598,12 +760,13 @@ def test_the_text_in_korean(tmp_path, capsys, monkeypatch):
 
 def test_the_json_is_the_replay_with_the_gate_file(tmp_path, capsys):
     gates = _gates(STATUS, KO)
-    _example(tmp_path)
-    code, out = _run(capsys, "--claude", tmp_path, "--days", "7", "--json", "status")
+    root = tmp_path / "보고서"
+    _example(root)
+    code, out = _run(capsys, "status", "--claude", root, "--days", "7", "--json")
     assert code == 0 and out.isascii()
     from faildex import gatereplay
 
-    expected = gatereplay.replay(tmp_path, gates[:1], Path.home(), 7)
+    expected = gatereplay.replay(root, gates[:1], Path.home(), 7)
     assert json.loads(out) == {"file": str(rg.gates_path(Path.home())), **expected}
 
 
@@ -614,6 +777,8 @@ def test_the_default_folder_is_claude_codes_own(capsys):
     assert code == 0 and out.startswith(f"{Path('~/.claude/projects')}: 3 instructions from ")
     code, out = _run(capsys, "--json")
     assert json.loads(out)["days"] == 30
+    code, out = _run(capsys, "--json", "--days", "3650")
+    assert json.loads(out)["days"] == 3650
 
 
 def test_no_word_of_a_prompt_an_answer_or_a_call_comes_out(tmp_path, capsys, monkeypatch):
@@ -674,6 +839,21 @@ def test_a_transcript_that_cannot_be_read_is_counted(tmp_path, capsys, monkeypat
     assert (code, json.loads(out)["files"], json.loads(out)["unreadable"]) == (0, 2, 1)
 
 
+def test_a_folder_named_like_a_transcript_cannot_be_read(tmp_path):
+    (tmp_path / "odd.jsonl").mkdir()
+    Log().user("p1", "report").call("m1", LONG).write(tmp_path / "a.jsonl")
+    found, _ = _one(tmp_path)
+    assert (found["files"], found["unreadable"]) == (2, 1)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_a_pipe_named_like_a_transcript_is_not_waited_for(tmp_path):
+    os.mkfifo(tmp_path / "pipe.jsonl")
+    Log().user("p1", "report").call("m1", LONG).write(tmp_path / "a.jsonl")
+    found, _ = _one(tmp_path)
+    assert (found["files"], found["unreadable"]) == (2, 1)
+
+
 def test_errors_exit_1(tmp_path, capsys):
     code, out = _run(capsys, "--claude", tmp_path)
     assert code == 1 and "faildex gate init --report" in out  # no gate file
@@ -688,7 +868,8 @@ def test_errors_exit_1(tmp_path, capsys):
     path.unlink()
     for option in ((), ("--json",)):
         code, out = _run(capsys, "--claude", tmp_path, *option)
-        assert code == 1 and "no instruction with a promptId" in out and str(tmp_path) in out
+        assert code == 1 and "no instruction with a promptId and a time" in out
+        assert str(tmp_path) in out
     rg.gates_path(Path.home()).write_text("{", encoding="utf-8")
     code, out = _run(capsys, "--claude", tmp_path)
     assert code == 1 and "not valid" in out

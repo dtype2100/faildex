@@ -956,6 +956,8 @@ def _replay_lines(found: dict) -> list[str]:
         if cost["every"] is not None:
             shares = {name: f"{cost[name]:.2%}" for name in ("every", "kept")}
             lines.append("  " + line("cost", **shares))
+        if cost["unpriced"]:
+            lines.append("  " + line("unpriced", count=f"{cost['unpriced']:,}"))
         after = {}
         for name, group in (("failed", "after_failing"), ("other", "after_others")):
             number, of = gate["next"][group]["corrections"], gate["next"][group]["instructions"]
