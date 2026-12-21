@@ -56,7 +56,13 @@ For commands, faildex reads the logs of Claude Code, Codex, Cursor and Antigravi
 counts the sessions that hit the same failure and how they got past it: the same command working
 again within five calls (faildex keeps no raw commands, so it cannot say what changed).
 
-Built for the Relate by Neo4j Hackathon.
+faildex is a personal project. It was started for the Relate by Neo4j Hackathon and was not
+submitted. What has been measured so far:
+
+- **The knowledge was on record:** in 422 public sessions split by start time, 80 of 117 later failures (68.4%) had already happened in an earlier session ([Evaluation](#evaluation)). That shows the knowledge existed, not that a notice uses it well.
+- **A warning before a command did not help, and is gone:** in a controlled bench of seven tasks run ten times each, first-try failures were 20 of 70 with that hook and 20 of 70 without it.
+- **A gate at the end did help, for the mistakes it was written for:** in three tasks run ten times each, the recorded mistake reached the report in 29 of 30 runs without the gate hooks and 0 of 30 with them ([repeat bench](docs/evaluation.md#repeat-bench)).
+- **Not measured yet:** whether the notice right after a failure makes the same failure less likely.
 
 On macOS and Linux:
 
@@ -829,15 +835,15 @@ your own logs to get yours.
   recovery on record.
 - The earlier warning before a command was selective: of 197 command templates, 7 would have got one.
 
-## Judging criteria
+## Where to look
 
-| Criterion | Where to look |
+| Topic | Where to look |
 |---|---|
-| Use of Relate and connected context | Schema with shared `Command` / `ErrorSig` nodes; recovery read as a `NEXT` path; constraints; committed directory store; read-only readers beside a writer; the same graph and queries running in Relate WebAssembly in the browser demo, with each failure's neighbourhood drawn |
+| How Relate is used | Schema with shared `Command` / `ErrorSig` nodes; recovery read as a `NEXT` path; constraints; committed directory store; read-only readers beside a writer; the same graph and queries running in Relate WebAssembly in the browser demo, with each failure's neighbourhood drawn |
 | Functionality | one-line install and `faildex demo`; `faildex rules`, `check`, `hook`, `mcp`, `eval`, `ingest`, `report`, `build-store`; a browser demo on Relate WebAssembly; CI on macOS, Linux and Windows |
-| Usefulness | 68% of later failures were already in the graph; in two real Claude Code sessions recorded in the demo video, the hook's notice arrived right after the failed command: delivery, not an effect (whether it reduces repeats [was not measured](docs/evaluation.md#notices-right-after-a-failure-claude-code-posttoolusefailure)); it speaks only when other sessions had the same failure and is silent otherwise; 12 failure keys shared across three agents in the author's own logs |
+| Evidence | 68% of later failures were already in the graph; in two real Claude Code sessions recorded in the demo video, the hook's notice arrived right after the failed command: delivery, not an effect (whether it reduces repeats [was not measured](docs/evaluation.md#notices-right-after-a-failure-claude-code-posttoolusefailure)); it speaks only when other sessions had the same failure and is silent otherwise; 12 failure keys shared across three agents in the author's own logs |
 | Documentation and reproducibility | This file, `docs/schema.md`, `docs/evaluation.md` (each rule of the method mapped to the test that guards it); every number comes from `make eval` on the committed store, a test fails if a document disagrees, and the WebAssembly build reaches the same numbers |
-| Creativity | Failures learned by one agent become rules and notices for the next session, with the log lines as evidence |
+| The idea | Failures learned by one agent become rules and notices for the next session, with the log lines as evidence |
 
 ## AI use
 
